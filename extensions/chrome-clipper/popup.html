@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Convault Web Clipper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" width="20" height="20" />
+      <span>Convault 剪藏</span>
+    </div>
+    <button id="btn-settings" type="button" class="icon-btn" title="服务器设置">⚙</button>
+  </header>
+
+  <main id="view-setup" class="view hidden">
+    <div class="card">
+      <label class="field">
+        <span>Convault 服务器地址</span>
+        <input id="cfg-url" type="url" placeholder="https://convault.example.com" />
+      </label>
+      <label class="field">
+        <span>访问令牌（API Token）</span>
+        <input id="cfg-token" type="password" placeholder="粘贴在「设置 › 智能体访问令牌」创建的令牌" />
+      </label>
+      <p class="hint">建议创建专用令牌，勾选「读取」「追加消息」「上传附件」（如需自动建会话再勾选「创建会话」）。</p>
+      <div id="setup-msg" class="msg hidden"></div>
+      <div class="actions">
+        <button id="btn-test" type="button" class="btn">测试连接</button>
+        <button id="btn-save-cfg" type="button" class="btn primary">保存并返回</button>
+      </div>
+    </div>
+  </main>
+
+  <main id="view-clip" class="view hidden">
+    <div class="card page-card">
+      <input id="clip-title" class="title-input" type="text" placeholder="页面标题" maxlength="300" />
+      <div id="clip-meta" class="meta">正在提取当前页面…</div>
+    </div>
+
+    <div class="seg" role="group" aria-label="剪藏模式">
+      <button type="button" data-mode="article" class="active">整页正文</button>
+      <button type="button" data-mode="selection">选中内容</button>
+      <button type="button" data-mode="bookmark">仅存链接</button>
+    </div>
+
+    <section id="x-panel" class="card hidden">
+      <div id="x-warning" role="status" class="hint hidden"></div>
+      <div id="x-preview"></div>
+      <details id="x-thread" class="hidden">
+        <summary id="x-thread-label"></summary>
+        <p class="hint">仅列出详情页中已加载、相邻的同作者帖子。请核对后勾选，可能包含作者的其他回复。</p>
+        <div id="x-list"></div>
+      </details>
+    </section>
+
+    <div class="card">
+      <label class="field">
+        <span>保存到会话</span>
+        <input id="conv-filter" type="search" placeholder="筛选已有会话…" />
+        <select id="conv-select"></select>
+      </label>
+      <label id="new-conv-wrap" class="field hidden">
+        <span>新会话名称</span>
+        <input id="new-conv-title" type="text" placeholder="留空默认使用页面标题" maxlength="300" />
+      </label>
+      <label class="field">
+        <span>补充备注（可选）</span>
+        <textarea id="clip-note" rows="2" placeholder="记录收藏原因或待办提示…"></textarea>
+      </label>
+      <div id="x-prompts" class="hidden" aria-label="添加到备注">
+        <span class="hint">添加备注</span>
+        <button type="button">总结要点</button>
+        <button type="button">翻译成中文</button>
+        <button type="button">分析观点</button>
+      </div>
+      <label class="toggle-row" id="img-toggle-row">
+        <span>
+          <strong>同时上传正文图片</strong>
+          <small id="img-toggle-sub">将文中图片作为附件存档，防止失效</small>
+        </span>
+        <input id="clip-images" type="checkbox" checked />
+      </label>
+    </div>
+
+    <footer class="clip-footer">
+      <div id="clip-status" class="msg hidden" role="status"></div>
+      <div class="actions">
+        <button id="btn-clip" disabled type="button" class="btn primary full">剪藏到 Convault</button>
+      </div>
+      <div id="clip-done" class="done-bar hidden">
+        <span>已归档到 Convault</span>
+        <a id="open-conv-link" href="#" target="_blank" rel="noreferrer noopener">打开会话 ↗</a>
+      </div>
+    </footer>
+  </main>
+
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,746 @@
+import { useCallback, useContext, Component, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, ApiError, RevisionFamily, RevisionVersion, url } from "../api";
+import { formatBytes, formatDateTime } from "../format";
+import FileBadge from "./FileBadge";
+import Clamp from "./Clamp";
+import Icon from "./Icon";
+import { RouteVisible, usePhone } from "../layout";
+import { tr } from "../i18n";
+import { canSystemShareFiles, localOfficeOpenLabel, openAttachmentViaSystemShare, useLocalAttachment } from "../localFileCache";
+import { notify } from "./Dialog";
+
+type Available = Extract<RevisionVersion, { available: true }>;
+
+// Loaded when a text, PDF, Office, or ZIP archive file is first opened, not with the app.
+const TextPreview = lazy(() => import("./TextPreview"));
+const PdfPreview = lazy(() => import("./PdfPreview"));
+const ArchivePreview = lazy(() => import("./ArchivePreview"));
+const OfficePreview = lazy(() => import("./OfficePreview"));
+
+const PLAYBACK_RATES = [1, 1.25, 1.5, 2] as const;
+function fmtAudioDuration(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec) || sec <= 0) return "";
+  const s = Math.round(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}` : `${m}:${String(r).padStart(2, "0")}`;
+}
+
+export interface ViewerTarget {
+  id: string; // the attachment to show
+  nav?: string[]; // other files to step through with ‹ › (e.g. one round's deliverables)
+  play?: boolean; // opened from a GIF's play mark: start playing
+  page?: number; // initial 1-based page for PDF preview (e.g. from search results)
+}
+
+interface Props {
+  target: ViewerTarget;
+  readOnly?: boolean;
+  canModerate?: boolean;
+  currentUserId?: number | null;
+  onClose: () => void;
+  onLocate?: (seq: number, attachmentId: string, listAttachmentId: string) => void;
+  onDelete?: (att: { id: string; original_name: string; size_bytes: number }) => void;
+  deleting?: ReadonlySet<string>;
+  conversationId?: string;
+  conversationTitle?: string;
+  sourceForAttachment?: (id: string) => { conversation_id: string; conversation_title?: string | null } | undefined;
+}
+
+const view = (id: string) => url(`/api/attachments/${id}/view`);
+const still = (id: string) => url(`/api/attachments/${id}/thumbnail`);
+
+/** A failed format-specific reader must not take the viewer or the underlying conversation with it. */
+class PreviewCanvas extends Component<{ file: Available; className: string; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  render() {
+    const { className, file, children } = this.props;
+    return (
+      <div className={className}>
+        {this.state.failed ? (
+          <div className="viewer-msg">
+            <div role="alert">{tr("这个文件无法生成预览。")}</div>
+            <a className="btn small" href={url(`/api/attachments/${file.attachment_id}/content`)} download={file.original_name}>{tr("下载原文件")}</a>
+          </div>
+        ) : children}
+      </div>
+    );
+  }
+}
+
+function who(v: Available, currentUserId?: number | null): string {
+  if (!v.by) return tr("未知来源");
+  if (v.by.kind === "token") return v.by.name ?? tr("智能体");
+  if (v.by.kind === "im") return v.by.provider;
+  if (v.author_user_id != null && currentUserId != null && v.author_user_id !== currentUserId && v.author_name) {
+    return v.author_name;
+  }
+  return v.author_name && currentUserId == null ? v.author_name : tr("你");
+}
+
+
+function useBox(ref: React.RefObject<HTMLElement | null>) {
+  const [box, setBox] = useState({ w: 0, h: 0 });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ref]);
+  return box;
+}
+
+/** One image (or video / audio) at an explicit size; a GIF stays still until played. */
+function Picture({
+  v,
+  width,
+  playing,
+  localBlobUrl,
+  onFail,
+  onSize,
+}: {
+  v: Available;
+  width: number;
+  playing?: boolean;
+  localBlobUrl?: string | null;
+  onFail: (attachmentId: string) => void;
+  onSize: (w: number, h: number) => void;
+}) {
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const [duration, setDuration] = useState<number | null>(null);
+  const [rateIdx, setRateIdx] = useState(0);
+  const [lockedMediaSrc, setLockedMediaSrc] = useState<string | null>(null);
+  useEffect(() => {
+    setDuration(null);
+    setRateIdx(0);
+    setLockedMediaSrc(null);
+    if (v.preview === "audio" && v.mime && typeof document !== "undefined") {
+      if (document.createElement("audio").canPlayType(v.mime) === "") onFail(v.attachment_id);
+    }
+  }, [v.attachment_id, v.preview, v.mime, onFail]);
+  // Keep the exact src attribute during playback. currentSrc is absolute,
+  // so assigning it back to a relative src would restart the media element.
+  const mediaSrc = lockedMediaSrc ?? localBlobUrl ?? view(v.attachment_id);
+  if (v.preview === "audio") {
+    const rate = PLAYBACK_RATES[rateIdx];
+    const durText = fmtAudioDuration(duration);
+    return (
+      <div className="viewer-audio-card">
+        <FileBadge name={v.original_name} mime={v.mime} />
+        <div className="viewer-audio-name">{v.original_name}</div>
+        {durText && <div className="muted small">{durText} · {formatBytes(v.size_bytes)}</div>}
+        <div className="audio-controls-row">
+          <audio
+            ref={audioRef}
+            src={mediaSrc}
+            controls
+            tabIndex={0}
+            preload="metadata"
+            aria-label={tr("音频：{original_name}", { original_name: v.original_name })}
+            onPlay={() => setLockedMediaSrc(mediaSrc)}
+            onEnded={() => setLockedMediaSrc(null)}
+            onLoadedMetadata={(e) => {
+              const d = e.currentTarget.duration;
+              if (Number.isFinite(d) && d > 0) setDuration(d);
+              e.currentTarget.playbackRate = rate;
+            }}
+            onError={() => onFail(v.attachment_id)}
+          />
+          <button
+            type="button"
+            className="audio-speed-btn"
+            onClick={() => {
+              const nextIdx = (rateIdx + 1) % PLAYBACK_RATES.length;
+              setRateIdx(nextIdx);
+              if (audioRef.current) audioRef.current.playbackRate = PLAYBACK_RATES[nextIdx];
+            }}
+            aria-label={tr("切换播放倍速（当前 {rate}x）", { rate })}
+            title={tr("切换播放倍速")}
+          >
+            {rate}x
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (v.preview === "video")
+    return (
+      // Native controls: play/pause, seeking, volume and fullscreen. No autoplay, so no unexpected sound.
+      <video
+        src={mediaSrc}
+        controls
+        tabIndex={0}
+        preload="metadata"
+        playsInline
+        style={width ? { width } : undefined}
+        aria-label={tr("视频：{original_name}", { original_name: v.original_name })}
+        onPlay={() => setLockedMediaSrc(mediaSrc)}
+        onEnded={() => setLockedMediaSrc(null)}
+        onLoadedMetadata={(e) => onSize(e.currentTarget.videoWidth, e.currentTarget.videoHeight)}
+        onError={() => onFail(v.attachment_id)}
+      />
+    );
+  // Cached SVGs contain the original XML. Only the server's rasterized
+  // preview belongs on the canvas, including in side-by-side comparisons.
+  const src = v.preview === "svg"
+    ? view(v.attachment_id)
+    : v.preview === "gif" && !playing
+      ? still(v.attachment_id)
+      : (localBlobUrl ?? view(v.attachment_id));
+  return (
+    <img
+      src={src}
+      alt={tr("第 {version} 版：{original_name}", { version: v.version, original_name: v.original_name })}
+      style={width ? { width } : undefined}
+      draggable={false}
+      onError={() => onFail(v.attachment_id)}
+      onLoad={(e) => {
+        const img = e.currentTarget;
+        // Still frames are thumbnails: keep the original's size for the scale.
+        if (!(v.preview === "gif" && !playing)) onSize(img.naturalWidth, img.naturalHeight);
+      }}
+    />
+  );
+}
+
+export default function FileViewer({ target, readOnly = false, canModerate = true, currentUserId, onClose, onLocate, onDelete, deleting, conversationId, conversationTitle, sourceForAttachment }: Props) {
+  const routeVisible = useContext(RouteVisible);
+  const [id, setId] = useState(target.id);
+  const listAttachment = useRef(target.id);
+  const [fam, setFam] = useState<RevisionFamily | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
+  const [compare, setCompare] = useState(false);
+  const [otherId, setOtherId] = useState<string | null>(null);
+  const [side, setSide] = useState<"a" | "b">("b"); // narrow compare: which version is shown
+  const [zoom, setZoom] = useState<"fit" | number>("fit");
+  const [playing, setPlaying] = useState(!!target.play);
+  const first = useRef(true);
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
+  const [sizes, setSizes] = useState<Record<string, { w: number; h: number }>>({});
+  const [linking, setLinking] = useState(false);
+  const stage = useRef<HTMLDivElement>(null);
+  const box = useBox(stage);
+  const narrow = usePhone();
+
+  useEffect(() => {
+    let current = true;
+    setError(null);
+    async function load() {
+      try {
+        const f = await api<RevisionFamily>("GET", `/api/attachments/${id}/revisions`);
+        if (!current) return; // the reader has switched files or closed the preview
+        setFam(f);
+        setError(null);
+        const avail = f.versions.filter((x): x is Available => x.available);
+        const me = avail.find((x) => x.attachment_id === id);
+        const prev = me ? [...avail].reverse().find((x) => x.version < me.version) : undefined;
+        setOtherId(prev?.attachment_id ?? avail.find((x) => x.attachment_id !== id)?.attachment_id ?? null);
+      } catch (e) {
+        if (!current) return;
+        const status = e instanceof ApiError ? e.status : 0;
+        setError({ message: (e as Error).message, retry: status === 0 || status === 429 || status >= 500 }); // may pass
+      }
+    }
+    load();
+    return () => { current = false; };
+  }, [id, attempt]);
+  useEffect(() => {
+    if (!first.current) setPlaying(false); // the GIF the viewer was opened to play keeps playing
+    first.current = false;
+    setZoom("fit");
+  }, [id]);
+
+  const [opener] = useState(() => document.activeElement as HTMLElement | null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    closeButton.current?.focus({ preventScroll: true });
+    return () => {
+      if (opener?.isConnected) opener.focus({ preventScroll: true });
+    };
+  }, [opener]);
+
+  const versions = fam?.versions ?? [];
+  const avail = versions.filter((x): x is Available => x.available);
+  const cur = avail.find((x) => x.attachment_id === id);
+  // While the next family loads, keep the displayed version and its source together.
+  const lastCurRef = useRef<{ file: Available; listId: string } | undefined>(undefined);
+  if (cur) lastCurRef.current = { file: cur, listId: listAttachment.current };
+  const infoCur = lastCurRef.current?.file;
+  const source = sourceForAttachment?.(lastCurRef.current?.listId ?? target.id);
+  const [openingOffice, setOpeningOffice] = useState(false);
+  const curLocal = useLocalAttachment(
+    infoCur
+      ? {
+          attachmentId: infoCur.attachment_id,
+          sha256: infoCur.sha256,
+          originalName: infoCur.original_name,
+          mime: infoCur.mime,
+          preview: infoCur.preview,
+          sizeBytes: infoCur.size_bytes,
+          conversationId: source?.conversation_id ?? conversationId ?? null,
+          conversationTitle: source?.conversation_title ?? conversationTitle ?? null,
+          messageSeq: infoCur.seq,
+        }
+      : null,
+  );
+  useEffect(() => {
+    if (cur) curLocal.autoCacheOnOpenOrPlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cur?.attachment_id]);
+  const other = avail.find((x) => x.attachment_id === otherId);
+  const nav = target.nav && target.nav.length > 1 ? target.nav : null;
+  const isRasterImage = (x?: Available) => !!x?.preview && x.preview !== "video" && x.preview !== "audio" && x.preview !== "pdf" && x.preview !== "archive" && x.preview !== "office";
+  const comparable = (x?: Available) => isRasterImage(x);
+  const canCompare = avail.filter(comparable).length > 1 && comparable(cur);
+  const [a, b] = other && cur ? (other.version < cur.version ? [other, cur] : [cur, other]) : [cur, cur];
+
+  function step(dir: 1 | -1) {
+    if (nav) {
+      const base = nav.includes(id) ? id : listAttachment.current;
+      const i = nav.indexOf(base);
+      const next = i >= 0 ? nav[i + dir] : undefined;
+      if (next) {
+        listAttachment.current = next;
+        setId(next);
+      }
+    } else if (avail.length > 1 && cur) {
+      const i = avail.indexOf(cur);
+      const next = avail[i + dir];
+      if (next) setId(next.attachment_id);
+    }
+  }
+
+  useEffect(() => {
+    if (!routeVisible) return;
+    const k = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+      }
+      else if (t.closest("input, textarea, select, video, audio")) return;
+      else if (t.closest(".viewer-canvas.text")) return; // document previews own their navigation and scrolling
+      else if (cur?.preview === "pdf") return; // PdfPreview owns ArrowLeft / ArrowRight page turning
+      else if (e.key === "ArrowLeft") step(-1);
+      else if (e.key === "ArrowRight") step(1);
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  });
+
+  function onTab(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (e.key !== "Tab") return;
+    // Native media controls live inside the browser's shadow tree. Let it traverse those controls;
+    // manually advancing our light-DOM list here skips the player before it can receive a key.
+    if ((e.target as HTMLElement).closest("video, audio")) return;
+    const controls = [...e.currentTarget.querySelectorAll<HTMLElement>("button, a[href], input, select, textarea, summary, video[controls], audio[controls], [tabindex]")]
+      .filter(el => el.tabIndex >= 0 && !el.matches(":disabled") && (typeof el.checkVisibility === "function" ? el.checkVisibility() : el.getClientRects().length > 0)); // checkVisibility: Safari 17.4+
+    const index = controls.indexOf(document.activeElement as HTMLElement);
+    e.preventDefault();
+    const next = e.shiftKey ? (index <= 0 ? controls.length - 1 : index - 1) : (index + 1) % controls.length;
+    controls[next]?.focus();
+  }
+
+  // The same scale for every version on screen, so differences in size are real differences.
+  const natural = (v?: Available) => (v ? sizes[v.attachment_id] ?? (v.image_width && v.image_height ? { w: v.image_width, h: v.image_height } : null) : null);
+  const paneW = compare && !narrow ? (box.w - 24) / 2 : box.w;
+  const paneH = box.h - (compare ? 30 : 0);
+  const shown = compare ? (narrow ? [side === "a" ? a : b] : [a, b]) : [cur];
+  const fit = Math.min(
+    ...(compare ? [a, b] : [cur]).map((v) => {
+      const n = natural(v);
+      return n ? Math.min(paneW / n.w, paneH / n.h, 1) : 1;
+    }),
+  );
+  const scale = zoom === "fit" ? fit : zoom;
+  const widthOf = (v?: Available) => {
+    const n = natural(v);
+    return n ? Math.max(1, Math.round(n.w * scale)) : 0;
+  };
+  const markFailed = useCallback((vid: string) => setFailed((s) => new Set(s).add(vid)), []);
+  const setSize = (vid: string, w: number, h: number) => setSizes((s) => (s[vid]?.w === w && s[vid]?.h === h ? s : { ...s, [vid]: { w, h } }));
+
+  const steps = (nav || avail.length > 1) && (
+    <>
+      <button className="viewer-step prev" onClick={() => step(-1)} aria-label={tr("上一个")}>
+        <Icon name="back" size={22} />
+      </button>
+      <button className="viewer-step next" onClick={() => step(1)} aria-label={tr("下一个")}>
+        <Icon name="chevron" size={22} />
+      </button>
+    </>
+  );
+
+  return (
+    <div className="viewer" role="dialog" aria-modal="true" onKeyDown={onTab} aria-label={cur ? tr("预览 {original_name}", { original_name: cur.original_name }) : tr("预览")}>
+      <div className="viewer-bar">
+        <span className="viewer-title">
+          {cur ? cur.original_name : error ? tr("无法打开") : tr("加载中…")}
+          {avail.length > 1 && cur && <span className="viewer-ver"> {tr("· 第 {version} 版，共 {n} 版", { version: cur.version, n: versions.length })}</span>}
+        </span>
+        {narrow && steps}
+        {isRasterImage(cur) && !compare && (
+          <span className="viewer-zoom" role="group" aria-label={tr("缩放")}>
+            <button className="icon-btn" onClick={() => setZoom((z) => Math.max(0.1, (z === "fit" ? fit : z) / 1.25))} aria-label={tr("缩小")}>
+              −
+            </button>
+            <button className="btn small" onClick={() => setZoom("fit")} aria-pressed={zoom === "fit"}>{tr("适应")}</button>
+            <button className="btn small" onClick={() => setZoom(1)} aria-pressed={zoom === 1}>
+              100%
+            </button>
+            <button className="icon-btn" onClick={() => setZoom((z) => Math.min(8, (z === "fit" ? fit : z) * 1.25))} aria-label={tr("放大")}>
+              +
+            </button>
+          </span>
+        )}
+        <button ref={closeButton} className="icon-btn" onClick={onClose} aria-label={tr("关闭预览")} title={tr("关闭（Esc）")} tabIndex={0}>
+          <Icon name="close" size={20} />
+        </button>
+      </div>
+
+      <div className="viewer-body">
+        <div className={`viewer-stage${compare && !narrow ? " two" : ""}`} ref={stage}>
+          {!narrow && steps}
+          {error && (
+            <div className="viewer-msg" role="alert">
+              {tr("无法打开：{error}", { error: error.message })}
+              {error.retry && (
+                <button className="btn small" onClick={() => setAttempt(n => n + 1)}>
+                  {tr("重试")}
+                </button>
+              )}
+            </div>
+          )}
+          {compare && narrow && a && b && (
+            <div className="seg viewer-switch" role="group" aria-label={tr("切换版本")}>
+              {[a, b].map((v, i) => (
+                <button key={v.attachment_id} className={(i === 0 ? "a" : "b") === side ? "active" : ""} aria-pressed={(i === 0 ? "a" : "b") === side} onClick={() => setSide(i === 0 ? "a" : "b")}>{tr("第 {version} 版", { version: v.version })}</button>
+              ))}
+            </div>
+          )}
+          {shown.map((v) =>
+            !v ? null : (
+              <figure key={v.attachment_id} className="viewer-pane">
+                {compare && (
+                  <figcaption>{tr("第 {version} 版{v} {v2} · {v3} · {v4}", { version: v.version, v: v.version === 1 && v.role === "original" ? tr("（原稿）") : "", v2: v.attachment_id === id ? tr("（当前选择）") : "", v3: who(v), v4: formatDateTime(v.created_at) })}</figcaption>
+                )}
+                <PreviewCanvas file={v} className={`viewer-canvas${((v.text_preview && !v.preview) || v.preview === "pdf" || v.preview === "archive" || v.preview === "office") && !compare ? " text" : ""}`}>
+                  {v.preview === "pdf" && !compare ? (
+                    <Suspense fallback={<div className="text-preview-state" role="status">{tr("正在读取 PDF…")}</div>}>
+                      <PdfPreview
+                        key={v.attachment_id}
+                        id={v.attachment_id}
+                        name={v.original_name}
+                        initialPage={v.attachment_id === target.id ? target.page : undefined}
+                        onClose={onClose}
+                      />
+                    </Suspense>
+                  ) : v.preview === "office" && !compare ? (
+                    <Suspense fallback={<div className="text-preview-state" role="status">{tr("正在解析文档内容…")}</div>}>
+                      <OfficePreview key={v.attachment_id} attachmentId={v.attachment_id} originalName={v.original_name} hideOpenButton />
+                    </Suspense>
+                  ) : v.preview === "archive" && !compare ? (
+                    <Suspense fallback={<div className="text-preview-state" role="status">{tr("正在读取压缩包目录…")}</div>}>
+                      <ArchivePreview key={v.attachment_id} attachmentId={v.attachment_id} originalName={v.original_name} />
+                    </Suspense>
+                  ) : v.text_preview && !v.preview && !compare ? (
+                    <Suspense fallback={<div className="text-preview-state" role="status">{tr("正在读取文本…")}</div>}>
+                      <TextPreview key={v.attachment_id} id={v.attachment_id} name={v.original_name} size={v.size_bytes} onClose={onClose} />
+                    </Suspense>
+                  ) : !v.preview || failed.has(v.attachment_id) ? (
+                    <div className="viewer-msg">
+                      <FileBadge name={v.original_name} mime={v.mime} />
+                      <div>{tr("{v} 原文件可以下载。", { v: v.preview === "video"
+                          ? tr("这个视频无法在浏览器中播放（可能是编码或格式不受支持）。")
+                          : v.preview === "audio"
+                            ? tr("这段音频无法在浏览器中播放（可能是编码或格式不受支持）。")
+                            : v.preview
+                              ? tr("这个文件无法生成预览。")
+                              : tr("这种文件暂不支持预览。") })}</div>
+                      <div className="row" style={{ justifyContent: "center" }}>
+                        {v.attachment_id === cur?.attachment_id && curLocal.officeApp && (
+                          <button
+                            type="button"
+                            className="btn small primary"
+                            onClick={() =>
+                              void curLocal.openInOffice().catch((err) =>
+                                notify(tr("无法唤起本地应用：{message}", { message: (err as Error).message })),
+                              )
+                            }
+                          >
+                            {localOfficeOpenLabel(curLocal.officeApp.appName)}
+                          </button>
+                        )}
+                        <a className="btn small" href={url(`/api/attachments/${v.attachment_id}/content`)} download={v.original_name}>{tr("下载原文件")}</a>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="viewer-media">
+                      <Picture
+                        v={v}
+                        width={widthOf(v)}
+                        playing={playing && !compare}
+                        localBlobUrl={v.attachment_id === cur?.attachment_id ? curLocal.localBlobUrl : null}
+                        onFail={markFailed}
+                        onSize={(w, h) => setSize(v.attachment_id, w, h)}
+                      />
+                      {v.preview === "gif" && !compare && !playing && (
+                        <button className="viewer-play-big" onClick={() => setPlaying(true)} aria-label={tr("播放动图")}>
+                          <Icon name="play" size={34} />
+                          <span>{tr("播放")}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </PreviewCanvas>
+              </figure>
+            ),
+          )}
+          {cur?.preview === "gif" && !compare && playing && (
+            <button className="btn small viewer-play" onClick={() => setPlaying(false)}>{tr("暂停")}</button>
+          )}
+        </div>
+
+        {infoCur && (
+          <aside className="viewer-info" aria-label={tr("文件信息")} aria-busy={!cur} style={!cur ? { opacity: 0.7 } : undefined}>
+            <div className="viewer-name">{infoCur.original_name}</div>
+            <div className="muted small">
+              {formatBytes(infoCur.size_bytes)} · {who(infoCur)} · {formatDateTime(infoCur.created_at)}
+              {infoCur.role === "generated" && <span className="tag generated"> {tr("生成")}</span>}
+            </div>
+            {infoCur.change_note ? (
+              <p className="viewer-note">{infoCur.change_note}</p>
+            ) : (
+              infoCur.message_text && <Clamp className="viewer-note" text={infoCur.message_text} lines={5} />
+            )}
+            {infoCur.round && (
+              <div className="viewer-round">
+                <div className="small muted">{tr("任务第 {number} 轮的成果{v}", { number: infoCur.round.number, v: infoCur.round.files.length > 1 ? tr("（本轮共 {n} 个文件）", { n: infoCur.round.files.length }) : "" })}</div>
+                {infoCur.round.files.length > 1 && (
+                  <div className="viewer-round-files" role="group" aria-label={tr("同一轮的文件")}>
+                    {infoCur.round.files.map((f) => (
+                      <button
+                        key={f.attachment_id}
+                        className={`chip${f.attachment_id === id ? " active" : ""}`}
+                        aria-pressed={f.attachment_id === id}
+                        title={f.original_name}
+                        onClick={() => setId(f.attachment_id)}
+                      >
+                        {f.original_name.length > 22 ? `${f.original_name.slice(0, 18)}…` : f.original_name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            {infoCur.revises_attachment_id && (
+              <div className="muted small">
+                {infoCur.based_on_version
+                  ? infoCur.based_on_older
+                    ? tr("基于第 {based_on_version} 版修改（当时已有更新的版本）", { based_on_version: infoCur.based_on_version })
+                    : tr("基于第 {based_on_version} 版修改", { based_on_version: infoCur.based_on_version })
+                  : tr("基于一个已删除的版本修改")}
+              </div>
+            )}
+            <div className="row viewer-actions">
+              {canCompare && (
+                <button className="btn small" onClick={() => setCompare((c) => !c)} aria-pressed={compare}>
+                  {compare ? tr("退出对比") : tr("对比")}
+                </button>
+              )}
+              {curLocal.officeApp && (
+                <button
+                  type="button"
+                  className="btn small primary"
+                  disabled={!cur || openingOffice}
+                  onClick={() => {
+                    setOpeningOffice(true);
+                    void curLocal
+                      .openInOffice()
+                      .catch((err) => notify(tr("无法唤起本地应用：{message}", { message: (err as Error).message })))
+                      .finally(() => setOpeningOffice(false));
+                  }}
+                >
+                  {localOfficeOpenLabel(curLocal.officeApp.appName)}
+                </button>
+              )}
+              {(!curLocal.officeApp || !(window as Window & { __convaultNativeOffice?: boolean }).__convaultNativeOffice) && canSystemShareFiles() && (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={!cur}
+                  onClick={() =>
+                    void openAttachmentViaSystemShare({
+                      attachmentId: infoCur.attachment_id,
+                      sha256: infoCur.sha256,
+                      originalName: infoCur.original_name,
+                      mime: infoCur.mime,
+                      preview: infoCur.preview,
+                      sizeBytes: infoCur.size_bytes,
+                      conversationId: source?.conversation_id ?? conversationId ?? null,
+                      conversationTitle: source?.conversation_title ?? conversationTitle ?? null,
+                      messageSeq: infoCur.seq,
+                    }).catch((err) =>
+                      notify(tr("无法唤起本地应用：{message}", { message: (err as Error).message })),
+                    )
+                  }
+                >
+                  {tr("用系统应用打开")}
+                </button>
+              )}
+              <a
+                className="btn small"
+                href={curLocal.localBlobUrl ?? url(`/api/attachments/${infoCur.attachment_id}/content`)}
+                download={infoCur.original_name}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+                    e.preventDefault();
+                    void curLocal.saveToDisk().then((res) => {
+                      if (res && res.boundPath) {
+                        notify(tr("已写入本机文件夹：{path}", { path: res.boundPath }), "info");
+                      }
+                    });
+                  }
+                }}
+                tabIndex={0}
+              >
+                <Icon name="download" size={15} /> {tr("下载原文件")}
+              </a>
+              {curLocal.status === "cached" ? (
+                <button
+                  type="button"
+                  className="btn small"
+                  onClick={() => void curLocal.removeFromLocal()}
+                  title={tr("已缓存到本机，点击可从本地缓存移除（保留服务器原件）")}
+                >
+                  <Icon name="check" size={14} /> {tr("已缓存到本地")}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={curLocal.status === "downloading"}
+                  onClick={() => void curLocal.cacheToLocal()}
+                  title={tr("缓存到浏览器本地存储，下次播放或查看零网络延迟")}
+                >
+                  <Icon name="install" size={14} />{" "}
+                  {curLocal.status === "downloading"
+                    ? tr("缓存中 {p}%", { p: curLocal.progress ?? 0 })
+                    : tr("缓存到本地")}
+                </button>
+              )}
+              {onLocate && infoCur.seq != null && (
+                <button className="btn small" onClick={() => { onClose(); onLocate(infoCur.seq!, infoCur.attachment_id, lastCurRef.current?.listId ?? target.id); }}>{tr("在会话中定位")}</button>
+              )}
+            </div>
+            {compare && (
+              <label className="field small">
+                <span>{tr("与哪个版本对比")}</span>
+                <select value={otherId ?? ""} onChange={(e) => setOtherId(e.target.value)}>
+                  {avail
+                    .filter((x) => x.attachment_id !== id && isRasterImage(x))
+                    .map((x) => (
+                      <option key={x.attachment_id} value={x.attachment_id}>{tr("第 {version} 版 · {original_name}", { version: x.version, original_name: x.original_name })}</option>
+                    ))}
+                </select>
+              </label>
+            )}
+            {versions.length > 1 && (
+              <div className="viewer-versions" role="list" aria-label={tr("版本")}>
+                <div className="small muted">{tr("版本")}</div>
+                {[...versions].reverse().map((v) =>
+                  v.available ? (
+                    <button key={v.attachment_id} role="listitem" className={`viewer-version${v.attachment_id === id ? " active" : ""}`} aria-current={v.attachment_id === id} onClick={() => setId(v.attachment_id)}>
+                      {isRasterImage(v) ? <img src={still(v.attachment_id)} alt="" /> : <FileBadge name={v.original_name} mime={v.mime} />}
+                      <span>
+                        <span className="vv-title">{tr("第 {version} 版{v} {v2}", { version: v.version, v: v.version === 1 && v.role === "original" ? tr(" · 原稿") : "", v2: v.attachment_id === fam?.latest_attachment_id ? tr(" · 最新") : "" })}</span>
+                        <span className="vv-note">
+                          {who(v, currentUserId)} · {v.change_note || v.original_name}
+                        </span>
+                      </span>
+                    </button>
+                  ) : (
+                    <div key={v.attachment_id} role="listitem" className="viewer-version gone">{tr("第 {version} 版已删除", { version: v.version })}</div>
+                  ),
+                )}
+              </div>
+            )}
+            <details className="viewer-tech">
+              <summary>{tr("详细信息")}</summary>
+              <div className="small mono">SHA-256 {infoCur.sha256}</div>
+              <div className="small mono">{infoCur.attachment_id}</div>
+              {infoCur.work_item_id && <div className="small mono">{tr("任务 {work_item_id}", { work_item_id: infoCur.work_item_id })}</div>}
+            </details>
+            {!readOnly && (
+              <LinkEditor cur={infoCur} linked={!!infoCur.revises_attachment_id} open={linking} onToggle={setLinking} onChanged={() => setAttempt(n => n + 1)} />
+            )}
+            {!readOnly && onDelete && (canModerate || (currentUserId != null && infoCur.author_user_id === currentUserId)) && (
+              <button
+                className="link-btn danger small"
+                onClick={() => onDelete({ id: infoCur.attachment_id, original_name: infoCur.original_name, size_bytes: infoCur.size_bytes })}
+                disabled={!cur || deleting?.has(infoCur.attachment_id)}
+              >
+                {deleting?.has(infoCur.attachment_id) ? tr("删除中…") : versions.length > 1 ? tr("删除这个版本") : tr("删除这个文件")}
+              </button>
+            )}
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Administrator action for older files: declare which earlier file this one revises. Never automatic. */
+function LinkEditor({ cur, linked, open, onToggle, onChanged }: { cur: Available; linked: boolean; open: boolean; onToggle: (o: boolean) => void; onChanged: () => void }) {
+  const [files, setFiles] = useState<{ id: string; original_name: string; created_at: string }[] | null>(null);
+  const [pick, setPick] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open || files) return;
+    api<{ conversation_id: string }>("GET", `/api/attachments/${cur.attachment_id}`)
+      .then((a) => api<{ items: { id: string; original_name: string; created_at: string }[] }>("GET", `/api/conversations/${a.conversation_id}/files?limit=100`))
+      .then((r) => setFiles(r.items.filter((f) => f.id !== cur.attachment_id && f.created_at < cur.created_at)))
+      .catch((e) => setError((e as Error).message));
+  }, [open, files, cur]);
+  async function save(base: string | null) {
+    setError("");
+    try {
+      await api("PUT", `/api/attachments/${cur.attachment_id}/revision`, { revises_attachment_id: base, note: note || null });
+      onToggle(false);
+      onChanged();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  if (linked)
+    return (
+      <button className="link-btn small" onClick={() => save(null)}>{tr("取消与上一版的关联")}</button>
+    );
+  return (
+    <details className="viewer-tech" open={open} onToggle={(e) => onToggle((e.target as HTMLDetailsElement).open)}>
+      <summary>{tr("标记为更早文件的新版本…")}</summary>
+      <p className="muted small">{tr("只在你确认这是同一份作品的修改版时使用。不会自动关联任何文件。")}</p>
+      <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label={tr("更早的文件")}>
+        <option value="">{tr("选择这个会话中更早的文件")}</option>
+        {files?.map((f) => (
+          <option key={f.id} value={f.id}>
+            {f.original_name} · {formatDateTime(f.created_at)}
+          </option>
+        ))}
+      </select>
+      <input value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} placeholder={tr("改了什么（可选）")} aria-label={tr("修改说明")} />
+      {error && <div className="error-text small">{error}</div>}
+      <button className="btn small" disabled={!pick} onClick={() => save(pick)}>{tr("保存关联")}</button>
+    </details>
+  );
+}

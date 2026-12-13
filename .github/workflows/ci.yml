@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bridge:
+    name: Executor bridge (Node.js 24)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: node --test *.test.mjs
+        working-directory: deploy/bridge
+
+  backend:
+    name: Backend & MCP (Python 3.12 + PostgreSQL 17)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: convault
+          POSTGRES_PASSWORD: devpass
+          POSTGRES_DB: convault_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U convault -d convault_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: backend/requirements.txt
+      - name: Install dependencies
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest httpx fpdf2
+      - name: Prepare CJK font for OCR fixtures
+        run: |
+          if [ ! -f /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          fi
+          test -r /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+      - name: Check executor runner syntax
+        run: |
+          bash -n agent/executor/convault-executor-run
+          bash -n agent/executor/convault-executor-setup.sh
+          python -m py_compile agent/convault_workspace.py
+      - name: Run pytest suite
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://convault:devpass@127.0.0.1:55432/convault_test
+          ORT_DISABLE_TELEMETRY: "1"
+          PGOPTIONS: "-c timezone=UTC"
+          CONVAULT_TEST_CJK_FONT: /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc
+        run: python -m pytest -q
+
+  frontend:
+    name: Frontend (Typecheck, i18n & Build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: frontend
+        run: npm run typecheck
+      - name: Check i18n coverage
+        working-directory: frontend
+        run: npm run i18n:check
+      - name: Production build
+        working-directory: frontend
+        run: npm run build

@@ -1,0 +1,117 @@
+// Real isolated-backend transitions, scripted MCP executors (not model agents).
+// No reload to make state changes appear. Carbon reviews the assertions and raw results.
+import { chromium, webkit } from 'playwright';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+const BASE=process.env.BASE_URL ?? 'http://127.0.0.1:18809';
+const browser=await ({chromium,webkit}[process.env.BROWSER ?? 'chromium']).launch();
+const ctx=await browser.newContext({viewport:{width:1440,height:950},locale:"zh-CN"});
+const page=await ctx.newPage();
+const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+await page.goto(BASE);
+await page.locator('input[autocomplete="username"]').fill(process.env.ADMIN_USERNAME ?? "admin");
+await page.getByLabel('密码').fill(process.env.ADMIN_PASSWORD);
+await page.getByRole('button',{name:'登录',exact:true}).click();
+await page.locator('.sidebar').waitFor();
+const api=async(method,path,data)=>{
+ const csrf=(await ctx.cookies(BASE)).find(c=>c.name==='cv_csrf')?.value;
+ const r=await page.request.fetch(BASE+path,{method,data,headers:{'X-CSRF-Token':csrf}});
+ assert(r.ok(),`${method} ${path}: ${r.status()} ${await r.text()}`); return r.json();
+};
+let rpc=0;
+const key=()=>crypto.randomUUID();
+const mcp=async(t,name,args={})=>{
+ const r=await fetch(BASE+'/mcp',{method:'POST',headers:{Authorization:`Bearer ${t.token}`,'Content-Type':'application/json',Accept:'application/json, text/event-stream'},body:JSON.stringify({jsonrpc:'2.0',id:++rpc,method:'tools/call',params:{name,arguments:args}})});
+ const body=await r.json(),v=body.result;
+ assert(!v?.isError && v?.structuredContent,`${name}: ${JSON.stringify(body)}`);return v.structuredContent;
+};
+const stamp=key().slice(0,8), tokens=[];let cid;
+const header='.conv-header .conv-avatar svg.character';
+let row;
+const navigate=async(path)=>{await page.evaluate(h=>{location.hash=h},path);};
+const wait=async(fn,args,timeout=25000)=>page.waitForFunction(fn,args,{timeout});
+const state=async(expected,label,detail)=>{
+ await wait(({header,row,expected,detail})=>[header,row,...(detail?['.work-sub svg.character']:[])].every(s=>document.querySelector(s)?.getAttribute('data-state')===(s==='.work-sub svg.character'?detail:expected)),{header,row,expected,detail});
+ if(label) assert((await page.locator(row).locator('..').locator('..').textContent()).includes(label),`sidebar label ${label}`);
+ console.log('PASS',expected,label??'',detail?`detail=${detail}`:'');
+};
+const task=async(t,title)=>(await api('POST',`/api/conversations/${cid}/work-items`,{title,instructions:'Synthetic state alignment acceptance.',material_ids:[],executor_token_id:t?.id??null})).work_item.work_item_id;
+const claim=async(t,w)=>(await mcp(t,'claim_work_item',{work_item_id:w,idempotency_key:key()})).run_id;
+const submit=(t,r,extra={})=>mcp(t,'submit_work_result',{run_id:r,summary:'Synthetic result '+key(),idempotency_key:key(),...extra});
+const overview=w=>api('GET',`/api/work-items/${w}`);
+const expectPhase=async(w,code)=>assert.equal((await overview(w)).work_item.phase.code,code);
+try {
+ cid=(await api('POST','/api/conversations',{title:'State alignment QA '+stamp})).id;
+ row=`.sidebar a[href="#/c/${cid}"] svg.character`;
+ const token=async(name)=>{const t=await api('POST','/api/tokens',{name:`${name} ${stamp} (scripted QA)`,conversation_ids:[cid],permissions:['read','append_messages','execute_work'],expires_in_days:1});tokens.push(t.id);return t;};
+ const a=await token('A'),b=await token('B');
+ for(const t of [a,b])await mcp(t,'report_executor_status',{status:{convault_executor_status:1,host_id:crypto.randomBytes(16).toString('hex'),capabilities:['text'],max_concurrent:4,measurements:{unavailable:[]},workload:{}}});
+ await navigate(`/c/${cid}`);await state('idle');
+ await api('POST',`/api/conversations/${cid}/messages`,{text:'Own message '+stamp});
+ await page.locator('.msg',{hasText:'Own message '+stamp}).waitFor({timeout:15000});
+ const own=await page.locator(header).evaluate(async e=>{const states=[];for(let i=0;i<30;i++){states.push(e.dataset.state);await new Promise(r=>setTimeout(r,100));}return states});
+ assert(own.every(x=>x==='idle'),'own message must not notify');console.log('PASS own message leaves idle unchanged');
+ const wa=await task(null,'Main '+stamp);
+ await navigate(`/c/${cid}`); await state('alert','未指定执行者');
+ await api('POST',`/api/work-items/${wa}/continue`,{executor_token_id:a.id});
+ await state('eclipse','待领取');
+ assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-mark`).count(),0);
+ let ra=await claim(a,wa); await state('orbit','进行中');
+ await navigate(`/c/${cid}/w/${wa}`); await state('orbit','进行中','orbit');
+ await mcp(a,'request_user_input',{run_id:ra,question:'Which date? '+stamp,idempotency_key:key()});
+ await state('doubt','等你回答','doubt');
+ await mcp(b,'append_message',{conversation_id:cid,text:'Arrival during question '+stamp,idempotency_key:key()});
+ await page.locator('.msg',{hasText:'Arrival during question '+stamp}).waitFor({timeout:15000});
+ const questionStates=await page.evaluate(async({header,row})=>{const out=[];for(let n=0;n<35;n++){out.push([document.querySelector(header)?.dataset.state,document.querySelector(row)?.dataset.state]);await new Promise(r=>setTimeout(r,100));}return out},{header,row});
+ assert(questionStates.every(x=>x.every(v=>v==='doubt')),'new message must not conceal question');
+ console.log('PASS urgent question survives message arrival');
+ await api('POST',`/api/work-items/${wa}/inputs`,{kind:'answer',text:'November 20'});
+ ra=await claim(a,wa); await state('orbit','进行中','orbit');
+ const same=await task(a,'Same executor '+stamp);await expectPhase(same,'waiting_capacity');await state('orbit','进行中','orbit');
+ await page.getByRole('button',{name:'关闭任务面板',exact:true}).click();
+ await page.locator('.work-card',{hasText:'Same executor '+stamp}).locator('svg[data-state="eclipse"]').waitFor({timeout:20000});
+ await page.locator('.work-card',{hasText:'Main '+stamp}).click();
+ await api('POST',`/api/work-items/${same}/cancel`,{});console.log('PASS queued task shows eclipse while aggregate remains orbit');
+ const wb=await task(b,'Parallel '+stamp);await claim(b,wb);
+ await state('binary','进行中','orbit');
+ await mcp(b,'append_message',{conversation_id:cid,text:'Parallel arrival '+stamp,idempotency_key:key()});
+ await page.locator('.msg',{hasText:'Parallel arrival '+stamp}).waitFor({timeout:15000});
+ await state('binary','进行中','orbit');console.log('PASS incoming message does not downgrade parallel work');
+ await submit(a,ra,{outcome:'failed'});await expectPhase(wa,'failed');
+ await state('alert','失败','alert');
+ console.log('PASS failure outranks other running task');
+ await api('POST',`/api/work-items/${wa}/continue`,{text:'Try again'});ra=await claim(a,wa);
+ await state('binary','进行中','orbit');
+ await api('DELETE',`/api/tokens/${b.id}`);await expectPhase(wb,'executor_revoked');
+ await state('alert','执行者已失去权限','orbit');
+ await api('POST',`/api/work-items/${wb}/cancel`,{});await state('orbit','进行中','orbit');
+ await page.getByRole('button',{name:'关闭任务面板',exact:true}).click(); // do not auto-mark the next result seen
+ await page.locator('.work-panel').waitFor({state:'hidden'});
+ await page.evaluate(({header,row})=>{window.stateEvents=[];const record=()=>window.stateEvents.push({at:performance.now(),h:document.querySelector(header)?.dataset.state,r:document.querySelector(row)?.dataset.state});new MutationObserver(record).observe(document.querySelector('.layout'),{subtree:true,attributes:true,attributeFilter:['data-state']});record();},{header,row});
+ const first=await submit(a,ra);await expectPhase(wa,'result_new');
+ await wait(()=>window.stateEvents.some(x=>x.h==='burst'&&x.r==='burst'));
+ await state('notify','新结果');
+ // Reading from another client must clear a completed task's unread state without navigation.
+ await api('POST',`/api/work-items/${wa}/seen`,{result_message_id:first.result_message_id});
+ await state('idle');
+ console.log('PASS remote result-seen reaches all active surfaces');
+ await api('POST',`/api/work-items/${wa}/inputs`,{kind:'follow_up',text:'Add chart'});
+ await expectPhase(wa,'additions_pending');await state('doubt','补充待处理');
+ await api('POST',`/api/work-items/${wa}/continue`,{});ra=await claim(a,wa);await state('orbit','进行中');
+ await page.evaluate(()=>{window.stateEvents=[]});
+ const second=await submit(a,ra);assert.notEqual(second.result_message_id,first.result_message_id);
+ await wait(()=>window.stateEvents.some(x=>x.h==='burst'&&x.r==='burst'));
+ await state('notify','新结果');
+ console.log('PASS second result in same task produces a fresh completion gesture');
+ await page.locator('.work-toggle').click();
+ await page.locator('.work-row',{hasText:'Main '+stamp}).click();
+ await state('idle',null,'idle');
+ assert.equal((await overview(wa)).work_item.latest_result_message_id,second.result_message_id);
+ assert((await page.evaluate(()=>window.stateEvents)).every(x=>[x.h,x.r].every(s=>['idle','eclipse','orbit','thinking','binary','doubt','alert','notify','burst'].includes(s))),'no invented activity states');
+ assert.deepEqual(errors,[],'page errors');
+ console.log('PASS real API chain, repeat result IDs, no page errors; '+(process.env.BROWSER??'chromium'));
+} finally {
+ for(const t of tokens)await api('DELETE',`/api/tokens/${t}`).catch(()=>{});
+ if(cid)await api('DELETE',`/api/conversations/${cid}`).catch(()=>{});
+ await browser.close();
+}

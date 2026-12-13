@@ -1,0 +1,9 @@
+.bot-profile, .bot-profile > span { display: block; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.bot-profile { color: var(--text-2); font-size: 13px; line-height: 1.5; margin-top: 4px; font-weight: normal; }
+.bot-profile > .bot-tags, .bot-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.bot-tags > span { border-radius: 6px; padding: 1px 6px; background: var(--fill); max-width: 100%; }
+.bot-editor { margin: 12px 0; padding: 12px 0; border-block: 1px solid var(--separator); font-size: 14px; overflow-wrap: anywhere; }
+.bot-editor p { margin: 5px 0; }
+.bot-editor fieldset { display: grid; border: 0; margin: 8px 0 0; padding: 0; min-width: 0; gap: 8px; }
+.bot-editor input, .bot-editor textarea, .bot-choice { min-width: 0; max-width: 100%; }
+.bot-editor .btn { max-width: 100%; height: auto; white-space: normal; }

@@ -1,0 +1,39 @@
+[project]
+name = "convault"
+version = "0.1.0"
+description = "Self-hosted conversation-based work-materials store with an MCP interface"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115",
+  "uvicorn[standard]>=0.30",
+  "sqlalchemy>=2.0",
+  "psycopg[binary]>=3.2",
+  "alembic>=1.13",
+  "pydantic-settings>=2.4",
+  "mcp>=2.3,<3",
+  # MCP extracts untrusted JSON trace metadata; older versions have quadratic parsing.
+  "opentelemetry-api>=1.45.2",
+  "argon2-cffi>=23.1",
+  "pillow>=10.4",
+  "filetype>=1.2",
+  "psutil>=7.2; sys_platform == 'darwin'",  # decoder memory supervision on macOS
+  "google-auth>=2.30",
+  "requests>=2.32",
+  "oss2>=2.19",
+  "boto3>=1.35",
+  # content index (services/content_index.py): local text extraction and OCR, no network
+  "pypdfium2>=5.14",
+  "rapidocr>=3.10,<4",
+  "onnxruntime>=1.31",
+  # SVG previews (app/svg_render.py): resvg in an isolated child process; no scripts, no network
+  "resvg-py>=0.5,<0.6",
+  # collaboration invitations: the retry box for an issued participant credential (AES-GCM)
+  "cryptography>=43",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "httpx>=0.27", "fpdf2>=2.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

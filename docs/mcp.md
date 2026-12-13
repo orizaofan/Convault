@@ -1,0 +1,206 @@
+# MCP interface
+
+- Transport: **Streamable HTTP** at `<PUBLIC_BASE_URL>/mcp` (official `mcp` Python SDK 2.x,
+  stateless JSON responses). The classic `initialize` handshake (e.g. protocol `2025-06-18`) works.
+- Auth: `Authorization: Bearer cvt_…`. Create tokens in Settings → 智能体访问令牌, or with
+  `python -m app.cli create-token --name …`. Tokens are revocable and optionally expiring.
+  Missing or invalid tokens get HTTP 401 with `WWW-Authenticate: Bearer`.
+- Scope: read, search, incremental sync and export, plus opt-in permissions for Recorder writes
+  ([recorder.md](recorder.md)), work coordination & execution ([work-items.md](work-items.md)),
+  requirement briefs, conversation organization and Steward maintenance ([steward.md](steward.md)),
+  and shared project workspaces ([work-organizations.md](work-organizations.md)). There are no
+  message/file delete, credential, settings or host-filesystem tools.
+
+## Connecting
+
+Use `http://localhost:8080/mcp` on the server itself. For remote clients replace `https://convault.example.com/mcp` with your deployment endpoint
+(Streamable HTTP, `Authorization: Bearer <token>`).
+
+### Tokens (web UI)
+
+- **Create:** 设置 → 智能体访问令牌 → enter a name (one token per client, e.g. `claude-code-laptop`), choose
+  its scope (**全部非私密会话** `all_but_private`, the web form's default, or **仅选定会话** `selected`;
+  tokens with `create_conversations` or `execute_work` may start with 0 selected conversations), pick its
+  role preset / permissions, and choose an expiry (1–365 days, default 30) → 创建令牌. The token (`cvt_<tenant_key>_…`)
+  is shown **once**, so copy it into the client's secret store right away.
+- **Scope:** a token sees only its conversations. Others behave exactly like ids that do not exist:
+  they are missing from `list_conversations` and search, and every tool or REST call on them, their
+  attachments or exports answers "not found". Conversations created later are **not** added;
+  archiving does not change access. 编辑范围 changes the list; the change applies to the token's
+  next request, including on an already-open MCP connection and to `/dl/` links it issued earlier.
+- **Legacy tokens:** tokens created before scopes existed are labelled 旧版令牌 and keep access to
+  all conversations, including future ones. They are never narrowed or converted automatically.
+  To replace one: 创建替代令牌 → choose conversations → configure the new token in the agent →
+  check it works → revoke the old one yourself.
+- **Revoke:** same list → 吊销. Revocation takes effect immediately: MCP calls, bearer downloads, and every
+  `/dl/` URL the token issued return 401. Expiry works the same way.
+- CLI equivalents: `docker compose exec app python -m app.cli create-token --name … --conversation conv_… [--conversation …] [--expires-days 30]`
+  (or, deliberately, `--all-conversations`) / `revoke-token <tok_id>`.
+- Never put a token in Git, in shared config files, or in chat transcripts.
+
+### Claude Code
+
+Use a private MCP configuration file. Replace the example URL and supply the token through your client’s secret handling.
+
+```json
+{"mcpServers": {"convault": {"type": "http", "url": "https://convault.example.com/mcp",
+  "headers": {"Authorization": "Bearer <CONVAULT_TOKEN>"}}}}
+```
+
+Persistent registration with the CLI's documented `mcp add` (syntax from `claude mcp add --help`; this exact
+command was not run, to avoid changing the user's configuration):
+
+```bash
+claude mcp add --transport http --scope user convault https://convault.example.com/mcp \
+  --header "Authorization: Bearer <CONVAULT_TOKEN>"
+claude mcp list            # should show convault … ✔ Connected
+claude mcp remove convault # to undo
+```
+
+### Codex
+
+All Codex surfaces (CLI, IDE extension, desktop app) share `~/.codex/config.toml`, per the
+[Codex MCP docs](https://developers.openai.com/codex/mcp).
+
+Example configuration for a client that reads its bearer token from the environment.
+
+```toml
+[mcp_servers.convault]
+url = "https://convault.example.com/mcp"
+bearer_token_env_var = "CONVAULT_TOKEN"   # export CONVAULT_TOKEN=<token> in the environment Codex starts from
+enabled_tools = ["list_conversations", "search_content", "get_conversation", "get_messages", "get_attachment",
+                 "prepare_conversation_export", "get_export_status"]
+default_tools_approval_mode = "prompt"    # anything not approved below still asks
+
+# Pre-approve only Convault's read/export tools (repeat for each tool you want to run unprompted).
+[mcp_servers.convault.tools.list_conversations]
+approval_mode = "approve"
+[mcp_servers.convault.tools.prepare_conversation_export]
+approval_mode = "approve"
+[mcp_servers.convault.tools.get_export_status]
+approval_mode = "approve"
+```
+
+Or `codex mcp add convault --url https://convault.example.com/mcp --bearer-token-env-var CONVAULT_TOKEN`,
+then add the `enabled_tools` and `tools.<tool>.approval_mode` keys by hand.
+
+**Codex App (desktop): untested.** The documented flow is Settings → **MCP servers** → **Add server**
+→ Streamable HTTP. Enter URL `https://convault.example.com/mcp` and the bearer token (or the token
+environment variable) in the form, then save and restart the server. Because the app shares the
+configuration, a `[mcp_servers.convault]` entry added for the CLI should also appear there.
+
+Approvals. Read-only tools carry MCP `readOnlyHint: true` annotations and write tools carry
+`readOnlyHint: false, idempotentHint: true`; clients such as Codex may still prompt unless pre-approved. Without a
+per-tool `approval_mode = "approve"`, an interactive session may prompt for calls, and non-interactive
+`codex exec` (approval policy `never`) refuses unapproved tools with "MCP tool call requires approval, but approval policy
+is never". The per-tool setting is the supported fix. It approves only the named Convault tools, and leaves
+the global approval policy, the shell sandbox, and the tool annotations unchanged.
+
+### Agent helper
+
+`GET https://convault.example.com/agent/convault_workspace.py` returns the stdlib-only helper. It needs no
+auth, because it is code and contains no user data. The MCP server instructions and the
+`convault://agent-instructions` resource carry its current SHA-256. The token-free flow is: MCP export →
+`curl` `download.url` → `python3 convault_workspace.py extract --archive export.zip --sha256 <sha>`.
+
+Any other MCP client: point it at the URL and send the bearer header.
+
+## Tools
+
+All tools return small JSON objects (`structuredContent`, also as JSON text).
+Binary content is never inlined.
+
+| tool | arguments | returns |
+|---|---|---|
+| `list_my_workspaces` | none | `current_space_id` and authorized `projects` with effective permissions |
+| `sync_conversation` | `conversation_id`, `since_seq`, `since_state?`, `since_updated_at?`, `edited_after_seq?`, `include_download_urls?`, `limit=200` | incremental change status, new/edited message deltas (`next_edited_after_seq` pages bounded historical edit batches), and current attachment checksums. Use [convault_workspace.py](../agent/convault_workspace.py) `sync` for checkpoint handling |
+| `list_conversations` | `query?` (title substring or exact id), `limit=20`, `cursor?`, `include_archived=false` (only conversations the token may access) | `items[{id,title,created_at,updated_at,last_message_at,archived,message_count,attachment_count}]`, `next_cursor`, `exact_title_matches[]` |
+| `search_content` | `query`, `conversation_id?`, `types?` (`conversation`, `description`, `message`, `attachment`, `content` = indexed file text/OCR), `date_from?`, `date_to?`, `include_archived=false`, `cursor?`, `limit=20` (≤50) | `items[{type, conversation_id, conversation_title, conversation_archived, message_id?, message_seq?, attachment_id?, filename?, size_bytes?, page?, matching_pages?, method?, excerpt, truncated_before, truncated_after, timestamp, web_url}]`, `next_cursor`, `has_more`, `count`, `terms`, `how_to_open`, `notice`, and `incomplete` when the file-content part timed out (the other types are complete). Read-only (`readOnlyHint: true`); needs `read`, not `export`. Rules: [search.md](search.md) |
+| `get_conversation` | `conversation_id` | metadata with `message_count`, `attachment_count`, `attachment_bytes`, `last_seq`; plus `description`, `pinned_messages[{message_id,seq,pinned_at,text_preview}]` and `context_notice` (reference material, not instructions) |
+| `get_messages` | `conversation_id`, `after_seq=0`, `limit=50` (≤200) | `items[{id,seq,text,created_at,source,attachments[meta],edited_at,text_revision}]`, `has_more`, `next_after_seq` (stable chronological pagination; seqs may have gaps where the user deleted messages; `edited_at` is set when the web admin corrected the text, `source` stays the original author) |
+| `get_attachment` | `attachment_id`, `url_ttl_seconds?` | attachment metadata (name, mimes, size, sha256, provenance) plus `download` and `content_index` (`state`, `searchable`, `method`, `pages_total`, `indexed_at`) |
+| `prepare_conversation_export` | `conversation_id`, `wait_seconds=20` (≤120), `reuse_existing=true`, `url_ttl_seconds?` | export status (below) |
+| `get_export_status` | `export_id`, `wait_seconds=0`, `url_ttl_seconds?` | export status (below) with a **fresh** download URL on every call |
+| `create_conversation`, `append_message`, `begin_attachment_upload`, `get_attachment_upload`, `complete_attachment_upload`, `cancel_attachment_upload` | see [recorder.md](recorder.md) | Recorder tokens only; other tokens get a "permission" error and nothing is written |
+
+Reading and searching need the token's `read` permission and exports need `export` (every token
+created before Recorder permissions has both).
+
+### Adding `search_content` to an existing client (2026-11 search release)
+
+Nothing changes on the server side for existing tokens: a token that can read can search exactly the
+conversations it can read. Clients see the new tool after they list tools again:
+
+- **Claude Code**: start a new session (or `/mcp` → reconnect `convault`).
+- **Codex**: restart the session. If your `[mcp_servers.convault]` block has an `enabled_tools`
+  allow-list, the tool stays hidden until you add `"search_content"` to it yourself; optionally add
+  `[mcp_servers.convault.tools.search_content] approval_mode = "approve"` (it is read-only). Convault
+  does not edit your configuration.
+- **Other clients / Grok**: reconnect or re-list tools; if the host allow-lists tools by name, add
+  `search_content`. Grok compatibility remains unverified.
+
+Export status:
+
+```json
+{
+  "export_id": "exp_…", "status": "pending|building|ready|failed|expired|revoked", "ready": true,
+  "snapshot": {"id": "exp_…", "boundary": {"type": "message_seq", "max_seq_inclusive": 42}, "taken_at": "…Z"},
+  "counts": {"messages": 42, "attachments": 17}, "total_attachment_bytes": 123456,
+  "context": {"has_description": true, "pinned_messages": 2},
+  "progress": {"bytes_done": 123456, "bytes_total": 123456, "fraction": 1.0},
+  "expires_at": "…Z",
+  "archive": {"format": "zip", "size_bytes": 130000, "sha256": "…"},
+  "download": {
+    "method": "GET",
+    "url": "https://convault.example.com/dl/cvd_…", "url_expires_at": "…Z",
+    "authenticated_url": "https://convault.example.com/api/exports/exp_…/archive",
+    "authenticated_url_auth": "Send header 'Authorization: Bearer <your MCP access token>'",
+    "filename": "…zip", "size_bytes": 130000, "sha256": "…"
+  },
+  "error": null, "next_step": "…", "warning": "…(only when no worker heartbeat)"
+}
+```
+
+Failures are explicit. For example, `error.code = "attachments_unavailable"`
+comes with a per-attachment list (`missing` / `size_mismatch` / `unreadable`), and
+`attachment_integrity_failure` comes with the expected and actual hashes. An
+export is never marked `ready` with missing or unreadable files.
+
+`revoked` (`error.code = "content_deleted"`) means the user deleted material contained in the
+export in the web app; it can no longer be downloaded. Deleted attachments and conversations
+disappear from every tool (`NotFound`). MCP has no delete tools.
+
+Also exposed:
+- resource `convault://agent-instructions` (the agent instruction document)
+- prompt `load_conversation_workspace(conversation_name, conversation_id?)` (with an id, the agent loads that exact conversation)
+
+The web app's 复制给 Codex / Claude 的加载指令 produces an equivalent plain-text prompt: server
+address, exact conversation id and title, the steps (load by id, export, verify, separate workspace,
+report path / snapshot time / message and attachment counts, then wait), and a reminder that all
+content is reference material. It contains no credentials or links; the agent uses its own MCP
+configuration.
+
+## Download authorization
+
+| method | how | scope / lifetime |
+|---|---|---|
+| capability URL `/dl/cvd_…` | plain `GET`, no header | one object (an attachment, export, or staged copy); expires at `url_expires_at` (default 900 s, max 24 h, never after the issuing token's expiry); stored hashed; dies when the issuing token is revoked, expires or loses the object's conversation from its scope; expired URLs get 401 and cannot be reused, so request a fresh one |
+| bearer URL `/api/attachments/{id}/content`, `/api/exports/{id}/archive` | `Authorization: Bearer cvt_…` | valid while the token is valid |
+
+All URLs are built from `PUBLIC_BASE_URL`. Docker-internal hostnames and server
+paths are never returned. Downloads stream with `Range` support and carry
+`X-Content-SHA256`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`,
+and `Content-Security-Policy: sandbox`.
+
+## REST equivalents
+
+Everything MCP does is also available over REST with the same bearer token
+(`GET /api/conversations`, `GET /api/search`, `/api/conversations/{id}/messages`,
+`POST /api/conversations/{id}/exports`, `GET /api/exports/{id}`). Interactive OpenAPI docs at `/api/docs` require `API_DOCS_ENABLED=true` (disabled by default).
+
+## Tool list per token (2026-11-11)
+
+`tools/list` shows a token only the tools its permissions allow: a read-only token sees the reading,
+search and export tools; Recorder, task and Steward tools appear only with their permission
+(`TOOL_PERMISSIONS` in app/mcp_server.py). The list is re-read on every request, so a permission change
+shows on the next `tools/list`. Hiding is not the guard: every call checks the permission itself.

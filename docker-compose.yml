@@ -1,0 +1,246 @@
+# Convault — self-hosted conversation-based work-materials store.
+#   cp .env.example .env   # replace every change-me-* value (POSTGRES/APP_DB/INDEXER_DB/ADMIN passwords) and set PUBLIC_BASE_URL;
+#                          # migrate refuses change-me-* role passwords
+#   docker compose up -d --build
+name: convault
+
+# app and worker connect as APP_DB_USER, a data-access-only role that `migrate` creates
+# (backend/app/dbroles.py). Without APP_DB_USER/APP_DB_PASSWORD they fall back to the owner.
+x-app-env: &app-env
+  DATABASE_URL: postgresql+psycopg://${APP_DB_USER:-${POSTGRES_USER:-convault}}:${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}@db:5432/${POSTGRES_DB:-convault}
+  DATA_DIR: /data
+  # The owner and indexer passwords stay out of app/worker containers (env_file would pass them in).
+  POSTGRES_PASSWORD: ""
+  APP_DB_PASSWORD: ""
+  INDEXER_DB_PASSWORD: ""
+
+# indexer connects as INDEXER_DB_USER, restricted to content-index and job-claim tables only.
+# When BLOB_BACKEND=minio, only blob-store read settings are passed in (no admin/OAuth/IM/staging secrets).
+x-indexer-env: &indexer-env
+  DATABASE_URL: postgresql+psycopg://${INDEXER_DB_USER:-${APP_DB_USER:-${POSTGRES_USER:-convault}}}:${INDEXER_DB_PASSWORD:-${APP_DB_PASSWORD:-${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}}}@db:5432/${POSTGRES_DB:-convault}
+  DATA_DIR: /data
+  BLOB_BACKEND: ${BLOB_BACKEND:-local}
+  MINIO_ENDPOINT_URL: ${MINIO_ENDPOINT_URL:-http://minio:9000}
+  MINIO_REGION: ${MINIO_REGION:-us-east-1}
+  MINIO_BUCKET: ${MINIO_BUCKET:-convault-blobs}
+  MINIO_PREFIX: ${MINIO_PREFIX:-}
+  MINIO_INDEXER_ACCESS_KEY: ${MINIO_INDEXER_ACCESS_KEY:-}
+  MINIO_INDEXER_SECRET_KEY: ${MINIO_INDEXER_SECRET_KEY:-}
+  MINIO_FORCE_PATH_STYLE: ${MINIO_FORCE_PATH_STYLE:-true}
+  MINIO_AUTO_CREATE_BUCKET: "false"
+  POSTGRES_PASSWORD: ""
+  APP_DB_PASSWORD: ""
+  INDEXER_DB_PASSWORD: ""
+  GOOGLE_CLIENT_SECRET: ""
+
+x-owner-env: &owner-env
+  DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-convault}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-convault}
+  DATA_DIR: /data
+
+# Runtime containers: unprivileged user (Dockerfile), no capabilities, no privilege
+# escalation, read-only root filesystem with per-service writable mounts.
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: ["/tmp:size=256m,mode=1777"]
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-convault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-convault}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [default, indexer]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Preferred durable object storage (enabled automatically when COMPOSE_PROFILES=minio in .env).
+  # Attached to `indexer` as well so the air-gapped OCR/text-extraction worker can read attachments
+  # over the internal Docker network with zero internet access.
+  minio:
+    build:
+      context: .
+      dockerfile: scripts/minio.Dockerfile
+      target: server
+    image: ${MINIO_IMAGE:-convault-minio:local}
+    profiles: [minio]
+    restart: unless-stopped
+    command: ["server", "/minio-data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-convault}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+    ports:
+      - "${MINIO_CONSOLE_BIND:-127.0.0.1}:${MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - minio-data:/minio-data
+    networks: [default, indexer]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9000/minio/health/live', timeout=3).read()"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Only this one-shot container receives storage admin credentials to provision
+  # the indexer's dedicated read-only policy. Disabled for local/external storage.
+  minio-init:
+    build:
+      context: .
+      dockerfile: scripts/minio.Dockerfile
+      target: init
+    image: ${MINIO_INIT_IMAGE:-convault-minio-init:local}
+    profiles: [minio]
+    cpus: 0.5
+    mem_limit: 512m
+    memswap_limit: 512m
+    environment:
+      MINIO_ENDPOINT_URL: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-convault}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      MINIO_INDEXER_ACCESS_KEY: ${MINIO_INDEXER_ACCESS_KEY:-}
+      MINIO_INDEXER_SECRET_KEY: ${MINIO_INDEXER_SECRET_KEY:-}
+      MINIO_BUCKET: ${MINIO_BUCKET:-convault-blobs}
+      MINIO_PREFIX: ${MINIO_PREFIX:-}
+    <<: *hardening
+    networks: [indexer]
+    restart: "no"
+    depends_on:
+      minio: {condition: service_healthy}
+
+  migrate:
+    build: .
+    image: ${CONVAULT_IMAGE:-convault:local}
+    env_file: ${CONVAULT_ENV_FILE:-.env}
+    environment: *owner-env
+    <<: *hardening
+    command: ["sh", "-c", "python -m app.migrations && python -m app.dbroles"]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
+  # Dedicated tenant schema provisioner: only container besides `migrate` with DB owner credentials.
+  # Runs on the internal-only DB network with no internet, no env_file secret spillover, and no /data mount.
+  provisioner:
+    image: ${CONVAULT_IMAGE:-convault:local}
+    restart: unless-stopped
+    environment:
+      <<: *owner-env
+      # Role names only (not secrets): new tenant schemas are granted to the app and indexer roles.
+      APP_DB_USER: ${APP_DB_USER:-}
+      INDEXER_DB_USER: ${INDEXER_DB_USER:-}
+    <<: *hardening
+    command: ["python", "-m", "app.provisioner"]
+    networks: [indexer]
+    cpus: 0.5
+    mem_limit: 256m
+    memswap_limit: 256m
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, psycopg; from sqlalchemy.engine import make_url; c = psycopg.connect(make_url(os.environ['DATABASE_URL']).set(drivername='postgresql').render_as_string(hide_password=False), connect_timeout=3); c.execute('SELECT 1'); c.close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  ui-assets:
+    image: ${CONVAULT_IMAGE:-convault:local}
+    <<: *hardening
+    network_mode: none
+    healthcheck: {disable: true}
+    restart: "no"
+    # Images from before the archive was introduced can still be rolled back to.
+    command: ["sh", "-ec", "if [ -f app/ui_assets.py ]; then exec python -m app.ui_assets; fi"]
+    volumes:
+      - ui-assets:/app/ui-assets
+
+  app:
+    image: ${CONVAULT_IMAGE:-convault:local}
+    restart: unless-stopped
+    env_file: ${CONVAULT_ENV_FILE:-.env}
+    environment:
+      <<: *app-env
+      UI_ASSET_ARCHIVE: /app/ui-assets/releases.sqlite3
+    <<: *hardening
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 256
+    ports:
+      - "${CONVAULT_BIND:-127.0.0.1}:${CONVAULT_PORT:-8080}:8080"
+    volumes:
+      - files:/data
+      - ui-assets:/app/ui-assets:ro
+      - ./secrets:/run/secrets/convault:ro
+    depends_on:
+      ui-assets: {condition: service_completed_successfully}
+      migrate: {condition: service_completed_successfully}
+
+  worker:
+    image: ${CONVAULT_IMAGE:-convault:local}
+    restart: unless-stopped
+    env_file: ${CONVAULT_ENV_FILE:-.env}
+    environment: *app-env
+    <<: *hardening
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 256
+    command: ["python", "-m", "app.worker", "--role", "main"]
+    volumes:
+      - files:/data
+      - ./secrets:/run/secrets/convault:ro
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck", "worker"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+
+  # Content index (text extraction / OCR, only when the user starts it): its own container so a
+  # large or malformed file can only use these CPU/memory limits, never the app's or the worker's.
+  # Files are mounted read-only; no env_file or admin credentials, only a scoped read-only storage identity;
+  # its only network is internal (the database, no internet), so nothing it reads can leave the host.
+  # Each file is processed by a child process with further limits (services/content_index.py).
+  indexer:
+    image: ${CONVAULT_IMAGE:-convault:local}
+    restart: unless-stopped
+    environment:
+      <<: *indexer-env
+      INDEX_OCR_THREADS: "2"
+    <<: *hardening
+    tmpfs: ["/tmp:size=512m,mode=1777"]
+    command: ["python", "-m", "app.worker", "--role", "indexer"]
+    volumes:
+      - files:/data:ro
+    # Add `default` here only when MINIO_ENDPOINT_URL points to an external S3/MinIO host outside Compose.
+    networks: [indexer]
+    cpus: 2
+    mem_limit: 3g
+    memswap_limit: 3g
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "python", "-m", "app.healthcheck", "worker"]
+      interval: 30s
+      timeout: 10s
+      start_period: 30s
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      minio-init: {condition: service_completed_successfully, required: false}
+
+networks:
+  default:
+  indexer:
+    internal: true
+
+volumes:
+  pgdata:
+  minio-data:
+  files:
+  ui-assets:

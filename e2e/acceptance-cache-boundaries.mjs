@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { conversation, conversationResponses, message, list, mockApi } from './conversation-fixture.mjs';
+const base=process.env.BASE_URL || 'http://127.0.0.1:5209';
+const browser=await chromium.launch();
+try {
+ const ctx=await browser.newContext({locale:'zh-CN'});
+ const page=await ctx.newPage();
+ const other={...conversation,id:'conv_cache_other',title:'Another thread'};
+ const original={...message,text:'CACHE ORIGINAL CONTENT',attachments:[]};
+ let rows=[original], denied=false;
+ await mockApi(page,{'/api/conversations':list([conversation,other]),...conversationResponses(other,[],[])});
+ await page.route('**/api/conversations/'+conversation.id+'/messages?*',r=>{
+  if (denied) return r.fulfill({status:403,json:{detail:'Access revoked'}});
+  const u=new URL(r.request().url());
+  return r.fulfill({json:{items:rows.filter(m=>!u.searchParams.has('after_seq')||m.seq>Number(u.searchParams.get('after_seq'))),has_more:false}});
+ });
+ await page.goto(base+'/#/c/'+conversation.id);
+ await page.getByText(original.text,{exact:true}).first().waitFor();
+ await page.evaluate(id=>location.hash='#/c/'+id,other.id);
+ await page.locator('.composer textarea').waitFor();
+ await page.waitForTimeout(250);
+ rows=[{...original,text:'CACHE UPDATED CONTENT'}];
+ await page.evaluate(id=>location.hash='#/c/'+id,conversation.id);
+ await page.getByText('CACHE UPDATED CONTENT',{exact:true}).first().waitFor();
+ assert.equal(await page.getByText('CACHE ORIGINAL CONTENT',{exact:true}).count(),0,'Reopening a conversation must reconcile edits while it was closed');
+ assert.ok(await page.getByText('CACHE UPDATED CONTENT',{exact:true}).count());
+ await page.evaluate(id=>location.hash='#/c/'+id,other.id);
+ await page.waitForTimeout(250);
+ rows=[];
+ await page.evaluate(id=>location.hash='#/c/'+id,conversation.id);
+ await page.getByText('CACHE UPDATED CONTENT',{exact:true}).first().waitFor({state:'hidden'});
+ rows=[{...original,text:'CACHE PRIVATE CONTENT'}];
+ await page.evaluate(id=>location.hash='#/c/'+id,other.id);
+ await page.waitForTimeout(250);
+ await page.evaluate(id=>location.hash='#/c/'+id,conversation.id);
+ await page.getByText('CACHE PRIVATE CONTENT',{exact:true}).first().waitFor();
+ await page.evaluate(id=>location.hash='#/c/'+id,other.id);
+ await page.waitForTimeout(250);
+ denied=true;
+ await page.evaluate(id=>location.hash='#/c/'+id,conversation.id);
+ await page.getByText('CACHE PRIVATE CONTENT',{exact:true}).first().waitFor({state:'hidden'});
+ console.log('PASS cached conversation reconciles edits, deletions and revoked access');
+ await ctx.close();
+} finally {await browser.close();}

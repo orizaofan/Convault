@@ -1,0 +1,263 @@
+import AppKit
+import WebKit
+
+@MainActor
+final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+    let webView: WKWebView
+    let server: ServerLocation
+    private weak var appOwner: DesktopApp?
+    private let localOffice = LocalOfficeFiles()
+    private let files: BrowserFiles
+    private let errorPanel = NSStackView()
+    private let errorDetail = NSTextField(wrappingLabelWithString: "")
+    private var retryURL: URL
+    private var failed = false
+    private var hasCommittedPage = false
+    private var retryButton: NSButton?
+    private var backButton: NSButton?
+    private var forwardButton: NSButton?
+    private var historyObservers: [NSKeyValueObservation] = []
+
+    init(server: ServerLocation, configuration: WKWebViewConfiguration, owner: DesktopApp) {
+        self.server = server
+        self.appOwner = owner
+        self.retryURL = server.url
+        self.files = BrowserFiles(isTrustedURL: server.contains)
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: "window.__convaultNativeOffice = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                              backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "Convault"
+        window.minSize = NSSize(width: 420, height: 360)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.delegate = self
+        webView.navigationDelegate = self
+        webView.uiDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+
+        let root = NSView()
+        window.contentView = root
+        let controls = NSStackView()
+        controls.orientation = .horizontal
+        controls.spacing = 4
+        let back = button("chevron.backward", "后退", #selector(goBack))
+        let forward = button("chevron.forward", "前进", #selector(goForward))
+        backButton = back
+        forwardButton = forward
+        for item in [back, forward, button("arrow.clockwise", "重新载入", #selector(reloadPage))] {
+            controls.addArrangedSubview(item)
+        }
+        let accessories = NSTitlebarAccessoryViewController()
+        accessories.layoutAttribute = .left
+        controls.frame.size = controls.fittingSize
+        accessories.view = controls
+        window.addTitlebarAccessoryViewController(accessories)
+
+        root.addSubview(webView)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        let title = NSTextField(labelWithString: "无法打开此页面")
+        title.font = .systemFont(ofSize: 21, weight: .semibold)
+        errorDetail.alignment = .center
+        errorDetail.textColor = .secondaryLabelColor
+        let retry = NSButton(title: "重试", target: self, action: #selector(reloadPage))
+        retryButton = retry
+        let actions = NSStackView(views: [
+            retry,
+            NSButton(title: "服务器设置…", target: owner, action: #selector(DesktopApp.settings)),
+        ])
+        actions.spacing = 8
+        errorPanel.orientation = .vertical
+        errorPanel.alignment = .centerX
+        errorPanel.spacing = 12
+        for view in [title, errorDetail, actions] { errorPanel.addArrangedSubview(view) }
+        errorPanel.isHidden = true
+        errorPanel.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(errorPanel)
+        NSLayoutConstraint.activate([
+            webView.leadingAnchor.constraint(equalTo: root.leadingAnchor), webView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            webView.topAnchor.constraint(equalTo: root.topAnchor), webView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            errorPanel.centerXAnchor.constraint(equalTo: root.centerXAnchor), errorPanel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
+            errorPanel.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 24),
+            errorPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
+        ])
+        window.initialFirstResponder = webView
+        historyObservers = [
+            webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
+                DispatchQueue.main.async { [weak self] in self?.updateNavigationButtons() }
+            },
+            webView.observe(\.canGoForward, options: [.initial, .new]) { [weak self] _, _ in
+                DispatchQueue.main.async { [weak self] in self?.updateNavigationButtons() }
+            },
+        ]
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    private func updateNavigationButtons() {
+        backButton?.isEnabled = webView.canGoBack
+        forwardButton?.isEnabled = webView.canGoForward
+    }
+
+    private func button(_ symbol: String, _ label: String, _ action: Selector) -> NSButton {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: label)!,
+                              target: self, action: action)
+        button.bezelStyle = .texturedRounded
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        return button
+    }
+
+    func home() { webView.load(URLRequest(url: server.url)) }
+    @objc func goBack() { webView.goBack() }
+    @objc func goForward() { webView.goForward() }
+    @objc func reloadPage() {
+        if failed || webView.url == nil {
+            webView.load(URLRequest(url: retryURL, cachePolicy: .reloadIgnoringLocalCacheData))
+        } else {
+            webView.reload()
+        }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        localOffice.cancel()
+        files.cancelAll()
+        webView.stopLoading()
+        appOwner?.didClose(self)
+    }
+
+    private func showError(_ message: String) {
+        failed = true
+        errorDetail.stringValue = message
+        webView.isHidden = true
+        errorPanel.isHidden = false
+        window?.makeFirstResponder(retryButton)
+    }
+
+    private func trusts(_ origin: WKSecurityOrigin) -> Bool {
+        server.contains(scheme: origin.protocol, host: origin.host, port: origin.port)
+    }
+
+    private func externalLink(_ action: WKNavigationAction) {
+        if let url = action.request.url, LocalOfficeRequest.handles(url) {
+            guard action.sourceFrame.isMainFrame, trusts(action.sourceFrame.securityOrigin),
+                  let current = webView.url, server.contains(current), let window else { return }
+            guard let request = LocalOfficeRequest(url, server: server) else {
+                let alert = NSAlert()
+                alert.messageText = "无法打开本地文档"
+                alert.informativeText = "文件链接无效，请重新打开文件预览后重试。"
+                alert.beginSheetModal(for: window)
+                return
+            }
+            localOffice.open(request, server: server, in: window)
+            return
+        }
+        guard let url = action.request.url, let scheme = url.scheme?.lowercased(),
+              ["https", "http", "mailto"].contains(scheme),
+              url.user == nil, url.password == nil,
+              trusts(action.sourceFrame.securityOrigin),
+              action.navigationType == .linkActivated || action.targetFrame == nil else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if action.shouldPerformDownload {
+            decisionHandler(files.accepts(url) && trusts(action.sourceFrame.securityOrigin) ? .download : .cancel)
+        } else if server.contains(url) {
+            if action.targetFrame?.isMainFrame == true { retryURL = url }
+            decisionHandler(.allow)
+        } else if action.targetFrame?.isMainFrame == false && (url.absoluteString == "about:blank" || files.accepts(url)) {
+            decisionHandler(.allow)
+        } else {
+            decisionHandler(.cancel)
+            if action.targetFrame?.isMainFrame != false { externalLink(action) }
+            if action.targetFrame?.isMainFrame == true && !hasCommittedPage {
+                showError("该地址转到了另一个来源。请在服务器设置中填写最终的服务器地址。")
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+                 decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        guard let url = response.response.url,
+              files.accepts(url) || (!response.isForMainFrame && url.absoluteString == "about:blank")
+        else { decisionHandler(.cancel); return }
+        if let http = response.response as? HTTPURLResponse {
+            if response.isForMainFrame && http.statusCode >= 500 {
+                decisionHandler(.cancel)
+                showError("服务器返回 HTTP \(http.statusCode)。请稍后重试，或检查服务器地址。")
+                return
+            }
+            let disposition = http.value(forHTTPHeaderField: "Content-Disposition")?.lowercased()
+                .split(separator: ";", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces)
+            if disposition == "attachment" { decisionHandler(.download); return }
+        }
+        decisionHandler(response.canShowMIMEType ? .allow : .download)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        failed = false
+        errorPanel.isHidden = true
+        webView.isHidden = false
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        hasCommittedPage = true
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        if let url = webView.url, server.contains(url) { retryURL = url }
+    }
+
+    private func handleError(_ error: Error) {
+        let e = error as NSError
+        if e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled { return }
+        // WebKit reports a navigation being handed to a download as a policy cancellation.
+        if e.domain == "WebKitErrorDomain" && e.code == 102 { return }
+        showError(e.localizedDescription)
+    }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleError(error)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleError(error)
+    }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        showError("页面进程已退出。重新载入可继续使用。")
+    }
+
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        guard action.targetFrame == nil, let url = action.request.url, server.contains(url),
+              trusts(action.sourceFrame.securityOrigin) else {
+            externalLink(action)
+            return nil
+        }
+        return appOwner?.newWindow(configuration: configuration)?.webView
+    }
+
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo, type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let allowed = type == .microphone && frame.isMainFrame && trusts(origin) && trusts(frame.securityOrigin)
+        decisionHandler(allowed ? .prompt : .deny)
+    }
+
+    func webViewDidClose(_ webView: WKWebView) { window?.performClose(nil) }
+
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
+        files.openPanel(webView, parameters: parameters, frame: frame, completion: completionHandler)
+    }
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        files.attach(download)
+    }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        files.attach(download)
+    }
+}

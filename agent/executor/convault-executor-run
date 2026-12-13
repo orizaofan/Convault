@@ -1,0 +1,129 @@
+#!/bin/bash
+# One poll of a Convault executor: report this machine's measured status, then let the agent do at most
+# a due Steward pass and one task (agent/executor/executor-prompt.txt). Started by
+# convault-executor@<name>.service, which puts it and every process it starts inside the limits of
+# that service and of convault-executors.slice. See docs/executor-runner.md.
+#
+# The token is read from a file only root and the agent's account can read; it is put in the
+# environment of the agent's MCP client only, never in the prompt, the command line or the logs.
+set -euo pipefail
+umask 077
+
+LIB=${CONVAULT_EXECUTOR_LIB:-/usr/local/lib/convault-executor}
+STATE=${STATE_DIRECTORY:-$PWD}
+NAME=${CONVAULT_EXECUTOR_NAME:-default}
+: "${CONVAULT_URL:?CONVAULT_URL is not set (environment file)}"
+: "${AGENT:?AGENT is not set: codex or custom}"
+
+TOKEN_FILE=${CONVAULT_TOKEN_FILE:-/nonexistent}
+
+# Never two polls at once for this executor: the timer only fires after the previous run ended, and
+# this lock also turns away a manual start while one is running.
+exec 9>"$STATE/run.lock"
+if ! flock -n 9; then
+  echo "convault-executor[$NAME]: a run is already in progress; this one does nothing"
+  exit 0
+fi
+
+if [ ! -r "$TOKEN_FILE" ]; then
+  echo "convault-executor[$NAME]: the token file is missing or unreadable; nothing was run" >&2
+  exit 78
+fi
+mkdir -p "$STATE/work" "$STATE/logs"
+# Task files stay in the workspace directory between runs of the same space: personal work uses
+# $STATE/work, while each shared project space gets $STATE/spaces/space_<id> by default so personal
+# files and different project spaces never contaminate one another (set CONVAULT_WORKSPACE_ISOLATION=shared
+# to opt out). All native local bot tools and capabilities remain untouched.
+cd "$STATE/work"
+rm -rf ./convault_workspace.py
+install -T -m 0644 "$LIB/convault_workspace.py" ./convault_workspace.py
+
+CONVAULT_TOKEN=$(cat "$TOKEN_FILE")
+unset CONVAULT_TOKEN_FILE
+export CONVAULT_TOKEN CONVAULT_URL
+# Preflight intentionally sees all eligible work; only the launched poll is bound.
+unset CONVAULT_WORKSPACE_KEY
+export CONVAULT_RUNNER="systemd ${CONVAULT_UNIT:-convault-executor@$NAME.service}"
+export CONVAULT_SLOT_DIR=${CONVAULT_SLOT_DIR:-/var/lib/convault-executor-slots}
+
+# The measured status (with the limits this unit enforces, and how the previous poll ended) is reported
+# even if the agent fails later. Always run the root-owned helper in $LIB, never the agent-writable copy.
+python3 -I "$LIB/convault_workspace.py" report --work-dir . --server "$CONVAULT_URL" --last-poll "$STATE/last-poll.json" ||
+  echo "convault-executor[$NAME]: status report failed; continuing" >&2
+
+# Zero-token preflight: if there is no claimable work, due Steward pass or pending Steward request,
+# exit cleanly without starting an LLM session. Also selects the isolated per-space working directory.
+set +e
+ws_key=$(python3 -I "$LIB/convault_workspace.py" has-work --server "$CONVAULT_URL" --print-workspace-key)
+hw_rc=$?
+set -e
+if [ "$hw_rc" -eq 10 ]; then
+  printf '{"exit_code": 0, "finished_at": "%s", "problem": ""}\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$STATE/last-poll.json"
+  exit 0
+fi
+if [ "$hw_rc" -ne 0 ] || ! [[ "$ws_key" == personal || "$ws_key" =~ ^space_[1-9][0-9]{0,18}$ ]]; then
+  echo "convault-executor[$NAME]: workspace preflight failed; no agent started" >&2
+  exit 75
+fi
+export CONVAULT_WORKSPACE_KEY="$ws_key"
+
+WORKDIR="$STATE/work"
+if [ "${CONVAULT_WORKSPACE_ISOLATION:-per-space}" != "shared" ] && [[ "$ws_key" =~ ^space_[0-9]+$ ]]; then
+  WORKDIR="$STATE/spaces/$ws_key"
+  mkdir -p -m 0700 "$WORKDIR"
+  rm -rf "$WORKDIR/convault_workspace.py"
+  install -T -m 0644 "$LIB/convault_workspace.py" "$WORKDIR/convault_workspace.py"
+fi
+cd "$WORKDIR"
+
+LOG="$STATE/logs/$(date -u +%Y%m%dT%H%M%SZ).log"
+case "$AGENT" in
+  codex)
+    mcp_url=${CONVAULT_URL%/}
+    [[ $mcp_url == */mcp ]] || mcp_url="$mcp_url/mcp"
+    cmd=(codex exec --skip-git-repo-check --cd "$WORKDIR" --sandbox workspace-write
+      -c 'sandbox_workspace_write.network_access=true' -c 'approval_policy="never"'
+      -c "mcp_servers.convault.url=\"$mcp_url\""
+      -c 'mcp_servers.convault.bearer_token_env_var="CONVAULT_TOKEN"'
+      -c "mcp_servers.convault.http_headers={\"X-Convault-Workspace\"=\"$ws_key\"}"
+      -c 'mcp_servers.convault.default_tools_approval_mode="approve"'
+      -)
+    ;;
+  custom)
+    : "${AGENT_CMD:?AGENT_CMD is required for AGENT=custom}"
+    cmd=(bash -c "$AGENT_CMD")
+    ;;
+  *)
+    echo "convault-executor[$NAME]: unknown AGENT '$AGENT'" >&2
+    exit 64
+    ;;
+esac
+
+# The agent gets the prompt on stdin. On stop (systemctl stop, timeout) it is asked to end first, so it
+# can still report progress; systemd removes whatever is left after TimeoutStopSec.
+"${cmd[@]}" <"$LIB/executor-prompt.txt" >"$LOG" 2>&1 &
+agent=$!
+# How this poll ended, in words, for the journal now and for Convault at the next poll.
+finish() {
+  case $1 in
+    0) msg="" ;;
+    124) msg="the poll ran past its time limit and was stopped" ;;
+    127) msg="the agent program was not found (is it installed for this account?)" ;;
+    137) msg="the agent was stopped, most likely for exceeding the memory limit" ;;
+    143) msg="the poll was stopped (systemctl stop, shutdown or time limit)" ;;
+    *) msg="the agent exited with code $1; see $STATE/logs" ;;
+  esac
+  printf '{"exit_code": %d, "finished_at": "%s", "problem": "%s"}\n' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$msg" >"$STATE/last-poll.json"
+  [ -z "$msg" ] || echo "convault-executor[$NAME]: $msg" >&2
+}
+trap 'kill -TERM "$agent" 2>/dev/null; wait "$agent"; finish 143; exit 143' TERM INT
+set +e
+wait "$agent"
+rc=$?
+set -e
+trap - TERM INT
+finish "$rc"
+# Only the agent's closing lines go to the journal; the full log stays in the state directory.
+tail -n 3 "$LOG" | sed "s/^/convault-executor[$NAME]: /"
+ls -1t "$STATE/logs" | tail -n +31 | sed "s#^#$STATE/logs/#" | xargs -r rm -f
+exit $rc

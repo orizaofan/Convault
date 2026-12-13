@@ -1,0 +1,637 @@
+.topo-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 20px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--canvas);
+}
+
+.topo-strip-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--separator);
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--motion-duration-fast) ease, border-color var(--motion-duration-fast) ease;
+}
+
+.topo-strip-summary:hover {
+  background: var(--fill-2);
+}
+
+.topo-strip-summary.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+
+.topo-strip-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent);
+  flex: none;
+}
+
+.topo-strip-dot.idle {
+  background: var(--muted);
+  box-shadow: none;
+}
+
+.topo-strip-sep {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.topo-parallel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.topo-card-wrap {
+  padding: 10px 20px 6px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--canvas);
+}
+
+.topo-stage-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.topo-shell {
+  max-width: min(1080px, 100%);
+  margin: 0 auto;
+  border-radius: 16px;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  box-shadow: var(--card);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.topo-shell.stage {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--separator);
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.topo-shell.stage .topo-viewport {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.topo-shell.fullscreen {
+  position: fixed;
+  inset: calc(16px + var(--safe-top)) calc(16px + var(--safe-right)) calc(16px + var(--safe-bottom)) calc(16px + var(--safe-left));
+  width: auto;
+  max-width: none;
+  border: 1px solid var(--separator);
+  border-radius: 16px;
+  z-index: 48;
+  box-shadow: var(--raised);
+}
+
+.topo-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 47;
+  background: rgba(0, 0, 0, 0.38);
+}
+
+.topo-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--separator);
+  background: var(--canvas);
+}
+
+.topo-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.topo-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.topo-metric strong {
+  color: var(--text);
+  font-weight: 650;
+}
+
+.topo-metric.live {
+  background: color-mix(in srgb, var(--ok) 14%, var(--fill));
+  color: var(--ok);
+}
+
+.topo-metric.live strong {
+  color: var(--ok);
+}
+
+.topo-metric.parallel {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.topo-metric.parallel strong {
+  color: var(--accent-text);
+}
+
+.topo-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.topo-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--fill);
+  gap: 2px;
+}
+
+.topo-seg button {
+  border: 0;
+  background: none;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.topo-seg button.active {
+  background: var(--canvas);
+  color: var(--text);
+  box-shadow: var(--card);
+  font-weight: 500;
+}
+
+.topo-viewport {
+  position: relative;
+  overflow: auto;
+  max-height: 360px;
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 0);
+  background-size: 18px 18px;
+}
+
+.topo-shell.fullscreen .topo-viewport {
+  flex: 1;
+  max-height: none;
+}
+
+.topo-stage {
+  position: relative;
+  transform-origin: top left;
+}
+
+.topo-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.topo-col-label {
+  position: absolute;
+  top: 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+/* Edges */
+.topo-edge-base {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.75;
+  transition: opacity 0.16s ease, stroke-width 0.16s ease;
+}
+
+.topo-edge-base.executing {
+  stroke: color-mix(in srgb, var(--accent) 42%, var(--border));
+  stroke-width: 2.4;
+}
+
+.topo-edge-base.waiting_for_user {
+  stroke: var(--warn);
+  stroke-width: 2;
+}
+
+.topo-edge-base.pending {
+  stroke: var(--muted);
+  stroke-dasharray: 5 4;
+}
+
+.topo-edge-base.completed {
+  stroke: color-mix(in srgb, var(--ok) 58%, var(--border));
+}
+
+.topo-edge-base.ready {
+  stroke: color-mix(in srgb, var(--ok) 50%, var(--border));
+}
+
+.topo-edge-pulse {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-dasharray: 7 11;
+  animation: topo-dash-flow 1.5s linear infinite;
+}
+
+@keyframes topo-dash-flow {
+  from {
+    stroke-dashoffset: 18;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.topo-dep-edge {
+  fill: none;
+  stroke: var(--accent-text);
+  stroke-width: 1.8;
+  transition: opacity 0.16s ease;
+}
+
+.topo-dep-edge.blocked {
+  stroke: var(--warn);
+  stroke-dasharray: 5 4;
+}
+
+.topo-dimmed {
+  opacity: 0.26;
+}
+
+.topo-dep-pill {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--canvas);
+  border: 1px solid var(--separator);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+}
+
+.topo-dep-pill.blocked {
+  border-color: color-mix(in srgb, var(--warn) 45%, var(--separator));
+  color: var(--warn);
+}
+
+/* Hub & Node Cards */
+.topo-hub-node,
+.topo-machine-node,
+.topo-group-node {
+  position: absolute;
+  box-sizing: border-box;
+  border-radius: 13px;
+  background: var(--canvas);
+  border: 1px solid var(--separator);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.16s ease, transform 0.15s ease;
+}
+
+.topo-hub-node {
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 5%, var(--canvas));
+}
+
+.topo-hub-title {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-hub-sub {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.topo-machine-node {
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.topo-machine-node.executing {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent), 0 3px 10px rgba(0, 0, 0, 0.06);
+}
+
+.topo-machine-node.stalled,
+.topo-machine-node.waiting_user {
+  border-color: color-mix(in srgb, var(--warn) 65%, var(--separator));
+}
+
+.topo-machine-node.selected {
+  border-color: var(--cta-bg);
+  background: color-mix(in srgb, var(--accent) 6%, var(--canvas));
+}
+
+.topo-machine-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.topo-machine-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.topo-machine-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-state-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--fill);
+  color: var(--muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.topo-state-badge.executing {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.topo-state-badge.ready {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.topo-state-badge.stalled,
+.topo-state-badge.waiting_user,
+.topo-state-badge.busy_elsewhere,
+.topo-state-badge.paused {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.topo-machine-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-machine-check {
+  margin: 0;
+  flex: none;
+  cursor: pointer;
+}
+
+/* Task Group Nodes */
+.topo-group-node {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: left;
+}
+
+.topo-group-node.is-clickable {
+  cursor: pointer;
+  justify-content: space-between;
+}
+
+.topo-group-node.is-clickable .topo-group-head {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.topo-group-node.is-clickable .work-status {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.topo-group-node.is-clickable .topo-group-title,
+.topo-group-meta > span:first-child {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-group-meta > span:last-child,
+.topo-group-head .topo-parallel-pill {
+  flex: none;
+  white-space: nowrap;
+}
+
+.topo-group-node:hover {
+  border-color: var(--border);
+  box-shadow: var(--raised);
+}
+
+.topo-group-node.in_progress {
+  border-color: var(--accent);
+}
+
+.topo-group-node.waiting_for_user {
+  border-color: color-mix(in srgb, var(--warn) 65%, var(--separator));
+}
+
+.topo-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.topo-group-title {
+  min-width: 0;
+  line-height: 20px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topo-group-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.topo-branches {
+  display: flex;
+  flex-direction: column;
+}
+
+.topo-branch-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--fill);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.topo-branch-row .work-status {
+  max-width: 72%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 15px;
+}
+
+.topo-branch-row:hover {
+  background: var(--fill-2);
+}
+
+.topo-branch-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.topo-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--separator);
+  background: var(--canvas);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .topo-strip {
+    padding: 6px 12px;
+  }
+  .topo-shell.stage {
+    border-top: 0;
+  }
+  .topo-shell.stage .topo-toolbar {
+    padding: 8px 12px;
+  }
+  .topo-shell.stage .topo-foot {
+    padding: 8px 12px 10px;
+  }
+}
+
+.layout:not([data-motion="full"]) .topo-edge-pulse {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .topo-edge-pulse {
+    animation: none;
+  }
+}
+
+.topo-jumps { display: flex; gap: 6px; flex-wrap: wrap; }
+.topo-jumps .btn { min-height: 36px; padding-inline: 10px; }

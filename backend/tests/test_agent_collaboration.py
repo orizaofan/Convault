@@ -1,0 +1,479 @@
+"""Owner-led participation, live authority, attention and explicit task relationships."""
+import base64
+
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.db import session_scope, space_context
+from app.models import ApiToken, Job
+from app.services import webhooks
+from .conftest import login, make_token, new_conversation, provision_user
+from .test_organizations import ok
+from .test_recorder import tool
+from .test_webhooks import _start_receiver, _verify_standard_webhook
+
+PERMS = ["read", "append_messages", "execute_work"]
+
+
+def setup(client):
+    personal = new_conversation(client, "Personal")
+    token = make_token(client, "Owner bot", [personal["id"]], permissions=PERMS)
+    aid = ok(client.post("/api/agents", json={"token_id": token["id"]}), 201)["id"]
+    sid = ok(client.post("/api/spaces", json={"name": "Shared"}), 201)["id"]
+    headers = {"X-Convault-Space": str(sid)}
+    cid = ok(client.post("/api/conversations", json={"title": "Shared thread"}, headers=headers), 201)["id"]
+    grant = ok(client.post(f"/api/spaces/{sid}/participants", json={"agent_id": aid}), 201)
+    return token, aid, sid, cid, headers, grant
+
+
+def task(client, cid, tid, headers=None, title="Work"):
+    return ok(client.post(f"/api/conversations/{cid}/work-items", headers=headers,
+                         json={"title": title, "instructions": "Use these records", "executor_token_id": tid}), 201)["work_item"]["work_item_id"]
+
+
+def claim(anon, token, wid, key="claim"):
+    return tool(anon, token, "claim_work_item", work_item_id=wid, idempotency_key="collab-" + key)
+
+
+def result(anon, token, run, key="result"):
+    return tool(anon, token, "submit_work_result", run_id=run, summary="A result", idempotency_key="collab-" + key)
+
+
+def test_owner_only_cross_org_join_and_no_resurrection(client, app, settings, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    org = ok(client.post("/api/organizations", json={"name": "Host organization"}), 201)
+    ok(client.post(f"/api/organizations/{org['id']}/projects/{sid}"))
+    u = provision_user(settings.database_url, "partner", "partner-pass-123")
+    partner = login(TestClient(app), username="partner", password="partner-pass-123")
+    # A member of a different organization can join an explicitly shared workspace.
+    ok(partner.post("/api/organizations", json={"name": "Partner organization"}), 201)
+    ok(client.post(f"/api/spaces/{sid}/members", json={"username": "partner", "role": "member"}), 201)
+    own_cid = new_conversation(partner, "Partner private")["id"]
+    other = make_token(partner, "Partner bot", [own_cid], permissions=PERMS)
+    other_aid = ok(partner.post("/api/agents", json={"token_id": other["id"]}), 201)["id"]
+    assert client.post(f"/api/spaces/{sid}/participants", json={"agent_id": other_aid}).status_code == 404
+    joined = ok(partner.post(f"/api/spaces/{sid}/participants", json={"agent_id": other_aid}), 201)
+    listed = ok(client.get(f"/api/spaces/{sid}/participants"))["items"]
+    assert {p["agent_id"] for p in listed} == {aid, other_aid}
+    assert partner.put(f"/api/agents/{aid}/card", json={"action":"publish","version":0,"tags":["fake"]}).status_code == 404
+    assert partner.post(f"/api/spaces/{sid}/participants/{aid}/wake").status_code == 404
+    # Holder passes authorization but this source has no webhook.
+    assert partner.post(f"/api/spaces/{sid}/participants/{other_aid}/wake").status_code == 400
+    assert joined == ok(partner.post(f"/api/spaces/{sid}/participants", json={"agent_id": other_aid}), 201)
+    assert "error" not in tool(anon, other, "get_conversation", conversation_id=cid)
+    assert partner.patch(f"/api/agents/{aid}", json={"accepting_work": False}).status_code == 404
+    assert partner.put(f"/api/agents/{aid}/connection", json={"token_id": other["id"]}).status_code == 404
+    assert partner.patch(f"/api/spaces/{sid}/participants/{aid}", json={"accepting_work": False}).status_code == 403
+    ok(client.delete(f"/api/spaces/{sid}/members/{u['id']}"))
+    assert "error" in tool(anon, other, "get_conversation", conversation_id=cid)
+    ok(client.post(f"/api/spaces/{sid}/members", json={"username": "partner", "role": "member"}), 201)
+    assert "error" in tool(anon, other, "get_conversation", conversation_id=cid)
+    new = ok(partner.post(f"/api/spaces/{sid}/participants", json={"agent_id": other_aid}), 201)
+    assert new["token_id"] != joined["token_id"]
+    ok(client.patch(f"/api/spaces/{sid}/members/{u['id']}", json={"role": "viewer"}))
+    listed = ok(client.get(f"/api/spaces/{sid}/participants"))["items"]
+    assert [p["agent_id"] for p in listed] == [aid]
+    assert "error" in tool(anon, other, "get_conversation", conversation_id=cid)
+    assert partner.post(f"/api/spaces/{sid}/participants", json={"agent_id": other_aid}).status_code == 403
+
+
+def test_pause_existing_run_rotation_and_personal_tasks(client, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    wid = task(client, cid, grant["token_id"], headers)
+    run = claim(anon, token, wid)
+    assert run.get("claimed"), run
+    ok(client.patch(f"/api/spaces/{sid}/participants/{aid}", json={"accepting_work": False}))
+    assert claim(anon, token, wid)["run_id"] == run["run_id"]  # replay, not new work
+    assert result(anon, token, run["run_id"])["saved"]
+    next_wid = task(client, cid, grant["token_id"], headers, "Next")
+    assert "paused" in claim(anon, token, next_wid, "next")["error"]
+    listing = tool(anon, token, "list_my_work", space_id=sid)
+    assert next_wid in [w["work_item_id"] for w in listing["waiting"]]
+    personal = new_conversation(client, "Other personal")["id"]
+    personal_wid = task(client, personal, token["id"])
+    mine = ok(client.get("/api/agents"))["items"][0]
+    assert personal_wid in [w["id"] for w in mine["personal"]["tasks"]]
+    ok(client.patch(f"/api/agents/{aid}", json={"accepting_work": False}))
+    assert "paused" in claim(anon, token, personal_wid, "personal")["error"]
+    replacement = make_token(client, "Replacement", [personal], permissions=["read"])
+    ok(client.put(f"/api/agents/{aid}/connection", json={"token_id": replacement["id"]}))
+    assert tool(anon, token, "list_my_workspaces")["projects"] == []
+    assert "error" in tool(anon, token, "get_conversation", conversation_id=cid)
+    assert "error" not in tool(anon, replacement, "get_conversation", conversation_id=cid)
+    assert ok(client.get(f"/api/spaces/{sid}/participants"))["items"][0]["token_id"] == grant["token_id"]
+    ok(client.patch(f"/api/agents/{aid}", json={"accepting_work": True}))
+    ok(client.patch(f"/api/spaces/{sid}/participants/{aid}", json={"accepting_work": True}))
+    assert claim(anon, replacement, next_wid, "new-connection")["claimed"]
+
+
+def test_attention_not_broadcast_and_version_ack(client, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    post = lambda txt, **extra: ok(client.post(f"/api/conversations/{cid}/messages", headers=headers, json={"text": txt, **extra}), 201)
+    post("Unrelated discussion")
+    assert tool(anon, token, "list_agent_inbox", space_id=sid)["items"] == []
+    ok(client.put(f"/api/agents/{aid}/follows", json={"space_id": sid, "conversation_id": cid, "enabled": True}))
+    post("First update")
+    first = tool(anon, token, "list_agent_inbox", space_id=sid)["items"][0]
+    post("New update before acknowledgment")
+    ack = {"id": first["id"], "version": first["version"]}
+    assert tool(anon, token, "acknowledge_agent_inbox", space_id=sid, entries=[ack])["ok"]
+    newer = tool(anon, token, "list_agent_inbox", space_id=sid)["items"][0]
+    assert newer["version"] == first["version"] + 1
+    assert tool(anon, token, "acknowledge_agent_inbox", space_id=sid, entries=[{"id": first["id"], "version": 999}]).get("error")
+    ok(client.put(f"/api/agents/{aid}/follows", json={"space_id": sid, "conversation_id": cid, "enabled": False}))
+    post("Explicit notification", mention_token_ids=[grant["token_id"]], client_message_id="one-mention")
+    ok(client.post(f"/api/conversations/{cid}/messages", headers=headers, json={"text": "Explicit notification",
+                   "mention_token_ids": [grant["token_id"]], "client_message_id": "one-mention"}))
+    inbox = ok(client.get(f"/api/agents/{aid}/inbox"))["items"]
+    mentioned = [i for i in inbox if i["kind"] == "mention"]
+    assert len(mentioned) == 1 and mentioned[0]["version"] == 1
+    assert client.post(f"/api/conversations/{cid}/messages", headers=headers,
+                       json={"text": "invalid mention", "mention_token_ids": [token["id"]]}).status_code == 400
+    assert all(i["space_id"] == sid for i in inbox)
+    # Participation creates a follow; explicit mute stays muted after the bot posts.
+    note = tool(anon, token, "append_message", conversation_id=cid, text="I participated", idempotency_key="participation")
+    assert "error" not in note
+    assert not next(x for x in ok(client.get(f"/api/agents/{aid}/follows?space_id={sid}"))["items"] if x["id"] == cid)["following"]
+    post("Direct reply", reply_to_message_id=note["message_id"])
+    assert next(i for i in tool(anon, token, "list_agent_inbox", space_id=sid)["items"] if i["kind"] == "conversation")["version"] > newer["version"]
+
+
+def test_task_dependencies_review_versions_and_cycles(client, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    source = task(client, cid, grant["token_id"], headers, "Draft")
+    target = task(client, cid, grant["token_id"], headers, "Review")
+    def link(wid, src, kind="depends_on", mid=None):
+        return client.put(f"/api/work-items/{wid}/links", headers=headers,
+                          json={"source_work_item_id": src, "kind": kind, "source_result_id": mid})
+    ok(link(target, source))
+    assert link(source, target).status_code == 400
+    assert "dependencies" in claim(anon, token, target, "blocked")["error"]
+    run = claim(anon, token, source, "source")
+    delivered = result(anon, token, run["run_id"])
+    relation = ok(link(target, source, "review", delivered["result_message_id"]))["items"]
+    assert all(not r["blocked"] for r in relation)
+    # Editing the same result message also invalidates its recorded basis.
+    ok(client.patch(f"/api/messages/{delivered['result_message_id']}", headers=headers, json={"text": "Revised result", "base_revision": 0}))
+    ov = ok(client.get(f"/api/work-items/{target}", headers=headers))
+    assert next(r for r in ov["relationships"] if r["kind"] == "review")["stale"]
+    assert "error" in claim(anon, token, target, "stale")
+    ok(link(target, source, "review", delivered["result_message_id"]))
+    run2 = claim(anon, token, target, "fresh")
+    assert run2["claimed"]
+    assert run2["context"]["current_run"]["dependency_basis"]
+    assert link(target, source).status_code == 400
+    assert result(anon, token, run2["run_id"], "review-result")["saved"]
+    ok(client.post(f"/api/work-items/{source}/continue", headers=headers, json={"text": "Update draft"}))
+    run3 = claim(anon, token, source, "source-second")
+    updated = result(anon, token, run3["run_id"], "source-second-result")
+    ok(link(target, source, "review", updated["result_message_id"]))
+    ov = ok(client.get(f"/api/work-items/{target}", headers=headers))
+    old_review = next(b for b in ov["runs"][-1]["dependency_basis"] if b["kind"] == "review")
+    assert old_review["source_result_id"] == delivered["result_message_id"] and old_review["stale"]
+    assert next(r for r in ov["relationships"] if r["kind"] == "review")["source_result_id"] == updated["result_message_id"]
+    other_cid = ok(client.post("/api/conversations", headers=headers, json={"title": "Another context"}), 201)["id"]
+    unrelated = task(client, other_cid, grant["token_id"], headers)
+    assert link(target, unrelated).status_code == 400
+
+
+def test_personal_agents_only_see_related_accessible_changes(client, anon):
+    cid = new_conversation(client, "Personal teamwork")["id"]
+    private = new_conversation(client, "Separate material")["id"]
+    a = make_token(client, "Writer", [cid], permissions=PERMS)
+    b = make_token(client, "Reviewer", [cid], permissions=PERMS)
+    c = make_token(client, "Private bot", [private], permissions=PERMS)
+    peers = tool(anon, a, "list_conversation_agents", conversation_id=cid)
+    assert {p["token_id"] for p in peers["items"]} == {a["id"], b["id"]}
+    msg = tool(anon, a, "append_message", conversation_id=cid, text="Please inspect this", mention_token_ids=[b["id"]], idempotency_key="personal-mention")
+    assert msg["saved"]
+    assert tool(anon, a, "list_agent_inbox")["items"] == []
+    assert tool(anon, c, "list_agent_inbox")["items"] == []
+    entries = tool(anon, b, "list_agent_inbox")["items"]
+    assert len(entries) == 1 and entries[0]["kind"] == "mention"
+    assert "error" in tool(anon, a, "acknowledge_agent_inbox", entries=[{"id": entries[0]["id"], "version": 1}])
+    assert "error" in tool(anon, b, "follow_conversation", conversation_id=private)
+    # A revoked reader cannot discover peers or receive further notifications.
+    ok(client.delete(f"/api/tokens/{b['id']}"))
+    assert {p["token_id"] for p in tool(anon, a, "list_conversation_agents", conversation_id=cid)["items"]} == {a["id"]}
+    assert "error" in tool(anon, a, "append_message", conversation_id=cid, text="No access", mention_token_ids=[b["id"]], idempotency_key="revoked-mention")
+
+
+def test_project_webhook_uses_source_and_revalidates_revocation(client, anon, settings, monkeypatch):
+    token, aid, sid, cid, headers, grant = setup(client)
+    server, url, received = _start_receiver()
+    key = "whsec_" + base64.b64encode(b"test-owner-webhook-key-123456789").decode()
+    cfg = settings.model_copy(update={"webhook_allow_private": True})
+    try:
+        with session_scope() as db:
+            webhooks.configure_webhook(db, cfg, token["id"], url=url, secret=key, events=["work_assigned"], auth_mode="standard_webhooks")
+        task(client, cid, grant["token_id"], headers)
+        with space_context(sid), session_scope() as db:
+            jobs = list(db.scalars(select(Job).where(Job.kind == webhooks.JOB_KIND, Job.space_id == sid)))
+            assert len(jobs) == 1
+            payload = jobs[0].payload
+            assert db.get(ApiToken, grant["token_id"]).webhook_secret_box is None
+        with space_context(sid):
+            webhooks.deliver_wake_job(cfg, payload)
+        assert len(received) == 1
+        _verify_standard_webhook(received[0], key)
+        assert received[0]["json"]["space_id"] == sid
+        assert "secret" not in received[0]["raw"].decode()
+        path = f"/api/spaces/{sid}/participants"
+        assert ok(client.get(path))["items"][0]["has_webhook"]
+        view = ok(client.get("/api/tokens", headers=headers))["items"][0]["webhook"]
+        assert view["configured"] and view["url"] is None and key not in str(view)
+        monkeypatch.setattr("app.api.common.settings_of", lambda _: cfg)
+        assert ok(client.post(f"{path}/{aid}/wake"))["ok"]
+        assert client.post(f"/api/tokens/{grant['token_id']}/wake", headers=headers).status_code == 429
+        assert len(received) == 2
+        manual = received.pop()
+        _verify_standard_webhook(manual, key)
+        assert "space_id" in manual["json"]["hint"]
+        assert manual["json"]["space_id"] == sid and manual["json"]["event"] == "manual"
+        assert client.put(f"/api/tokens/{grant['token_id']}/webhook", headers=headers, json={"url": url}).status_code == 400
+        ok(client.delete(f"/api/tokens/{token['id']}"))
+        assert client.post(f"{path}/{aid}/wake").status_code >= 400
+        with space_context(sid):
+            webhooks.deliver_wake_job(cfg, payload)
+        assert len(received) == 1
+        ok(client.delete(f"/api/spaces/{sid}/participants/{aid}"))
+        with space_context(sid):
+            webhooks.deliver_wake_job(cfg, payload)
+        assert len(received) == 1
+    finally:
+        server.shutdown()
+
+
+def test_imported_sender_metadata_cannot_subscribe_or_impersonate_agent(client, anon):
+    from app.services.conversations import post_message, Provenance
+    cid = new_conversation(client, "Imported discussion")["id"]
+    token = make_token(client, "Uninvolved bot", [cid], permissions=PERMS)
+    with session_scope() as db:
+        message, _ = post_message(db, cid, "An imported message", provenance=Provenance(
+            source_kind="im", sender={"token_id": token["id"], "display_name": "Untrusted label"}))
+        mid = message.id
+    ok(client.post(f"/api/conversations/{cid}/messages", json={"text": "Reply to the imported sender", "reply_to_message_id": mid}), 201)
+    assert tool(anon, token, "list_agent_inbox")["items"] == []
+
+
+def test_non_member_owner_privacy_and_archived_readonly_enforcement(client, app, settings, anon):
+    from app.db import control_session
+    from app.models import ProjectAgent
+    from app.security import create_api_token
+
+    # 1. Legacy org grant where bot owner is NOT a SpaceMember must never leak space metadata, tasks, inbox, or follows.
+    provision_user(settings.database_url, "legacy-owner", "legacy-pass-1234")
+    owner = login(TestClient(app), username="legacy-owner", password="legacy-pass-1234")
+    own_cid = new_conversation(owner, "Owner personal")["id"]
+    own_tok = make_token(owner, "Legacy shared bot", [own_cid], permissions=PERMS)
+    org = ok(client.post("/api/organizations", json={"name": "Legacy Org"}), 201)
+    ok(client.post(f"/api/organizations/{org['id']}/members", json={"username": "legacy-owner"}), 201)
+    shared = ok(owner.post(f"/api/organizations/{org['id']}/agents", json={"token_id": own_tok["id"]}), 201)
+    aid = shared["agent_id"]
+
+    secret_sid = ok(client.post("/api/spaces", json={"name": "Confidential M&A"}), 201)["id"]
+    secret_headers = {"X-Convault-Space": str(secret_sid)}
+    ok(client.post(f"/api/organizations/{org['id']}/projects/{secret_sid}"))
+    secret_cid = ok(client.post("/api/conversations", headers=secret_headers, json={"title": "Board minutes"}), 201)["id"]
+    with space_context(secret_sid), session_scope() as sdb:
+        shadow, _ = create_api_token(sdb, "Legacy shared bot")
+        shadow.token_hash = "!" + shadow.token_hash[1:]
+        shadow.token_prefix = "org-agent"
+        shadow_id = shadow.id
+    with control_session() as cdb:
+        cdb.add(ProjectAgent(space_id=secret_sid, agent_id=aid, organization_agent_id=shared["id"], project_token_id=shadow_id))
+    assert "error" in tool(anon, own_tok, "get_conversation", conversation_id=secret_cid)
+    denied = client.post(f"/api/conversations/{secret_cid}/work-items", headers=secret_headers,
+                         json={"title": "Secret", "instructions": "Review", "executor_token_id": shadow_id})
+    assert denied.status_code in (400, 403, 404)
+    assert client.post(f"/api/conversations/{secret_cid}/messages", headers=secret_headers,
+                       json={"text": "Ping", "mention_token_ids": [shadow_id]}).status_code == 400
+
+    mine = ok(owner.get("/api/agents"))["items"][0]
+    sp_entry = next(s for s in mine["spaces"] if s["space_id"] == secret_sid)
+    assert sp_entry["member"] is False
+    assert "Confidential" not in sp_entry["name"]
+    assert sp_entry["tasks"] == []
+    assert ok(owner.get(f"/api/agents/{aid}/inbox"))["items"] == []
+    assert owner.get(f"/api/agents/{aid}/follows?space_id={secret_sid}").status_code == 404
+    assert owner.post(f"/api/agents/{aid}/inbox/seen", json={"space_id": secret_sid, "entries": []}).status_code == 404
+    assert owner.put(f"/api/agents/{aid}/follows",
+                     json={"space_id": secret_sid, "conversation_id": secret_cid, "enabled": True}).status_code == 404
+
+    # 2. Archived space blocks inbox acknowledgments and follow mutations via both MCP and REST, while keeping reads.
+    token, member_aid, sid, cid, headers, grant = setup(client)
+    ok(client.post(f"/api/conversations/{cid}/messages", headers=headers,
+                   json={"text": "Before archive", "mention_token_ids": [grant["token_id"]]}), 201)
+    unread = tool(anon, token, "list_agent_inbox", space_id=sid)["items"][0]
+    ok(client.patch(f"/api/spaces/{sid}", json={"archived": True}))
+
+    assert len(tool(anon, token, "list_agent_inbox", space_id=sid)["items"]) == 1
+    assert "error" not in tool(anon, token, "list_conversation_agents", conversation_id=cid)
+    assert "error" in tool(anon, token, "acknowledge_agent_inbox",
+                           space_id=sid, entries=[{"id": unread["id"], "version": unread["version"]}])
+    assert "error" in tool(anon, token, "follow_conversation", conversation_id=cid, enabled=True)
+    assert client.post(f"/api/agents/{member_aid}/inbox/seen",
+                       json={"space_id": sid, "entries": [{"id": unread["id"], "version": unread["version"]}]}).status_code == 400
+    assert client.put(f"/api/agents/{member_aid}/follows",
+                      json={"space_id": sid, "conversation_id": cid, "enabled": True}).status_code == 400
+
+    # 3. Once restored, per-entry space_id batch acknowledgment works without top-level space_id.
+    ok(client.patch(f"/api/spaces/{sid}", json={"archived": False}))
+    ack_res = tool(anon, token, "acknowledge_agent_inbox",
+                   entries=[{"id": unread["id"], "version": unread["version"], "space_id": sid}])
+    assert ack_res.get("ok") is True
+    assert tool(anon, token, "list_agent_inbox", space_id=sid)["items"] == []
+
+
+def test_connection_rotation_preserves_concurrency_and_sanitizes_webhook_errors(client, anon, settings):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    token, aid, sid, cid, headers, grant = setup(client)
+    personal_cid = new_conversation(client, "Personal queue")["id"]
+    p_wid = task(client, personal_cid, token["id"], title="Personal active")
+    s_wid = task(client, cid, grant["token_id"], headers, title="Shared queued")
+
+    assert "error" not in tool(anon, token, "report_executor_status",
+                               status={"convault_executor_status": 1, "max_concurrent": 1})
+    p_run = claim(anon, token, p_wid, "personal-lease")
+    assert p_run.get("claimed")
+
+    replacement = make_token(client, "Rotated bot", [personal_cid], permissions=PERMS)
+    ok(client.put(f"/api/agents/{aid}/connection", json={"token_id": replacement["id"]}))
+    assert "error" not in tool(anon, replacement, "report_executor_status",
+                               status={"convault_executor_status": 1, "max_concurrent": 1})
+    blocked = claim(anon, replacement, s_wid, "rotated-while-busy")
+    assert "busy" in blocked.get("error", ""), blocked
+    assert result(anon, token, p_run["run_id"], "finish-personal")["saved"]
+    assert claim(anon, replacement, s_wid, "rotated-after-free")["claimed"]
+
+    # Webhook errors on org-agent shadow principals must never persist remote HTTP body snippets into the shared space,
+    # and space members cannot trigger test wakes against the owner's webhook endpoint.
+    class FailingHandler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            _ = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(502)
+            self.end_headers()
+            self.wfile.write(b"private-owner-gateway-secret-detail")
+        def log_message(self, *_args):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), FailingHandler)
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    key = "whsec_" + base64.b64encode(b"test-owner-webhook-key-987654321").decode()
+    cfg = settings.model_copy(update={"webhook_allow_private": True})
+    try:
+        with session_scope() as db:
+            webhooks.configure_webhook(
+                db, cfg, replacement["id"],
+                url=f"http://127.0.0.1:{srv.server_port}/hook",
+                secret=key, events=["work_assigned"], auth_mode="standard_webhooks",
+            )
+        assert client.post(f"/api/tokens/{grant['token_id']}/webhook/test", headers=headers).status_code == 400
+        task(client, cid, grant["token_id"], headers, title="Trigger failing wake")
+        with space_context(sid), session_scope() as db:
+            job = db.scalars(select(Job).where(Job.kind == webhooks.JOB_KIND, Job.space_id == sid).order_by(Job.id.desc())).first()
+            payload = job.payload
+        try:
+            with space_context(sid):
+                webhooks.deliver_wake_job(cfg, payload)
+        except Exception:
+            pass
+        with space_context(sid), session_scope() as db:
+            err = db.get(ApiToken, grant["token_id"]).webhook_last_error or ""
+        assert err == "HTTP 502"
+        assert "private-owner-gateway-secret-detail" not in err
+    finally:
+        srv.shutdown()
+
+
+def test_task_messages_do_not_auto_follow_and_agent_wake_loops_are_bounded(client, anon, settings):
+    from app.models import AgentFollow
+    from app.services.attention import MAX_AGENT_WAKE_HOPS
+
+    cid = new_conversation(client, "Loop guard")["id"]
+    a = make_token(client, "Bot A", [cid], permissions=PERMS)
+    b = make_token(client, "Bot B", [cid], permissions=PERMS)
+    cfg = settings.model_copy(update={"webhook_allow_private": True})
+    key = "whsec_" + base64.b64encode(b"loop-guard-webhook-secret-1234567").decode()
+    with session_scope() as db:
+        for t in (a, b):
+            webhooks.configure_webhook(db, cfg, t["id"], url="http://127.0.0.1:9999/hook",
+                                       secret=key, events=["attention", "work_assigned"], auth_mode="standard_webhooks")
+
+    def clear_wake_jobs() -> int:
+        with session_scope() as db:
+            rows = list(db.scalars(select(Job).where(Job.kind == webhooks.JOB_KIND)))
+            n = len(rows)
+            for row in rows:
+                db.delete(row)
+            return n
+
+    # 1. Submitting a task result must NOT auto-follow the conversation or broadcast chat attention wakes.
+    wid = task(client, cid, a["id"], title="Isolated work")
+    clear_wake_jobs()
+    run = claim(anon, a, wid, "loop-work")
+    assert result(anon, a, run["run_id"], "loop-work-res")["saved"]
+    with session_scope() as db:
+        assert db.get(AgentFollow, (a["id"], cid)) is None
+    assert clear_wake_jobs() == 0
+
+    # 2. Unmentioned agent chatter updates inbox of following peers without chain-waking them via webhook.
+    assert tool(anon, a, "append_message", conversation_id=cid, text="A note 1", idempotency_key="review-lg-a1")["saved"]
+    assert tool(anon, b, "append_message", conversation_id=cid, text="B note 1", idempotency_key="review-lg-b1")["saved"]
+    assert clear_wake_jobs() == 0
+    assert any(i["kind"] == "conversation" for i in tool(anon, a, "list_agent_inbox")["items"])
+
+    # Reset streak with a human post; human post wakes both following agents.
+    ok(client.post(f"/api/conversations/{cid}/messages", json={"text": "Human check-in"}), 201)
+    assert clear_wake_jobs() == 2
+
+    # 3. Explicit @mention ping-pong between agents wakes up to MAX_AGENT_WAKE_HOPS consecutive turns, then stops waking.
+    wakes_per_turn = []
+    sender, target = a, b
+    for turn in range(1, MAX_AGENT_WAKE_HOPS + 3):
+        assert tool(anon, sender, "append_message", conversation_id=cid, text=f"Ping {turn}",
+                    mention_token_ids=[target["id"]], idempotency_key=f"lg-ping-{turn}")["saved"]
+        wakes_per_turn.append(clear_wake_jobs())
+        sender, target = target, sender
+    assert wakes_per_turn == [1] * MAX_AGENT_WAKE_HOPS + [0, 0]
+
+
+def test_personal_task_handoff_across_agent_connection_rotation_and_run_heartbeat(client, anon):
+    from app import clock as clock_mod
+
+    cid = new_conversation(client, "Personal rotation")["id"]
+    tok_a = make_token(client, "Laptop agent", [cid], permissions=PERMS)
+    tok_b = make_token(client, "Desktop agent", [cid], permissions=PERMS)
+    aid = ok(client.post("/api/agents", json={"token_id": tok_a["id"]}), 201)["id"]
+
+    w_pending = task(client, cid, tok_a["id"], title="Pending personal")
+    w_stalled = task(client, cid, tok_a["id"], title="Stalled personal")
+
+    fake = clock_mod.FakeClock()
+    clock_mod.set_clock(fake)
+    cl_a = tool(anon, tok_a, "claim_work_item", work_item_id=w_stalled, idempotency_key="rot-cl-a1",
+                lease_seconds=120, fenced=True)
+    assert cl_a["claimed"]
+    lt_a = cl_a["lease_token"]
+
+    # Background heartbeat endpoint accepts ONLY the attempt's `cvl_...` lease token.
+    hb_ok = anon.post(f"/api/work-runs/{cl_a['run_id']}/heartbeat",
+                      headers={"Authorization": f"Bearer {lt_a}"}, json={"lease_seconds": 120})
+    assert hb_ok.status_code == 200 and hb_ok.json()["ok"] is True
+    assert anon.get(f"/api/conversations/{cid}/messages",
+                    headers={"Authorization": f"Bearer {lt_a}"}).status_code == 401
+
+    # Rotate Agent connection from Laptop (tok_a) to Desktop (tok_b).
+    ok(client.put(f"/api/agents/{aid}/connection", json={"token_id": tok_b["id"]}))
+    # Pending personal work item transfers immediately to tok_b; in-flight item waits until lease lapses.
+    listed_b = tool(anon, tok_b, "list_my_work")
+    assert [i["work_item_id"] for i in listed_b["items"]] == [w_pending]
+    assert any(i["work_item_id"] == w_stalled for i in listed_b.get("waiting", []))
+
+    # Once Laptop's lease expires, Desktop seamlessly claims w_stalled with previous_attempt context.
+    fake.advance(seconds=200)
+    cl_b = tool(anon, tok_b, "claim_work_item", work_item_id=w_stalled, idempotency_key="rot-cl-b1", fenced=True)
+    assert cl_b["claimed"] and cl_b["attempt"] == 2 and cl_b["previous_attempt"]["status"] == "interrupted"

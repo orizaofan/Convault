@@ -1,0 +1,31 @@
+button.convault-x-clip {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+  margin: -4px 0 -4px 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #5982bf;
+  cursor: pointer;
+}
+button.convault-x-clip:is(:hover, :focus-visible) {
+  color: #238aff;
+  background: rgba(35, 138, 255, .13);
+}
+.convault-x-tip {
+  position: fixed;
+  bottom: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  background: #176ac4;
+  color: white;
+  font: 14px/1.5 system-ui, sans-serif;
+  padding: 9px 16px;
+  border-radius: 10px;
+  pointer-events: none;
+}

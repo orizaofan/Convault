@@ -1,0 +1,32 @@
+# One poll of Convault executor %i: a due Steward pass and/or one task. Started by its timer, which
+# starts the next poll only after this one has ended (no overlap). Everything the agent starts runs
+# in this unit's cgroup, so MemoryMax / CPUQuota / TasksMax (limits.conf drop-in) cover the whole
+# process tree. See docs/executor-runner.md.
+[Unit]
+Description=Convault executor %i (one poll)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+Slice=convault-executors.slice
+Environment=CONVAULT_EXECUTOR_NAME=%i CONVAULT_UNIT=%n
+EnvironmentFile=/etc/convault-executor/%i.env
+# Readable only by root and the account the agent runs as (setup.sh sets 0640 root:<its group>).
+Environment=CONVAULT_TOKEN_FILE=/etc/convault-executor/%i.token
+ExecStart=/usr/local/lib/convault-executor/convault-executor-run
+StateDirectory=convault-executor/%i
+StateDirectoryMode=0700
+WorkingDirectory=-/var/lib/convault-executor/%i
+# The longest one poll may take; then it is stopped like `systemctl stop` (the agent is asked first).
+TimeoutStartSec=4h
+KillMode=mixed
+TimeoutStopSec=60
+# A process killed for exceeding MemoryMax ends that process, not the poll, so the agent can still
+# report the failure; nothing swaps instead of being limited.
+OOMPolicy=continue
+MemorySwapMax=0
+Nice=10
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full

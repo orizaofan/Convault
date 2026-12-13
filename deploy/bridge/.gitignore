@@ -1,0 +1,5 @@
+# Only bridge source, tests and documentation belong in this directory.
+*
+!.gitignore
+!*.mjs
+!README.md

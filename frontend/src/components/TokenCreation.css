@@ -1,0 +1,73 @@
+.token-form .token-scope-options {
+  display: flex;
+  flex-flow: row wrap;
+  gap: 6px;
+}
+
+.token-form .token-scope-options label {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--fill);
+  cursor: pointer;
+  transition: border-color var(--motion-duration-fast) ease, background var(--motion-duration-fast) ease, color var(--motion-duration-fast) ease;
+}
+
+.token-scope-options label:has(:checked) {
+  border-color: var(--cta-bg);
+  background: var(--canvas);
+  color: var(--text);
+  font-weight: 550;
+}
+
+.token-scope-options input { flex: none; margin: 0; }
+
+.token-form .token-create-summary {
+  border: 0;
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--canvas);
+  box-shadow: var(--card);
+}
+
+.token-create-summary > strong { font-size: 15px; }
+.token-create-summary dl {
+  display: grid;
+  grid-template-columns: fit-content(35%) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 9px 14px;
+  margin: 10px 0 0;
+}
+.token-create-summary dd { min-width: 0; margin: 0; }
+.token-create-summary dt { color: var(--text-2); font-size: 13px; }
+
+.token-grant-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.token-grant-list li { display: inline-flex; align-items: baseline; gap: 3px; }
+.token-grant-list .icon { flex: none; color: var(--text-2); align-self: center; }
+
+@media (pointer: coarse) {
+  .token-form .token-scope-options label { min-height: 44px; }
+}
+
+@container (max-width: 360px) {
+  .token-create-summary dt:first-child,
+  .token-create-summary dt:first-child + dd { grid-column: 1 / -1; }
+  .token-create-summary dt:first-child + dd { margin-top: -5px; }
+}
+.bot-connect, .bot-check { margin: 12px 0; min-width: 0; overflow-wrap: anywhere; }
+.bot-connect pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fill); padding: 12px; border-radius: 10px; font: 13px/1.55 ui-monospace, monospace; }
+.bot-connect select, .bot-connect code { display: block; width: 100%; max-width: 100%; }
+.bot-connect summary, .bot-check summary { cursor:pointer; font-size:13px; padding:10px 0; }
+.bot-check { border-top: 1px solid var(--separator); }
+.bot-check dt, .bot-check dd { min-width: 0; overflow-wrap: anywhere; }

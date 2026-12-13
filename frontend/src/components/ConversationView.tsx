@@ -1,0 +1,4193 @@
+import { CollaborationResult, collectResults, useCurrentResult } from "./CollaborationResult";
+import { AskAboutMessage } from "./AskAssistant";
+import SlidingGroup from "./SlidingGroup";
+import CopySelection from "./CopySelection";
+import { getActiveSpaceId } from "../api";
+import type { WorkRead, WorkCache } from "../api";
+import { ClipboardEvent, DragEvent, KeyboardEvent, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, ApiError, AppConfig, Attachment, Conversation, ConversationTopology, Executor, HandoffToken, Message, spaceHash, TransferSummary, uploadFile, UploadHandle, UserRole, WorkOverview, WorkSummary } from "../api";
+import { filesFromDrop, isFileDrag } from "../dnd";
+import { formatBytes, formatDate, formatTime, uuid } from "../format";
+import { confirmDialog, notify } from "./Dialog";
+import FileBadge from "./FileBadge";
+import Icon from "./Icon";
+import { isPhone, RouteVisible, usePhone } from "../layout";
+import Menu from "./Menu";
+import { openFeatureHelp } from "./FeatureHelp";
+import ExportPanel from "./ExportPanel";
+import { ShareSelectedDialog } from "./ShareLinks";
+import MessageItem from "./MessageItem";
+import DispatchCard, { collectDispatches } from "./DispatchCard";
+import FileViewer, { type ViewerTarget } from "./FileViewer";
+import FileDrawer from "./FileDrawer";
+import VoiceRecorderBar from "./VoiceRecorderBar";
+import { Resizer, usePaneWidth } from "./Resizer";
+import ContextBar, { useContextPanel } from "./ContextBar";
+import { ConversationQrModal } from "./QrCode";
+import TopologyFlow from "./TopologyFlow";
+import WorkPanel, { ACTION_LABEL, isOpen, PhaseChip, WorkListState } from "./WorkPanel";
+import { DISPATCH_MODE_SHORT } from "./RiskSignals";
+import { AgentAvatar, ConversationAvatar, NoExecutors, presenceText } from "./Agent";
+import { ForwardDialog } from "./Forward";
+import { RequirementBriefDialog } from "./RequirementBrief";
+import WebClipModal from "./WebClipModal";
+import { tr } from "../i18n";
+import { getStorageUserId, scopedPrefix } from "../storageScope";
+import { onExternalDraftChange, readDraft, readDraftEntry, updateDraftList, writeDraft } from "../drafts";
+import { emptyWorkDraft, hasWorkDraft, pendingWork, submitWorkDraft, type WorkDraft, workDraftKey } from "../newWorkDraft";
+import { useMotionPreview } from "../characters/Character";
+import { conversationMotion, phaseOf, taskMotion, type MotionGesture } from "../characters/motion";
+import { forgetSearchResults, requestInviteFocus, takeComposerFocus } from "../uiState";
+import { isSseLive, subscribeEvents } from "../events";
+import { deleteLocalCacheByConversation, removeAttachmentFromLocal } from "../localFileCache";
+
+
+const AUDIO_EXT_RE = /\.(wav|m4a|mp3|ogg|oga|opus|webm|flac|aac)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+function isLocalAudioFile(file: File): boolean {
+  return (file.type?.startsWith("audio/") || AUDIO_EXT_RE.test(file.name)) && file.size > 0;
+}
+function isLocalImageFile(file: File): boolean {
+  return (file.type?.startsWith("image/") || IMAGE_EXT_RE.test(file.name)) && file.size > 0;
+}
+
+function PendingImageThumb({ file }: { file: File }) {
+  const [src, setSrc] = useState<string>("");
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setSrc(objectUrl);
+    return () => URL.revokeObjectURL(objectUrl);
+  }, [file]);
+  if (!src) return null;
+  return <img src={src} alt="" className="pending-thumb" />;
+}
+
+/** Local pre-send audio preview using an Object URL (revoked cleanly on unmount/remove, zero network traffic). */
+function PendingAudioPreview({ file }: { file: File }) {
+  const [src, setSrc] = useState<string>("");
+  useEffect(() => {
+    const objectUrl = URL.createObjectURL(file);
+    setSrc(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [file]);
+  if (!src) return null;
+  return (
+    <audio
+      className="pending-audio"
+      controls
+      preload="metadata"
+      src={src}
+      aria-label={tr("试听待发送音频：{name}", { name: file.name })}
+    />
+  );
+}
+
+interface PendingUpload {
+  key: string;
+  conversationId: string; // bound when the file is added, never the "current" conversation
+  file: File;
+  status: "uploading" | "done" | "error";
+  loaded: number;
+  addedAt?: number;
+  attachment?: Attachment;
+  error?: string;
+  handle?: UploadHandle;
+  restored?: boolean; // listed again after a reload: the browser no longer has the file itself
+}
+
+// Size and MIME only identify candidates. Compare every byte before discarding a paste.
+// Read in chunks so a large clipboard image does not need two full in-memory copies.
+async function sameFileContent(a: File, b: File): Promise<boolean> {
+  if (a.size !== b.size || a.type !== b.type) return false;
+  try {
+    for (let offset = 0; offset < a.size; offset += 64 * 1024) {
+      const [left, right] = await Promise.all([
+        a.slice(offset, offset + 64 * 1024).arrayBuffer(),
+        b.slice(offset, offset + 64 * 1024).arrayBuffer(),
+      ]);
+      const x = new Uint8Array(left), y = new Uint8Array(right);
+      if (x.some((byte, index) => byte !== y[index])) return false;
+    }
+    return true;
+  } catch {
+    return false; // Unable to verify: retain the user's file and let upload handle errors.
+  }
+}
+
+/** Where a link (search result) wants the conversation opened. */
+export interface LocateTarget {
+  seq?: number;
+  attachmentId?: string;
+  description?: boolean;
+  work?: string; // a work item to open in the 任务 panel
+  topology?: boolean; // primary stage switched to the machine & task DAG view
+}
+
+interface Props {
+  conversationId: string;
+  currentUserId?: number | null;
+  spaceName?: string | null;
+  canManageSpace?: boolean;
+  projectArchived?: boolean;
+  spaceRole?: string | null;
+  externalRoom?: boolean;
+  onWorkLoaded: WorkRead;
+  workCache: WorkCache;
+  motionGesture?: MotionGesture;
+  target?: LocateTarget;
+  summary: Conversation | null;
+  config: AppConfig | null;
+  role?: UserRole;
+  onChanged: () => void;
+  onDeleted: (conversationId: string) => void;
+}
+
+const PAGE = 40;
+type PanelMode = "export" | "files" | "work";
+const inspectorOverlaysStream = () => isPhone() || window.matchMedia("(max-width: 1180px)").matches;
+
+// Pending uploads live outside the component, keyed by conversation, so an upload started in one
+// conversation keeps its progress and result when the user switches away and back.
+const pendingStore = new Map<string, PendingUpload[]>();
+const pendingDraftPrefixes = new Map<string, string>();
+const composerListeners = new Set<() => void>();
+function subscribeComposer(listener: () => void) {
+  composerListeners.add(listener);
+  return () => { composerListeners.delete(listener); };
+}
+const NO_PENDING: PendingUpload[] = [];
+
+function composerMapKey(cid: string): string {
+  return `${getStorageUserId() ?? "anon"}:${getActiveSpaceId() ?? "personal"}:${cid}`;
+}
+
+function updatePending(conversationId: string, fn: (cur: PendingUpload[]) => PendingUpload[], mapKey = composerMapKey(conversationId)) {
+  if (!pendingDraftPrefixes.has(mapKey)) pendingDraftPrefixes.set(mapKey, scopedPrefix("convault.draft."));
+  const next = fn(pendingStore.get(mapKey) ?? NO_PENDING);
+  pendingStore.set(mapKey, next);
+  composerListeners.forEach((l) => l());
+  rememberPending(conversationId, next, mapKey);
+}
+
+// The upload queue is also kept in the browser (drafts.ts), so a reload does not silently drop it: uploaded
+// files come back ready to send; unfinished ones are listed, to be chosen again (the upload resumes on the
+// server where it stopped). Progress ticks do not rewrite it.
+interface StoredPending {
+  key: string;
+  name: string;
+  size: number;
+  type: string;
+  attachment?: Attachment;
+  error?: string;
+}
+const lastStored = new Map<string, string>();
+function rememberPending(conversationId: string, items: PendingUpload[], mapKey = composerMapKey(conversationId)) {
+  // A failed request is still unsent work. Only Send or Remove takes an item out of this queue.
+  const v: StoredPending[] = items.map((p) => ({ key: p.key, name: p.file.name, size: p.file.size, type: p.file.type, attachment: p.status === "done" ? p.attachment : undefined, error: p.status === "error" ? p.error : undefined }));
+  const json = JSON.stringify(v);
+  if (lastStored.get(mapKey) === json) return;
+  const previous: StoredPending[] = JSON.parse(lastStored.get(mapKey) ?? "[]");
+  lastStored.set(mapKey, json);
+  updateDraftList(`uploads:${conversationId}`, previous, v, p => p.key, pendingDraftPrefixes.get(mapKey));
+}
+
+/** A stand-in for a file the browser no longer holds: its name, type and size, no content. */
+function placeholderFile(s: StoredPending): File {
+  const f = new File([], s.name, { type: s.type });
+  Object.defineProperty(f, "size", { value: s.size });
+  return f;
+}
+
+function restorePending(conversationId: string) {
+  const mapKey = composerMapKey(conversationId);
+  const spaceId = getActiveSpaceId();
+  if (pendingStore.has(mapKey)) return;
+  const saved = readDraft<StoredPending[]>(`uploads:${conversationId}`) ?? [];
+  if (!saved.length) return;
+  pendingDraftPrefixes.set(mapKey, scopedPrefix("convault.draft."));
+  lastStored.set(mapKey, JSON.stringify(saved));
+  pendingStore.set(
+    mapKey,
+    saved.map((s) =>
+      s.attachment
+        ? { key: s.key, conversationId, file: placeholderFile(s), status: "done", loaded: s.size, attachment: s.attachment, restored: true }
+        : { key: s.key, conversationId, file: placeholderFile(s), status: "error", loaded: 0, restored: true, error: s.error ?? tr("页面刷新时还没传完。重新选择这个文件，会从中断处继续。") },
+    ),
+  );
+  // A file uploaded but never sent is removed by the server after a day: check each one is still there.
+  for (const s of saved)
+    if (s.attachment)
+      api<Attachment>("GET", `/api/attachments/${s.attachment.id}`, undefined, { spaceId }).then(
+        (a) => {
+          // A committed write can lose its response. Keep its exact attachments for the idempotent replay.
+          const retryFiles = getComposerState(conversationId, mapKey).retry?.body.attachment_ids;
+          if (Array.isArray(retryFiles) && retryFiles.includes(a.id)) return;
+          if (a.message_id && pendingStore.get(mapKey)?.some((p) => p.key === s.key)) {
+            updatePending(conversationId, (cur) => cur.filter((p) => p.key !== s.key), mapKey);
+          }
+        },
+        (error) => {
+          if (!(error instanceof ApiError) || ![404, 410].includes(error.status)) return;
+          if (!pendingStore.get(mapKey)?.some((p) => p.key === s.key)) return;
+          updatePending(conversationId, (cur) =>
+            cur.map((p) => (p.key === s.key ? { ...p, status: "error", attachment: undefined, error: tr("服务器上已没有这个文件（上传后一天内未发送会被清理），请重新添加。") } : p)),
+            mapKey,
+          );
+        },
+      );
+}
+
+function usePending(conversationId: string): PendingUpload[] {
+  const mapKey = composerMapKey(conversationId);
+  return useSyncExternalStore(
+    subscribeComposer,
+    () => pendingStore.get(mapKey) ?? NO_PENDING,
+  );
+}
+
+// Unsent drafts, by conversation: leaving for search or another conversation and coming back keeps what
+// was typed, and so does a reload (drafts.ts).
+interface TextDraft { text: string; revision: string }
+const drafts = new Map<string, TextDraft>();
+function savedDraft(conversationId: string): string {
+  const mapKey = composerMapKey(conversationId);
+  if (!drafts.has(mapKey)) {
+    const entry = readDraftEntry<string>(`message:${conversationId}`);
+    if (entry?.value) drafts.set(mapKey, { text: entry.value, revision: entry.revision });
+  }
+  return drafts.get(mapKey)?.text ?? "";
+}
+
+// A pending request outlives the route that submitted it. Keep its editor mode, retry key
+// and feedback with this tab's conversation so navigating back can finish or retry that request.
+interface AssignmentHandoff {
+  workId: string;
+  from: string | undefined;
+  to: string;
+  grantPrivate: boolean;
+  inputSaved: boolean;
+}
+interface ComposerRequest {
+  key: string;
+  path: string;
+  body: Record<string, unknown>;
+  signature: string;
+  handoff?: AssignmentHandoff;
+}
+
+// The first POST only adds instructions. A lost reply to the second POST must
+// neither repeat the instructions nor undo a switch made by another collaborator.
+async function finishHandoff(handoff: AssignmentHandoff, retrying: boolean, spaceId: number | null) {
+  const path = `/api/work-items/${handoff.workId}`;
+  if (retrying) {
+    const { work_item: current } = await api<WorkOverview>("GET", path, undefined, { spaceId });
+    const pending = current.handoff_request?.to_token_id;
+    if (pending === handoff.to) return "pending";
+    if (!pending && current.executor?.token_id === handoff.to) return "switched";
+    if (pending || current.executor?.token_id !== handoff.from || current.status !== "in_progress") {
+      throw new Error(tr("任务状态已变化，请打开任务核对执行者。"));
+    }
+  }
+  const result = await api<{ switched_immediately: boolean }>("POST", path + "/handoff-request", {
+    executor_token_id: handoff.to,
+    grace_seconds: 120,
+    ...(handoff.grantPrivate ? { grant_private: true } : {}),
+  }, { spaceId });
+  return result.switched_immediately ? "switched" : "pending";
+}
+
+interface ComposerState {
+  notifyTokens: string[];
+  quickAssign: Executor | null;
+  quoted: Message[];
+  quoteWorkMode: "auto" | "new" | "continue";
+  sendError: string;
+  replyIssue: ReplyIssue | null;
+  retry: ComposerRequest | null;
+}
+const emptyComposer: ComposerState = { notifyTokens: [], quickAssign: null, quoted: [], quoteWorkMode: "auto", sendError: "", replyIssue: null, retry: null };
+const composerStates = new Map<string, ComposerState>();
+const composerPrefix = () => scopedPrefix("convault.composer.");
+function getComposerState(id: string, mapKey = composerMapKey(id), prefix = composerPrefix()): ComposerState {
+  const cached = composerStates.get(mapKey);
+  if (cached) return cached;
+  let state = emptyComposer;
+  try {
+    const raw = sessionStorage.getItem(prefix + id);
+    if (raw) state = { ...emptyComposer, ...JSON.parse(raw) };
+  } catch { /* unavailable storage */ }
+  composerStates.set(mapKey, state);
+  return state;
+}
+function updateComposerState(id: string, changes: Partial<ComposerState>, mapKey = composerMapKey(id), prefix = composerPrefix()) {
+  const state = { ...getComposerState(id, mapKey, prefix), ...changes };
+  composerStates.set(mapKey, state);
+  try {
+    const key = prefix + id;
+    if (!state.notifyTokens.length && !state.quickAssign && !state.quoted.length && !state.retry && !state.sendError && !state.replyIssue) {
+      sessionStorage.removeItem(key);
+    } else {
+      sessionStorage.setItem(key, JSON.stringify(state));
+    }
+  } catch { /* this tab still has the state in memory */ }
+  composerListeners.forEach((l) => l());
+}
+function useComposerField<K extends keyof ComposerState>(id: string, field: K) {
+  const get = () => getComposerState(id)[field];
+  const value = useSyncExternalStore(subscribeComposer, get);
+  function set(next: ComposerState[K] | ((cur: ComposerState[K]) => ComposerState[K])) {
+    updateComposerState(id, { [field]: typeof next === "function" ? next(get()) : next });
+  }
+  return [value, set] as const;
+}
+
+interface ComposerSend {
+  mapKey: string;
+  draftPrefix: string;
+  composerPref: string;
+  request: ComposerRequest;
+  draft: TextDraft | undefined;
+  submittedText: string;
+  replyRevision: string | null;
+  asideRevision: string | null;
+  uploads: Set<string>;
+  quotes: Message[];
+  materials: Message[];
+  reply: ReplyTarget | null;
+  executor: Executor | null;
+  workMode: "auto" | "new" | "continue";
+  taskDraft: string | null;
+  acknowledge: () => void;
+}
+const pendingSends = new Map<string, ComposerSend>();
+
+interface RecentConvSnapshot {
+  conv: Conversation | null;
+  messages: Message[];
+  hasMore: boolean;
+  pins: Message[];
+}
+const recentConvCache = new Map<string, RecentConvSnapshot>();
+const MAX_RECENT_CONVS = 8;
+function recentConvKey(cid: string): string {
+  return `${getStorageUserId() ?? "anon"}:${getActiveSpaceId() ?? "personal"}:${cid}`;
+}
+function getRecentConv(cid: string): RecentConvSnapshot | undefined {
+  const k = recentConvKey(cid);
+  const hit = recentConvCache.get(k);
+  if (hit) {
+    recentConvCache.delete(k);
+    recentConvCache.set(k, hit);
+  }
+  return hit;
+}
+function putRecentConv(cid: string, snap: RecentConvSnapshot): void {
+  const k = recentConvKey(cid);
+  recentConvCache.delete(k);
+  recentConvCache.set(k, snap);
+  while (recentConvCache.size > MAX_RECENT_CONVS) {
+    const oldest = recentConvCache.keys().next().value;
+    if (!oldest) break;
+    recentConvCache.delete(oldest);
+  }
+}
+
+/** Signing out: drop what this tab holds too (drafts.ts clears what the browser stores). */
+export function forgetUnsentWork(): void {
+  drafts.clear();
+  recentConvCache.clear();
+  composerStates.clear();
+  try {
+    const uid = getStorageUserId();
+    const userPrefix = uid !== null ? `convault.composer.u${uid}.` : composerPrefix();
+    for (const key of Object.keys(sessionStorage)) {
+      if (uid !== null && key.startsWith(userPrefix)) sessionStorage.removeItem(key);
+    }
+  } catch { /* unavailable storage */ }
+  pendingSends.clear();
+  pendingStore.forEach((ps) => ps.forEach((p) => p.handle?.abort()));
+  pendingStore.clear();
+  lastStored.clear();
+  positions.clear();
+  composerListeners.forEach((l) => l());
+}
+
+/** Something reloading the page would lose: an unsent draft or an upload still sending. */
+export function hasUnsavedWork(): boolean {
+  return pendingSends.size > 0 || [...drafts.values()].some((d) => d.text.trim() !== "") || [...pendingStore.values()].some((ps) => ps.some((p) => p.status === "uploading"));
+}
+
+// Reading positions, by conversation, for the life of the tab: the first visible message and how
+// far its top is from the top of the stream, or "at the bottom" (then the latest messages are
+// shown on return, including any that arrived meanwhile).
+type ReadingPosition = { atBottom: true } | { atBottom: false; seq: number; messageId: string; offset: number };
+const positions = new Map<string, ReadingPosition>();
+
+/** Consecutive messages from the same sender within a few minutes read as one run: one sender line,
+ *  one time. */
+function sameRun(a: Message, b: Message): boolean {
+  const who = (m: Message) => [m.source.kind, m.source.author_user_id ?? "", m.source.token_id, m.source.provider, m.source.sender?.external_id, m.source.sender?.label].join("|");
+  return who(a) === who(b) && Math.abs(Date.parse(b.created_at) - Date.parse(a.created_at)) < 5 * 60 * 1000;
+}
+
+function mergeWorkDraft(base: WorkDraft, edited: WorkDraft, current: WorkDraft): WorkDraft {
+  const previousIds = new Set(base.materials.map(item => item.id));
+  const editedIds = new Set(edited.materials.map(item => item.id));
+  const materials = new Map(current.materials.map(item => [item.id, item]));
+  for (const id of previousIds) if (!editedIds.has(id)) materials.delete(id);
+  for (const item of edited.materials) if (!previousIds.has(item.id) && !materials.has(item.id)) materials.set(item.id, item);
+  return {
+    ...current,
+    title: edited.title === base.title ? current.title : edited.title,
+    instructions: edited.instructions === base.instructions ? current.instructions : edited.instructions,
+    ...(edited.executor === base.executor && edited.suggestTeam === base.suggestTeam &&
+      JSON.stringify(edited.executors) === JSON.stringify(base.executors) ? {} : {
+        executor: edited.executor, executors: edited.executors, suggestTeam: edited.suggestTeam,
+        grantTokenIds: edited.grantTokenIds,
+      }),
+    grantPrivate: edited.grantPrivate === base.grantPrivate ? current.grantPrivate : edited.grantPrivate,
+    collaboration: JSON.stringify(edited.collaboration) === JSON.stringify(base.collaboration) ? current.collaboration : edited.collaboration,
+    materials: [...materials.values()],
+  };
+}
+
+function pastedName(file: File): string {
+  const generic = /^(image|blob|clipboard)\.\w+$/i.test(file.name) || !file.name;
+  if (!generic) return file.name;
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  const ext = (file.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/\+.*/, "");
+  return tr("粘贴图片-{v}{v2}{v3}-{v4}{v5}{v6}.{ext}", { v: String(d.getFullYear()), v2: p(d.getMonth() + 1), v3: p(d.getDate()), v4: p(d.getHours()), v5: p(d.getMinutes()), v6: p(d.getSeconds()), ext });
+}
+
+export default function ConversationView({ conversationId, currentUserId = null, spaceName = null, canManageSpace = true, projectArchived, spaceRole, externalRoom, target, summary, config, role = "user", onChanged, onDeleted, onWorkLoaded, workCache, motionGesture }: Props) {
+  const readOnly = !!projectArchived || spaceRole === "viewer";
+  const [qrOpen, setQrOpen] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  const cachedInitial = getRecentConv(conversationId);
+  const [conv, setConv] = useState<Conversation | null>(cachedInitial?.conv ?? summary);
+  const [messages, setMessages] = useState<Message[]>(cachedInitial?.messages ?? []);
+  const [hasMore, setHasMore] = useState(cachedInitial?.hasMore ?? false);
+  // Keep the snapshot visible, but defer restoring anchors and deep links
+  // until the latest server page has replaced it.
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState("");
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [locatingSeq, setLocatingSeq] = useState<number | null>(null);
+  const [text, setTextState] = useState(() => savedDraft(conversationId));
+  const textRef = useRef(text);
+  textRef.current = text;
+  const composingRef = useRef(false);
+  const composerExtrasRef = useRef<HTMLDivElement>(null);
+  const [composerRows, setComposerRows] = useState(() => Math.min(8, Math.max(1, savedDraft(conversationId).split("\n").length)));
+  const compKey = composerMapKey(conversationId);
+  const persistDraftText = useCallback((v: string, persist = true) => {
+    const key = `message:${conversationId}`;
+    const revision = persist ? writeDraft(key, v) : null;
+    // Even a memory-only edit needs a unique identity while a dispatch is in flight.
+    if (v) drafts.set(compKey, { text: v, revision: revision ?? uuid() });
+    else drafts.delete(compKey);
+  }, [conversationId, compKey]);
+  const setText = (v: string, persist = true) => {
+    persistDraftText(v, persist);
+    setTextState(v);
+    setComposerRows(Math.min(8, Math.max(1, v.split("\n").length)));
+  };
+  restorePending(conversationId);
+  const pending = usePending(conversationId);
+  const submission = useSyncExternalStore(subscribeComposer, () => pendingSends.get(compKey));
+  const sending = !!submission;
+  const [sendError, setSendError] = useComposerField(conversationId, "sendError");
+  const [dragActive, setDragActive] = useState(false);
+  const [dropNotice, setDropNotice] = useState("");
+  const [lightbox, setLightbox] = useState<ViewerTarget | null>(null);
+  const [clipping, setClipping] = useState<false | "form" | "quick">(false);
+  // Right panel (任务 / 文件 / 导出): wider by default on wide screens; the conversation keeps >= 520 px.
+  const panelPane = usePaneWidth("panel", () => {
+    const side = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--sidebar-w")) || 288;
+    // The inspector (task / files / export) is one right-hand region, 320–420 px; under 1180 px it overlays.
+    return { min: 320, max: Math.max(320, Math.min(420, window.innerWidth - side - 520)), def: 360 };
+  });
+  const openViewer = useCallback(
+    (a: Attachment | string, nav?: string[], play?: boolean) => setLightbox({ id: typeof a === "string" ? a : a.id, nav, play }),
+    [],
+  );
+  const [renaming, setRenaming] = useState(false);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [panelMode, setPanelMode] = useState<PanelMode | null>(null);
+  const panelOpener = useRef<HTMLElement | null>(null);
+  const panelFocusAfterClose = useRef<(HTMLElement | null)[] | null>(null);
+  const actionsBtn = useRef<HTMLButtonElement>(null);
+  const work = useMemo(() => Object.values(workCache).map(x => x.item)
+    .filter(w => w.conversation_id === conversationId)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.work_item_id.localeCompare(b.work_item_id)),
+    [workCache, conversationId]);
+  const dispatches = useMemo(() => collectDispatches(messages, work), [messages, work]);
+  const results = useMemo(() => collectResults(messages, work), [messages, work]);
+  // A continuation can outlive the detail pane. Suspend approval in both
+  // surfaces until the write updates the work list or fails.
+  const [continuing, setContinuing] = useState<string[]>([]);
+  const [resultRevision, setResultRevision] = useState(0);
+  const [expandedDispatches, setExpandedDispatches] = useState<Set<string>>(new Set());
+  function toggleDispatch(id: string) {
+    setExpandedDispatches(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+  const [transfers, setTransfers] = useState<TransferSummary[]>([]);
+  const routeVisible = useContext(RouteVisible);
+  const phone = usePhone(); // the header and the message box have less room
+  const [workSel, setWorkSel] = useState<string | null>(null);
+  const [workListState, setWorkListState] = useState<WorkListState>("loading");
+  const workListRequest = useRef(0);
+  const [topology, setTopology] = useState<ConversationTopology | null>(null);
+  const [topologyLoading, setTopologyLoading] = useState(false);
+  const dagMode = Boolean(target?.topology);
+  const enteredDagFromChat = useRef(false);
+  const savedChatScrollTop = useRef<number | null>(null);
+  const topologyRequest = useRef(0);
+  const newWorkKey = workDraftKey(conversationId);
+  const [workDraft, setWorkDraft] = useState<WorkDraft | null>(() => readDraft<WorkDraft>(newWorkKey));
+  const [creatingWork, setCreatingWork] = useState(false);
+  const [workSubmission, setWorkSubmission] = useState(() => pendingWork(conversationId));
+  const [createError, setCreateError] = useState("");
+  // Preserve the open editor. When it returns to the list, show what the other tab saved.
+  const externalDraftChanged = useRef(false);
+  const memoryOnlyDraft = useRef<{ draft: WorkDraft | null; savedRevision?: string }>();
+  const latestWorkDraft = useCallback(() => memoryOnlyDraft.current === undefined
+    ? readDraft<WorkDraft>(newWorkKey) : memoryOnlyDraft.current.draft, [newWorkKey]);
+  const editingWork = creatingWork && panelMode === "work";
+  useEffect(() => {
+    const sync = () => {
+      externalDraftChanged.current = editingWork;
+      if (editingWork) return;
+      const next = readDraft<WorkDraft>(newWorkKey);
+      setWorkDraft(next);
+      if (!next) setCreatingWork(false);
+    };
+    if (!editingWork && externalDraftChanged.current) sync();
+    return onExternalDraftChange(newWorkKey, () => {
+      memoryOnlyDraft.current = undefined;
+      sync();
+    });
+  }, [newWorkKey, editingWork]);
+
+  function editWorkDraft(draft: WorkDraft | null, base = workDraft) {
+    if (pendingWork(conversationId)) return;
+    const current = latestWorkDraft();
+    const changedElsewhere = current && current.revision !== base?.revision;
+    let result: WorkDraft | null = null;
+    // Both Cancel and emptying the form discard only the version this editor owns.
+    if (changedElsewhere && !hasWorkDraft(draft)) {
+      externalDraftChanged.current = !!draft;
+      setWorkDraft(draft ?? current);
+    } else {
+      const edited = changedElsewhere && draft ? mergeWorkDraft(base ?? emptyWorkDraft(), draft, current) : draft;
+      const next = edited ? { ...edited, revision: uuid() } : null;
+      const saved = hasWorkDraft(next) ? next : null;
+      // If browser storage fills up, the preceding saved revision still belongs to this edit.
+      const savedRevision = memoryOnlyDraft.current ? memoryOnlyDraft.current.savedRevision : current?.revision;
+      memoryOnlyDraft.current = undefined;
+      writeDraft(newWorkKey, saved, () => { memoryOnlyDraft.current = { draft: saved, savedRevision }; });
+      setWorkDraft(next);
+      result = next;
+    }
+    setCreateError("");
+    setCreatingWork(!!draft);
+    return result;
+  }
+
+  function toDraftMaterial(m: Message) {
+    return { id: m.id, seq: m.seq, excerpt: (m.text ?? "").slice(0, 80), attachments: m.attachments.length, requirementEvidence: m.requirement_brief?.evidence ?? undefined };
+  }
+
+  function openWorkDraft() {
+    const base = latestWorkDraft() ?? emptyWorkDraft();
+    const existingIds = new Set(base.materials.map((item) => item.id));
+    const fromQuotes = quoted.filter((m) => !existingIds.has(m.id)).map(toDraftMaterial);
+    if (fromQuotes.length > 0) {
+      const merged: WorkDraft = {
+        ...base,
+        title: base.title || fromQuotes[0].excerpt.split("\n")[0].slice(0, 60),
+        materials: [...base.materials, ...fromQuotes],
+      };
+      editWorkDraft(merged, base);
+      return;
+    }
+    if (hasWorkDraft(base) && !base.revision) editWorkDraft(base, base);
+    else {
+      setWorkDraft(base);
+      setCreatingWork(true);
+    }
+  }
+
+  function createDraftedTask(recommended?: WorkDraft) {
+    if (!workDraft || !workDraft.instructions.trim() || pendingWork(conversationId)) return;
+    if (recommended && latestWorkDraft()?.revision !== workDraft.revision) {
+      setCreateError(tr("任务草稿已变更，请重新核对。"));
+      return;
+    }
+    // Freeze the reviewed team with its own request ID before the first write.
+    // A retry must not recalculate participants after presence or profiles change.
+    const task = recommended ? editWorkDraft(recommended) : workDraft;
+    if (!task) return;
+    setCreateError("");
+    const savedRevision = memoryOnlyDraft.current ? memoryOnlyDraft.current.savedRevision : task.revision;
+    const submitted = submitWorkDraft(conversationId, task, savedRevision);
+    setWorkSubmission(submitted);
+    const source = task.composerSource;
+    if (!source) return;
+    // The originating conversation can unmount or change spaces before the POST returns.
+    const draftPrefix = scopedPrefix("convault.draft.");
+    const statePrefix = composerPrefix();
+    const key = `message:${conversationId}`;
+    const copied = getComposerState(conversationId, compKey, statePrefix);
+    const consumed = copied.quoted.filter(m => source.quotes.includes(m.id) && task.materials.some(ref => ref.id === m.id));
+    submitted.result.then(outcome => {
+      if (!outcome || "error" in outcome || submitted.user !== getStorageUserId()) return;
+      if (source.revision && readDraftEntry(key, draftPrefix)?.revision === source.revision) {
+        writeDraft(key, null, undefined, draftPrefix);
+      }
+      const current = drafts.get(compKey);
+      if (source.revision && current?.revision === source.revision) drafts.delete(compKey);
+      if (current && current.revision !== source.revision) return;
+      const state = getComposerState(conversationId, compKey, statePrefix);
+      const clearExecutor = source.executor && copied.quickAssign === state.quickAssign &&
+        state.quickAssign?.token_id === source.executor && task.executors?.includes(source.executor);
+      if (consumed.length || clearExecutor) updateComposerState(conversationId, {
+        quoted: state.quoted.filter(m => !consumed.includes(m)),
+        ...(clearExecutor ? { quickAssign: null, quoteWorkMode: "auto" } : {}),
+      }, compKey, statePrefix);
+    });
+  }
+
+  function showWorkList() {
+    setCreatingWork(false);
+    if (!hasWorkDraft(workDraft)) setWorkDraft(null);
+    setWorkSel(null);
+  }
+  // 添加到任务: materials for the next input, kept across a reload with the task's draft (only what the panel
+  // shows of each message is stored; the ids are what is sent).
+  const [workAttach, setWorkAttachState] = useState<Message[]>(() => readDraft<Message[]>(`materials:${conversationId}`) ?? []);
+  const materialsRef = useRef(workAttach);
+  const setWorkAttach = (next: Message[] | ((cur: Message[]) => Message[])) => {
+    const v = typeof next === "function" ? next(materialsRef.current) : next;
+    const stored = (m: Message) => ({ id: m.id, seq: m.seq, text: m.text.slice(0, 200), attachments: m.attachments.map((x) => ({ id: x.id, original_name: x.original_name })) });
+    updateDraftList(`materials:${conversationId}`, materialsRef.current.map(stored), v.map(stored), m => m.id);
+    materialsRef.current = v;
+    setWorkAttachState(v);
+  };
+  const [selecting, setSelecting] = useState<Set<string> | null>(null); // 选择并转发
+  const [forwarding, setForwarding] = useState(false);
+  const [copying, setCopying] = useState(false);
+  const [briefSources, setBriefSources] = useState<Message[] | null>(null);
+
+  async function dispatchFromBrief(msg: Message) {
+    const b = msg.requirement_brief;
+    if (!b || b.status !== "locked") return;
+    const sections: string[] = [];
+    if (b.objective) sections.push(`${tr("核心目标")}:\n${b.objective}`);
+    if (b.requirements?.length) {
+      sections.push(`${tr("明确要求")}:\n${b.requirements.map((r, i) => `${i + 1}. ${r}`).join("\n")}`);
+    }
+    if (b.exclusions?.length) {
+      sections.push(`${tr("排除 / 本次不做")}:\n${b.exclusions.map((x) => `- ${x}`).join("\n")}`);
+    }
+    if (b.deliverables?.length) {
+      sections.push(`${tr("交付与验收标准")}:\n${b.deliverables.map((d) => `- ${d}`).join("\n")}`);
+    }
+    const fp = b.evidence ? ` · #${b.evidence.slice(0, 8)}` : "";
+    sections.push(tr("（请严格按已确认锁定的要求单 #{seq} · v{ver}{fp} 执行）", { seq: msg.seq, ver: b.version, fp }));
+
+    const attLookup = new Map<string, { seq: number; name: string }>();
+    for (const m of messages) {
+      for (const a of m.attachments) {
+        attLookup.set(a.id, { seq: m.seq, name: a.original_name });
+      }
+    }
+    const missingAttIds = (b.attachment_ids ?? []).filter((aid) => !attLookup.has(aid));
+    if (missingAttIds.length > 0) {
+      try {
+        const res = await api<{ items: { id: string; message_seq: number; original_name: string }[] }>(
+          "GET",
+          `/api/conversations/${conversationId}/files?limit=100`,
+        );
+        for (const f of res.items) {
+          if (!attLookup.has(f.id)) attLookup.set(f.id, { seq: f.message_seq, name: f.original_name });
+        }
+      } catch {
+        /* best-effort lookup for older attachments */
+      }
+    }
+    const mats: WorkDraft["materials"] = [
+      { ...toDraftMaterial(msg), excerpt: `${b.title} (v${b.version})`, attachments: 0 },
+    ];
+    for (const aid of b.attachment_ids ?? []) {
+      const found = attLookup.get(aid);
+      if (found) {
+        mats.push({ id: aid, seq: found.seq, excerpt: found.name, attachments: 0 });
+      }
+    }
+    if (!mountedRef.current || pendingWork(conversationId)) return;
+    const base = latestWorkDraft() ?? emptyWorkDraft();
+    if (hasWorkDraft(base)) {
+      if (!await confirmDialog({
+        title: tr("用要求单替换当前任务草稿？"),
+        body: tr("替换会清除原草稿的说明、资料和指派选择。取消可保留草稿。"),
+        confirmLabel: tr("替换草稿"), danger: true,
+      })) return;
+      if (!mountedRef.current || pendingWork(conversationId) || latestWorkDraft()?.revision !== base.revision) {
+        notify(tr("任务草稿已变更，请重新核对。"));
+        return;
+      }
+    }
+    const nextDraft: WorkDraft = {
+      ...emptyWorkDraft(),
+      title: `${b.title} (v${b.version})`.slice(0, 180),
+      instructions: sections.join("\n\n"),
+      materials: mats,
+    };
+    editWorkDraft(nextDraft, base);
+    setWorkSel(null);
+    setPanelMode("work");
+    setCreatingWork(true);
+  }
+  const [sharingSelected, setSharingSelected] = useState(false);
+  const [filesVersion, setFilesVersion] = useState(0);
+  const [pins, setPins] = useState<Message[]>(cachedInitial?.pins ?? []);
+  const [highlight, setHighlight] = useState<number | null>(null);
+  // Deep links and search results open the original message and keep it open
+  // when the temporary highlight disappears.
+  const locatedDispatch = highlight === null ? undefined : dispatches.get(highlight)?.records[0].id ?? results.groups.get(highlight)?.[0].id;
+  useLayoutEffect(() => {
+    if (locatedDispatch) setExpandedDispatches(prev => prev.has(locatedDispatch) ? prev : new Set(prev).add(locatedDispatch));
+  }, [locatedDispatch]);
+  const focusLocatedMessage = useRef<number | null>(null);
+  const [highlightAtt, setHighlightAtt] = useState<string | null>(null);
+  const [contextFocus, setContextFocus] = useState(0);
+  const context = useContextPanel(conversationId, contextFocus);
+  const [contextEdit, setContextEdit] = useState(0); // 添加会话说明 from the history intro
+  const contextBtn = useRef<HTMLButtonElement>(null);
+  const [locateError, setLocateError] = useState<{ text: string; source: HTMLElement | null } | null>(null);
+  const [deleting, setDeleting] = useState<ReadonlySet<string>>(new Set());
+  const [deletingConv, setDeletingConv] = useState(false);
+  // Away from the latest messages: the pill offers a way back, counting messages that arrived after
+  // the reader last saw the bottom (by seq, so repeated polls and loaded history never count).
+  const [scrolledUp, setScrolledUp] = useState(false);
+  const [readTo, setReadTo] = useState(0);
+  // 回复问题: the single composer bound to one executor question (task + question id). The text stays the
+  // conversation's draft; the binding is kept with it (drafts.ts) and cancelling it never touches the text.
+  const [initialReply] = useState(() => readDraftEntry<ReplyTarget>(`reply:${conversationId}`));
+  const [reply, setReplyState] = useState<ReplyTarget | null>(initialReply?.value ?? null);
+  const replyRevision = useRef(initialReply?.revision ?? null);
+  const setReply = (r: ReplyTarget | null) => {
+    setReplyState(r);
+    replyRevision.current = writeDraft(`reply:${conversationId}`, r);
+  };
+  // What the bound question turned out to be when sending (409), or an earlier task draft to reconcile.
+  const [replyIssue, setReplyIssue] = useComposerField(conversationId, "replyIssue");
+  // A message being written when a reply begins is set aside (kept with the drafts), never turned into the
+  // answer or overwritten; it comes back once the answer is sent or the reply is cancelled.
+  const [initialAside] = useState(() => readDraftEntry<string>(`aside:${conversationId}`));
+  const [setAside, setSetAsideState] = useState<string | null>(initialAside?.value ?? null);
+  const asideRevision = useRef(initialAside?.revision ?? null);
+  const putAside = (v: string | null) => {
+    setSetAsideState(v);
+    asideRevision.current = writeDraft(`aside:${conversationId}`, v);
+  };
+  const scroller = useRef<HTMLDivElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const composerInput = useRef<HTMLTextAreaElement>(null);
+  const focusReplyInput = useRef(false);
+  const [recording, setRecording] = useState(false);
+  const mic = useRef<HTMLButtonElement>(null);
+  const restoreMic = useRef(false);
+  function endRecording() {
+    restoreMic.current = !!document.activeElement?.closest(".voice-rec-wrap");
+    setRecording(false);
+  }
+  useLayoutEffect(() => {
+    if (!recording && restoreMic.current) {
+      restoreMic.current = false;
+      mic.current?.focus({ preventScroll: true });
+    }
+  }, [recording]);
+  // @智能体 quick-assign + batch message quoting
+  const [quickAssign, setQuickAssign] = useComposerField(conversationId, "quickAssign");
+  const [notifyTokens, setNotifyTokens] = useComposerField(conversationId, "notifyTokens");
+  const [quoted, setQuoted] = useComposerField(conversationId, "quoted");
+  const [quoteWorkMode, setQuoteWorkMode] = useComposerField(conversationId, "quoteWorkMode");
+  const [executors, setExecutors] = useState<Executor[] | null>(null);
+  const [executorsLoading, setExecutorsLoading] = useState(false);
+  const [readableAgents, setReadableAgents] = useState<HandoffToken[] | null>(null);
+  const [readableAgentsLoading, setReadableAgentsLoading] = useState(false);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mentionTab, setMentionTab] = useState<"assign" | "notify">("assign");
+  const [mentionIdx, setMentionIdx] = useState(0);
+  const [executorError, setExecutorError] = useState(false);
+  const [readableError, setReadableError] = useState(false);
+  const executorsLoadedFor = useRef<string | null>(null);
+  const readableAgentsLoadedFor = useRef<string | null>(null);
+
+  const ensureExecutors = useCallback(() => {
+    if (executorsLoadedFor.current === conversationId) return;
+    executorsLoadedFor.current = conversationId;
+    setExecutorsLoading(true);
+    setExecutorError(false);
+    api<{ executors: Executor[] }>("GET", `/api/conversations/${conversationId}/executors`)
+      .then((r) => setExecutors(r.executors))
+      .catch(() => {
+        executorsLoadedFor.current = null;
+        setExecutorError(true);
+      })
+      .finally(() => setExecutorsLoading(false));
+  }, [conversationId]);
+
+  const lastRecord = messages[messages.length - 1];
+  const canAskAboutRecord = externalRoom && !readOnly && !conv?.archived && currentUserId != null &&
+    lastRecord?.source.kind === "web" && lastRecord.source.author_user_id === currentUserId &&
+    !lastRecord.work && !lastRecord.requirement_brief && !lastRecord.forward && !!lastRecord.text.trim();
+
+  const ensureReadableAgents = useCallback(() => {
+    if (readableAgentsLoadedFor.current === conversationId) return;
+    readableAgentsLoadedFor.current = conversationId;
+    setReadableAgentsLoading(true);
+    setReadableError(false);
+    api<{ tokens: HandoffToken[] }>("GET", `/api/conversations/${conversationId}/agent-access`)
+      .then((r) => {
+        const readable = r.tokens.filter((t) => t.active && t.has_access && t.permissions.includes("read"));
+        setReadableAgents(readable);
+        const validIds = new Set(readable.map((t) => t.id));
+        setNotifyTokens((cur) => (cur.some((id) => !validIds.has(id)) ? cur.filter((id) => validIds.has(id)) : cur));
+      })
+      .catch(() => {
+        readableAgentsLoadedFor.current = null;
+        setReadableError(true);
+      })
+      .finally(() => setReadableAgentsLoading(false));
+  }, [conversationId, setNotifyTokens]);
+
+  const mentionMatches = mention
+    ? (executors ?? []).filter((ex) => {
+        const q = mention.query.trim().toLowerCase();
+        return !q || ex.name.toLowerCase().includes(q);
+      })
+    : [];
+  const notifyMatches = mention
+    ? (readableAgents ?? []).filter((t) => {
+        const q = mention.query.trim().toLowerCase();
+        return !q || t.name.toLowerCase().includes(q);
+      })
+    : [];
+
+  function addQuote(ms: Message[]) {
+    if (!ms.length) return;
+    if (reply) {
+      setWorkAttach((cur) => {
+        const seen = new Set(cur.map((x) => x.id));
+        const added = ms.filter((x) => !seen.has(x.id));
+        return added.length ? [...cur, ...added] : cur;
+      });
+      setSelecting(null);
+      requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+      return;
+    }
+    if (editingWork) {
+      const base = latestWorkDraft() ?? emptyWorkDraft();
+      const seen = new Set(base.materials.map((x) => x.id));
+      const added = ms.filter((x) => !seen.has(x.id)).map(toDraftMaterial);
+      if (added.length) {
+        editWorkDraft(
+          {
+            ...base,
+            title: base.title || added[0].excerpt.split("\n")[0].slice(0, 60),
+            materials: [...base.materials, ...added],
+          },
+          base,
+        );
+      }
+      setSelecting(null);
+      return;
+    }
+    let truncated = false;
+    setQuoted((cur) => {
+      const byId = new Map(cur.map((x) => [x.id, x]));
+      // Selecting a message again is a new selection, even if an earlier send still references it.
+      for (const m of ms) byId.set(m.id, { ...m });
+      const sorted = [...byId.values()].sort((a, b) => a.seq - b.seq);
+      if (sorted.length > 20) truncated = true;
+      return sorted.slice(0, 20);
+    });
+    if (truncated) notify(tr("最多同时引用 20 条消息，超出部分已忽略"), "info");
+    setQuoteWorkMode("auto");
+    setSelecting(null);
+    ensureExecutors();
+    requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+  }
+
+  function removeQuote(id: string) {
+    setQuoted((cur) => cur.filter((x) => x.id !== id));
+    setQuoteWorkMode("auto");
+  }
+
+  function startCollaboration() {
+    if (sending || pendingWork(conversationId)) return;
+    const base = latestWorkDraft();
+    if (hasWorkDraft(base)) {
+      setWorkDraft(base);
+      setCreatingWork(true);
+      notify(tr("已打开已有任务草稿，输入框内容未合并。"), "info");
+    } else {
+      if (pending.length) {
+        notify(tr("请先把附件发送到会话，再引用消息发起协作。"));
+        return;
+      }
+      const goal = mention ? text.slice(0, mention.start) + text.slice(mention.end) : text;
+      if (mention && mention.start !== mention.end) setText(goal);
+      editWorkDraft({
+        ...emptyWorkDraft(), instructions: goal.trim(), materials: quoted.map(toDraftMaterial),
+        composerSource: {
+          revision: drafts.get(compKey)?.revision ?? null,
+          quotes: quoted.map(m => m.id),
+          executor: quickAssign?.token_id,
+        },
+        executors: quickAssign ? [quickAssign.token_id] : [],
+        suggestTeam: !quickAssign,
+        grantTokenIds: quickAssign && !quickAssign.has_access ? [quickAssign.token_id] : [],
+        collaboration: { automatic: true, branches: {}, summaryExecutor: "", summaryInstructions: "" },
+      }, null);
+      if (goal.trim() || quoted.length) notify(tr("已复制到协作草稿，派发成功后会清除输入框中未改动的原文。"), "info");
+    }
+    setMention(null);
+    setWorkSel(null);
+    openPanel("work");
+  }
+
+  function openMentionPicker(tab: "assign" | "notify" = "assign") {
+    ensureExecutors();
+    ensureReadableAgents();
+    setMentionTab(tab);
+    const pos = composerInput.current?.selectionStart ?? text.length;
+    setMention((cur) => (cur && cur.start === cur.end && mentionTab === tab ? null : { start: pos, end: pos, query: "" }));
+    setMentionIdx(0);
+    requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+  }
+
+  // If any quoted message belongs to a task in this conversation (or, when unquoted, the chosen executor
+  // already has an active/recent non-cancelled task here), detect it so @same-bot can continue cleanly.
+  const { linkedWork, linkedFromQuote }: { linkedWork: WorkSummary | null; linkedFromQuote: boolean } = (() => {
+    for (let i = quoted.length - 1; i >= 0; i--) {
+      const wid = quoted[i].work?.work_item_id;
+      if (!wid) continue;
+      const found = work.find((w) => w.work_item_id === wid);
+      if (found && found.status !== "waiting_for_user" && found.status !== "cancelled") {
+        return { linkedWork: found, linkedFromQuote: true };
+      }
+    }
+    if (quickAssign) {
+      const activeSame = work.find(
+        (w) =>
+          w.executor?.token_id === quickAssign.token_id &&
+          w.status !== "cancelled" &&
+          w.status !== "waiting_for_user" &&
+          (isOpen(w.status) || w.outstanding_inputs > 0),
+      );
+      if (activeSame) return { linkedWork: activeSame, linkedFromQuote: false };
+      const recentSame = work.find(
+        (w) =>
+          w.executor?.token_id === quickAssign.token_id &&
+          w.status !== "cancelled" &&
+          w.status !== "waiting_for_user",
+      );
+      if (recentSame) return { linkedWork: recentSame, linkedFromQuote: false };
+    }
+    return { linkedWork: null, linkedFromQuote: false };
+  })();
+
+  const sameLinkedExecutor = !!(quickAssign && linkedWork && linkedWork.executor?.token_id === quickAssign.token_id);
+  const effectiveAssignMode: "new" | "continue" =
+    quickAssign && linkedWork
+      ? quoteWorkMode === "auto"
+        ? sameLinkedExecutor && (linkedFromQuote || isOpen(linkedWork.status) || linkedWork.outstanding_inputs > 0)
+          ? "continue"
+          : "new"
+        : quoteWorkMode
+      : "new";
+
+  // Suggested 1-click @bot shortcut on .quote-bar (from quoted agent author or linked task executor)
+  const suggestedExecutor: Executor | null = (() => {
+    if (!quoted.length || !executors?.length) return null;
+    for (let i = quoted.length - 1; i >= 0; i--) {
+      const tid = quoted[i].source.kind === "agent" ? quoted[i].source.token_id : null;
+      if (tid) {
+        const hit = executors.find((e) => e.token_id === tid);
+        if (hit) return hit;
+      }
+    }
+    if (linkedWork?.executor?.token_id) {
+      return executors.find((e) => e.token_id === linkedWork.executor!.token_id) ?? null;
+    }
+    return null;
+  })();
+  const canRecordVoice =
+    typeof window !== "undefined" &&
+    typeof navigator !== "undefined" &&
+    !!navigator.mediaDevices?.getUserMedia &&
+    typeof MediaRecorder !== "undefined";
+  const motionPreview = useMotionPreview();
+  const panel = useRef<HTMLDivElement>(null);
+  const filesBtn = useRef<HTMLButtonElement>(null);
+  const exportBtn = useRef<HTMLButtonElement>(null);
+  const workBtn = useRef<HTMLButtonElement>(null);
+  const scrollMode = useRef<"bottom" | { prevHeight: number; prevTop: number } | null>("bottom");
+  const lastSeq = messages.length ? messages[messages.length - 1].seq : 0;
+  const messagesRef = useRef<Message[]>([]);
+  messagesRef.current = messages;
+  const hasMoreRef = useRef(false);
+  hasMoreRef.current = hasMore;
+  // Saving starts only once the opening position (link target, remembered passage or latest
+  // messages) has been applied, so the initial scroll to the bottom never overwrites it.
+  const positionReady = useRef(false);
+  const pendingRestore = useRef<{ seq: number; offset: number } | null>(null);
+  const saveFrame = useRef(0);
+
+  const merge = useCallback((incoming: Message[]) => {
+    setMessages((cur) => {
+      const byId = new Map(cur.map((m) => [m.id, m]));
+      incoming.forEach((m) => byId.set(m.id, m));
+      return [...byId.values()].sort((a, b) => a.seq - b.seq);
+    });
+  }, []);
+
+  // Refresh messages that are already shown (a change from the drawer or pin list may concern a
+  // message outside the loaded window; inserting it would leave a gap in the stream).
+  const refreshLoaded = useCallback((updated: Message) => {
+    setMessages((cur) => cur.map((m) => (m.id === updated.id ? updated : m)));
+  }, []);
+
+  // Only the newest request may set the header: an older response (an earlier count) arriving late
+  // must not replace a newer one. Responses to the user's own changes count as newest too.
+  const convReq = useRef(0);
+  const showConv = useCallback((c: Conversation) => {
+    convReq.current++;
+    setConv(c);
+  }, []);
+  const reloadConv = useCallback(async () => {
+    const id = ++convReq.current;
+    try {
+      const c = await api<Conversation>("GET", `/api/conversations/${conversationId}`);
+      if (id === convReq.current) {
+        setLoadError("");
+        setConv(c);
+      }
+    } catch (e) {
+      if (id !== convReq.current) return;
+      if (e instanceof ApiError && (e.status === 404 || e.status === 403)) setConv(null);
+      setLoadError((e as Error).message);
+    }
+  }, [conversationId]);
+
+  const loadPins = useCallback(async () => {
+    try {
+      setPins((await api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/pins`)).items);
+    } catch {
+      /* the bar just shows no pins */
+    }
+  }, [conversationId]);
+
+  // Work items of this conversation. Their state changes (claimed, heartbeat) are not messages, so
+  // the list is refreshed on new messages and every 15 s (including results seen on another device).
+  const loadTopology = useCallback(async () => {
+    const req = ++topologyRequest.current;
+    setTopologyLoading(true);
+    try {
+      const data = await api<ConversationTopology>("GET", `/api/conversations/${conversationId}/topology`);
+      if (mountedRef.current && req === topologyRequest.current) {
+        setTopology(data);
+      }
+    } catch {
+      // Non-fatal: keep previous snapshot if any
+    } finally {
+      if (mountedRef.current && req === topologyRequest.current) {
+        setTopologyLoading(false);
+      }
+    }
+  }, [conversationId]);
+
+  const setDagView = useCallback((open: boolean) => {
+    if (open) {
+      void loadTopology();
+      if (!dagMode) {
+        if (scroller.current?.clientHeight) savedChatScrollTop.current = scroller.current.scrollTop;
+        enteredDagFromChat.current = true;
+        window.location.hash = spaceHash(`#/c/${conversationId}/dag`);
+      }
+    } else if (dagMode) {
+      enteredDagFromChat.current = false;
+      window.location.hash = spaceHash(`#/c/${conversationId}`);
+    }
+  }, [conversationId, dagMode, loadTopology]);
+
+  useEffect(() => {
+    enteredDagFromChat.current = false;
+    savedChatScrollTop.current = null;
+  }, [conversationId]);
+
+  useLayoutEffect(() => {
+    if (dagMode || !scroller.current || savedChatScrollTop.current === null) return;
+    scroller.current.scrollTop = savedChatScrollTop.current;
+  }, [dagMode]);
+
+  const dagModeRef = useRef(dagMode);
+  dagModeRef.current = dagMode;
+  const lastSeqRef = useRef(lastSeq);
+  lastSeqRef.current = lastSeq;
+  const hasTransfersRef = useRef(false);
+
+  useEffect(() => {
+    if (dagMode) void loadTopology();
+  }, [dagMode, loadTopology]);
+
+  const hadOpenWorkRef = useRef(false);
+  const topologyPrimedFor = useRef<string | null>(null);
+  const loadWork = useCallback(async () => {
+    const requestedAt = performance.now();
+    const request = ++workListRequest.current;
+    try {
+      const items = (await api<{ items: WorkSummary[] }>("GET", `/api/conversations/${conversationId}/work-items`)).items;
+      if (mountedRef.current) {
+        onWorkLoaded(items, requestedAt, { conversationId });
+        if (request === workListRequest.current) {
+          setWorkListState("ready");
+          if (items.some(item => item.dispatch && item.latest_result_message_id)) setResultRevision(request);
+        }
+        const hasOpen = items.some((w) => isOpen(w.status));
+        // Prime topology once per conversation (unlocks Hub entry when callable machines exist), then refresh only when dagMode is active or open status transitions.
+        if (dagModeRef.current || topologyPrimedFor.current !== conversationId || hasOpen !== hadOpenWorkRef.current) {
+          topologyPrimedFor.current = conversationId;
+          void loadTopology();
+        }
+        hadOpenWorkRef.current = hasOpen;
+      }
+    } catch (e) {
+      if (mountedRef.current && request === workListRequest.current) setWorkListState({ error: (e as Error).message });
+    }
+  }, [conversationId, onWorkLoaded, loadTopology]);
+  useEffect(() => {
+    if (!workSubmission) return;
+    let active = true;
+    workSubmission.result.then(outcome => {
+      if (!active) return;
+      setWorkSubmission(null);
+      if (!outcome || getStorageUserId() !== workSubmission.user) return;
+      if ("error" in outcome) {
+        setCreateError(tr("创建失败：{message}（内容已保留）", { message: outcome.error }));
+        return;
+      }
+      if (!drafts.has(compKey) && !composingRef.current) {
+        setTextState("");
+        setComposerRows(1);
+        setMention(null);
+      }
+      memoryOnlyDraft.current = undefined;
+      const newerDraft = readDraft<WorkDraft>(newWorkKey);
+      setWorkDraft(newerDraft);
+      if (creatingWork) {
+        setCreatingWork(false);
+        setWorkSel(outcome.id);
+      }
+      loadWork();
+      onChanged();
+    });
+    return () => { active = false; };
+  }, [workSubmission, compKey, newWorkKey, creatingWork, loadWork, onChanged]);
+
+  // Declared file transfers: how many of the listed originals are actually stored here.
+  const loadTransfers = useCallback(async () => {
+    try {
+      const rows = (await api<{ transfers: TransferSummary[] }>("GET", `/api/conversations/${conversationId}/transfers`)).transfers;
+      hasTransfersRef.current = rows.length > 0;
+      setTransfers(rows);
+    } catch {
+      hasTransfersRef.current = false;
+      setTransfers([]);
+    }
+  }, [conversationId]);
+  const hasWork = work.length > 0;
+  useEffect(() => {
+    if (!hasWork) return;
+    let last = Date.now();
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      const gap = isSseLive() ? 45000 : 15000;
+      if (Date.now() - last >= gap - 400) {
+        last = Date.now();
+        loadWork();
+      }
+    }, 5000);
+    return () => clearInterval(t);
+  }, [hasWork, loadWork]);
+
+  const [attempt, setAttempt] = useState(0); // 重试 after a failed first load
+  const [messagesError, setMessagesError] = useState("");
+  useEffect(() => {
+    if (loading || messagesError) return;
+    putRecentConv(conversationId, { conv, messages, hasMore, pins });
+  }, [conversationId, conv, messages, hasMore, pins, loading, messagesError]);
+  useEffect(() => {
+    let cancelled = false;
+    // Just created from 新建会话: start typing right away.
+    if (takeComposerFocus()) requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus({ preventScroll: true }));
+    const warm = attempt === 0 ? getRecentConv(conversationId) : undefined;
+    setLoading(true);
+    setMessagesError("");
+    setScrolledUp(false);
+    setReadTo(warm?.messages.length ? warm.messages[warm.messages.length - 1].seq : 0);
+    reloadConv();
+    loadPins();
+    setWorkSel(null);
+    loadWork();
+    setTransfers([]);
+    loadTransfers();
+    // A warm snapshot is only a first paint. Reconcile the latest page as well: edits,
+    // deletions and revoked access do not produce a new message sequence number.
+    api<{ items: Message[]; has_more: boolean }>("GET", `/api/conversations/${conversationId}/messages?limit=${PAGE}`)
+      .then((r) => {
+        if (cancelled) return;
+        scrollMode.current = "bottom";
+        setMessages(r.items);
+        setReadTo(r.items.length ? r.items[r.items.length - 1].seq : 0);
+        setHasMore(r.has_more);
+      })
+      .catch((e) => {
+        if (cancelled) return;
+        recentConvCache.delete(recentConvKey(conversationId));
+        setMessages([]);
+        setMessagesError((e as Error).message);
+      })
+      .finally(() => !cancelled && setLoading(false));
+    return () => {
+      cancelled = true;
+    };
+  }, [conversationId, reloadConv, loadPins, loadWork, loadTransfers, attempt, merge]);
+
+  // Poll for messages that arrive from elsewhere (e.g. IM ingestion, a Recorder agent). New messages
+  // also refresh the header counts and the sidebar. A hidden tab does not poll; it catches up as soon
+  // as it is shown again.
+  useEffect(() => {
+    if (loading || messagesError) return; // a failed first load: 重试 loads the latest page, not this
+    let checkInFlight = false;
+    let checkPending = false;
+    const check = async (refreshWorkOnMessages = true) => {
+      if (checkInFlight) {
+        checkPending = true;
+        return;
+      }
+      checkInFlight = true;
+      try {
+        const r = await api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${lastSeqRef.current}&limit=100`);
+        if (r.items.length) {
+          const el = scroller.current;
+          if (el && el.clientHeight > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 120) scrollMode.current = "bottom";
+          merge(r.items);
+          reloadConv();
+          if (refreshWorkOnMessages && r.items.some((m) => m.work)) loadWork();
+          onChanged();
+          if (r.items.some((m) => m.attachments.length)) {
+            setFilesVersion((v) => v + 1);
+            if (hasTransfersRef.current) loadTransfers();
+          }
+        }
+      } catch {
+        /* ignore transient polling errors */
+      } finally {
+        checkInFlight = false;
+        if (checkPending) {
+          checkPending = false;
+          void check();
+        }
+      }
+    };
+    let lastPoll = Date.now();
+    const t = setInterval(() => {
+      if (document.hidden) return;
+      const gap = isSseLive() ? 30000 : 5000;
+      if (Date.now() - lastPoll >= gap - 400) {
+        lastPoll = Date.now();
+        check();
+      }
+    }, 5000);
+    let sseTimer: ReturnType<typeof setTimeout> | undefined;
+    let needCheck = false;
+    let needWork = false;
+    let needConv = false;
+    const unsub = subscribeEvents((ev) => {
+      if (ev.conversation_id && ev.conversation_id !== conversationId) return;
+      if (ev.kind === "message" && (ev.action === "summarized" || ev.action === "edited") && typeof ev.seq === "number") {
+        const seq = ev.seq;
+        api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${Math.max(0, seq - 1)}&limit=1`)
+          .then((r) => {
+            if (r.items.length) merge(r.items);
+          })
+          .catch(() => {});
+      }
+      if (ev.kind === "message" && ev.action === "deleted" && typeof ev.seq === "number") {
+        const delSeq = ev.seq;
+        setMessages((prev) => prev.filter((m) => m.seq !== delSeq));
+        loadPins();
+        if (ev.work_item_id) needWork = true;
+      }
+      if (ev.kind === "message") {
+        needCheck = true;
+        if (ev.action === "edited" || ev.action === "deleted") {
+          needConv = true;
+        }
+      } else if (ev.kind === "work") {
+        needWork = true;
+        needCheck = true;
+      } else if (ev.kind === "conversation") {
+        needConv = true;
+      }
+      clearTimeout(sseTimer);
+      sseTimer = setTimeout(() => {
+        const doCheck = needCheck;
+        const doWork = needWork;
+        const doConv = needConv;
+        needCheck = false;
+        needWork = false;
+        needConv = false;
+        lastPoll = Date.now();
+        if (doCheck) check();
+        if (doWork) loadWork();
+        if (doConv) reloadConv();
+      }, 120);
+    });
+    const onVisible = () => {
+      if (document.hidden) return;
+      lastPoll = Date.now();
+      // Work can change without a message (for example, an executor loses access).
+      // Do not wait for the global list or a fallback poll when returning to this tab.
+      void loadWork();
+      void check(false);
+      reloadConv(); // counts can also change without new messages (e.g. a file deleted elsewhere)
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      unsub();
+      clearTimeout(sseTimer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [conversationId, loading, messagesError, merge, reloadConv, onChanged, loadWork, loadTransfers]);
+
+  function savePosition() {
+    const el = scroller.current;
+    if (!el?.clientHeight || !positionReady.current || !messagesRef.current.length) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
+      positions.set(conversationId, { atBottom: true });
+      return;
+    }
+    const top = el.getBoundingClientRect().top;
+    for (const m of messagesRef.current) {
+      const node = document.getElementById(`msg-${m.seq}`);
+      if (!node) continue;
+      const r = node.getBoundingClientRect();
+      if (r.bottom > top + 1) {
+        positions.set(conversationId, { atBottom: false, seq: m.seq, messageId: m.id, offset: r.top - top });
+        return;
+      }
+    }
+  }
+
+  function scrollToBottom() {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight; // the scroll handler updates the pill and the position
+  }
+
+  // Put the remembered message back at the same distance from the top of the stream.
+  function applyRestore() {
+    const want = pendingRestore.current;
+    const el = scroller.current;
+    const first = want && (dispatches.get(want.seq)?.records[0] ?? results.groups.get(want.seq)?.[0]);
+    const node = want && (document.getElementById(`msg-${want.seq}`) ||
+      (first && document.getElementById(`msg-${first.seq}`)));
+    // A hidden stream has no layout. Keep the anchor until the conversation is visible.
+    if (!want || !el?.clientHeight || !node || getComputedStyle(el).overflowY === "visible") return false;
+    pendingRestore.current = null;
+    el.scrollTop += node.getBoundingClientRect().top - el.getBoundingClientRect().top - want.offset;
+    return true;
+  }
+
+  useLayoutEffect(() => {
+    if (!routeVisible || dagMode || !messages.length) return;
+    const el = scroller.current;
+    if (!el) return;
+    let deferred = true;
+    const restore = () => {
+      // WebKit can execute the module before the stylesheet arrives. An unstyled
+      // block grows with its contents, so scrolling it would consume the pending position.
+      if (!el.clientHeight || getComputedStyle(el).overflowY === "visible") return;
+      deferred = false;
+      if (applyRestore()) {
+        scrollMode.current = null;
+        return;
+      }
+      const mode = scrollMode.current;
+      if (!mode) return;
+      if (mode === "bottom") {
+        el.scrollTop = el.scrollHeight;
+        setScrolledUp(false);
+        setReadTo(lastSeq);
+      } else el.scrollTop = mode.prevTop + (el.scrollHeight - mode.prevHeight);
+      scrollMode.current = null;
+    };
+    restore();
+    // The task strip and the composer can resize after the first scroll. Follow the
+    // bottom only if the reader was there before the viewport changed.
+    // The conversation intro can also arrive after the messages, changing only
+    // the content height. Compare against the previous scroll limit in both cases.
+    const limit = () => el.clientHeight ? el.scrollHeight - el.clientHeight : null;
+    let previousLimit = limit();
+    const observer = new ResizeObserver(() => {
+      const pinned = previousLimit !== null && Math.abs(previousLimit - el.scrollTop) < 2;
+      // A request queued before setMessages belongs to the next React commit.
+      // An old observer must not consume it against the previous DOM.
+      if (deferred) restore();
+      else if (pinned && el.clientHeight && !pendingRestore.current && !scrollMode.current) el.scrollTop = el.scrollHeight;
+      previousLimit = limit();
+    });
+    observer.observe(el);
+    if (el.firstElementChild) observer.observe(el.firstElementChild);
+    return () => observer.disconnect();
+  }, [messages, routeVisible, dagMode]);
+
+  async function loadOlder() {
+    if (!hasMore || loadingOlder || !messages.length) return;
+    setLoadingOlder(true);
+    const el = scroller.current;
+    try {
+      const r = await api<{ items: Message[]; has_more: boolean }>(
+        "GET",
+        `/api/conversations/${conversationId}/messages?before_seq=${messages[0].seq}&limit=${PAGE}`,
+      );
+      if (el) scrollMode.current = { prevHeight: el.scrollHeight, prevTop: el.scrollTop };
+      merge(r.items);
+      setHasMore(r.has_more);
+    } finally {
+      setLoadingOlder(false);
+    }
+  }
+
+  // Load older history until message #seq (or the place where it would be) is present.
+  async function loadBackTo(seq: number): Promise<Message[]> {
+    let loaded = messagesRef.current;
+    let more = hasMoreRef.current;
+    let oldest = loaded.length ? loaded[0].seq : lastSeq + 1;
+    if (!more || oldest <= seq) return loaded;
+    setLoadingOlder(true);
+    setLocatingSeq(seq);
+    try {
+      const older: Message[] = [];
+      for (let i = 0; i < 60 && more && oldest > seq; i++) {
+        const r = await api<{ items: Message[]; has_more: boolean }>(
+          "GET",
+          `/api/conversations/${conversationId}/messages?before_seq=${oldest}&limit=500`,
+        );
+        if (!r.items.length) break;
+        older.unshift(...r.items);
+        oldest = r.items[0].seq;
+        more = r.has_more;
+      }
+      scrollMode.current = null; // keep the viewport; the caller scrolls to the target
+      merge(older);
+      setHasMore(more);
+      loaded = [...older, ...loaded];
+      return loaded;
+    } finally {
+      setLoadingOlder(false);
+      setLocatingSeq((cur) => (cur === seq ? null : cur));
+    }
+  }
+
+  // Jump to a message (from the file drawer or a pin), loading older history until it is present.
+  async function locate(seq: number, attachmentId?: string, opts?: { skipIfVisible?: boolean }) {
+    const source = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setLocateError(null);
+    let loaded = messagesRef.current;
+    if (!loaded.some((m) => m.seq === seq)) {
+      try {
+        loaded = await loadBackTo(seq);
+      } catch (e) {
+        setLocateError({ text: tr("无法加载该消息：{message}", { message: (e as Error).message }), source });
+        return;
+      }
+    }
+    const found = loaded.find((m) => m.seq === seq);
+    if (!found) {
+      setLocateError({ text: tr("没有找到消息 #{seq}", { seq }), source });
+      return;
+    }
+    if (attachmentId && !found.attachments.some((a) => a.id === attachmentId)) {
+      setLocateError({ text: tr("消息 #{seq} 中的这个附件已被删除", { seq }), source });
+    }
+    if (dagMode) setDagView(false);
+    if (panelMode && inspectorOverlaysStream()) {
+      focusLocatedMessage.current = seq;
+      setPanelMode(null);
+    }
+    if (opts?.skipIfVisible && !dagMode && !(panelMode && inspectorOverlaysStream())) {
+      const el = document.getElementById(`msg-${seq}`);
+      const sc = scroller.current;
+      if (el && sc) {
+        const er = el.getBoundingClientRect();
+        const sr = sc.getBoundingClientRect();
+        if (er.bottom > sr.top + 32 && er.top < sr.bottom - 32) return;
+      }
+    }
+    setHighlight(seq);
+    setHighlightAtt(attachmentId ?? null);
+  }
+
+  useLayoutEffect(() => {
+    if (panelMode || dagMode || highlight === null || focusLocatedMessage.current !== highlight) return;
+    document.getElementById(`msg-${highlight}`)?.focus({ preventScroll: true });
+    focusLocatedMessage.current = null;
+  }, [panelMode, dagMode, highlight]);
+
+  useEffect(() => {
+    if (highlight === null || dagMode) return;
+    const el = (highlightAtt && document.getElementById(`att-${highlightAtt}`)) || document.getElementById(`msg-${highlight}`);
+    el?.scrollIntoView({ block: "center" });
+    const t = setTimeout(() => {
+      setHighlight(null);
+      setHighlightAtt(null);
+    }, 2500);
+    return () => clearTimeout(t);
+  }, [highlight, highlightAtt, messages, dagMode]);
+
+  // A deep link (#/c/<id>/m/<seq>[/a/<att>] or …/description), e.g. from a search result: once the
+  // latest page is loaded, locate it like the file drawer does.
+  const targetKey = target ? JSON.stringify(target) : "";
+  const handledTarget = useRef("");
+  const scrollTarget = !!target && (!!target.seq || !!target.description);
+  useEffect(() => {
+    if (loading || !target || handledTarget.current === targetKey) return;
+    handledTarget.current = targetKey;
+    if (target.topology) {
+      void loadTopology();
+      return;
+    }
+    if (target.work) {
+      // Opens the panel only; the reading position is restored as usual.
+      setCreatingWork(false);
+      setWorkSel(target.work);
+      openPanel("work");
+      return;
+    }
+    positionReady.current = true; // an explicit target wins over the remembered position
+    if (target.description) setContextFocus((n) => n + 1);
+    else if (target.seq) locate(target.seq, target.attachmentId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, targetKey]);
+
+  // Without a target: return to the remembered passage, loading older history if new messages
+  // pushed it out of the latest page. A message that no longer exists is replaced by the nearest
+  // surviving one (the next newer, else the closest older).
+  useEffect(() => {
+    if (loading || messagesError || scrollTarget || positionReady.current) return;
+    const saved = positions.get(conversationId);
+    if (!saved || saved.atBottom) {
+      positionReady.current = true;
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      let loaded = messagesRef.current;
+      try {
+        loaded = await loadBackTo(saved.seq);
+      } catch {
+        /* show what is loaded */
+      }
+      if (cancelled) return;
+      const anchor =
+        loaded.find((m) => m.id === saved.messageId) ?? loaded.find((m) => m.seq >= saved.seq) ?? [...loaded].reverse().find((m) => m.seq < saved.seq);
+      if (anchor) {
+        pendingRestore.current = { seq: anchor.seq, offset: anchor.id === saved.messageId ? saved.offset : 0 };
+        applyRestore(); // already rendered; otherwise the layout effect applies it after the merge
+      }
+      positionReady.current = true;
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
+
+  async function togglePin(m: Message) {
+    try {
+      const updated = await api<Message>("PUT", `/api/messages/${m.id}/pin`, { pinned: !m.pinned });
+      refreshLoaded(updated);
+      loadPins();
+    } catch (e) {
+      notify(tr("{v}失败：{message}", { v: m.pinned ? tr("取消置顶") : tr("置顶"), message: (e as Error).message }));
+    }
+  }
+
+  // ------------------------------------------------------------ editing and deleting messages
+  // Where the reader is, so an edit or deletion does not move the passage being read: the first
+  // visible message (other than `skip`) and its distance from the top of the stream.
+  function readerAnchor(skip?: Message): { seq: number; offset: number } | "bottom" | null {
+    const el = scroller.current;
+    if (!el) return null;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) return "bottom";
+    const top = el.getBoundingClientRect().top;
+    let gapTop: number | null = null; // the deleted message was the first visible one
+    for (const m of messagesRef.current) {
+      const node = document.getElementById(`msg-${m.seq}`);
+      if (!node) continue;
+      const r = node.getBoundingClientRect();
+      if (r.bottom <= top + 1) continue;
+      if (skip && m.id === skip.id) {
+        gapTop = r.top - top;
+        continue;
+      }
+      return { seq: m.seq, offset: gapTop ?? r.top - top };
+    }
+    return null;
+  }
+
+  function keepReader(anchor: ReturnType<typeof readerAnchor>) {
+    if (anchor === "bottom") scrollMode.current = "bottom";
+    else if (anchor) pendingRestore.current = anchor;
+  }
+
+  async function saveText(m: Message, newText: string, baseRevision: number) {
+    const updated = await api<Message>("PATCH", `/api/messages/${m.id}`, { text: newText, base_revision: baseRevision });
+    const el = scroller.current;
+    const node = document.getElementById(`msg-${m.seq}`);
+    // The edited message keeps its place; what follows it moves if its height changed.
+    if (el && node) pendingRestore.current = { seq: m.seq, offset: node.getBoundingClientRect().top - el.getBoundingClientRect().top };
+    refreshLoaded(updated);
+    if (updated.pinned) loadPins();
+    forgetSearchResults();
+  }
+
+  function adoptCurrent(current: Message) {
+    refreshLoaded(current);
+    if (current.pinned) loadPins();
+  }
+
+  async function requestSummary(m: Message) {
+    try {
+      const updated = await api<Message>("POST", `/api/messages/${m.id}/summarize`);
+      refreshLoaded(updated);
+      notify(tr("已通知管家总结这条消息"), "info");
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.status === 409 && err.data?.code === "steward_out_of_scope") {
+        const title = String(err.data.conversation_title || conv?.title || tr("当前会话"));
+        confirmDialog({
+          title: tr("纳入管家范围并总结？"),
+          confirmLabel: tr("纳入并总结"),
+          busyLabel: tr("提交中…"),
+          body: <p>{tr("「{title}」尚未纳入管家范围。是否将其加入管家范围并立即通知管家总结这条消息？", { title })}</p>,
+          action: async () => {
+            const updated = await api<Message>("POST", `/api/messages/${m.id}/summarize?include_conversation=true`);
+            refreshLoaded(updated);
+            notify(tr("已纳入管家范围并通知总结"), "info");
+          },
+        });
+        return;
+      }
+      notify(err.message);
+    }
+  }
+
+  async function clearSummary(m: Message) {
+    try {
+      const updated = await api<Message>("DELETE", `/api/messages/${m.id}/summary`);
+      refreshLoaded(updated);
+    } catch (e) {
+      notify((e as Error).message);
+    }
+  }
+
+  async function deleteMessage(m: Message) {
+    try {
+      await api("DELETE", `/api/messages/${m.id}`);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e; // already deleted elsewhere: same result
+    }
+    keepReader(readerAnchor(m));
+    setMessages((cur) => cur.filter((x) => x.id !== m.id));
+    setLightbox((cur) => (cur && m.attachments.some((a) => a.id === cur.id) ? null : cur));
+    setHighlight((h) => (h === m.seq ? null : h));
+    if (m.attachments.length) setFilesVersion((v) => v + 1);
+    if (m.pinned) loadPins();
+    forgetSearchResults();
+    reloadConv();
+    onChanged();
+  }
+
+  // ------------------------------------------------------------ uploads
+  function startUpload(item: PendingUpload) {
+    const mapKey = compKey;
+    const updateUpload = (fn: (cur: PendingUpload[]) => PendingUpload[]) => updatePending(item.conversationId, fn, mapKey);
+    let lastProgressAt = 0;
+    const handle = uploadFile(
+      item.conversationId,
+      item.file,
+      (loaded) => {
+        // Avoid storming React re-renders while iOS 9-key Pinyin IME is composing in <textarea>.
+        if (composingRef.current) return;
+        const now = performance.now();
+        if (loaded < item.file.size && now - lastProgressAt < 250) return;
+        lastProgressAt = now;
+        updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, loaded } : p)));
+      },
+      config?.upload_chunk_bytes,
+    );
+    updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, status: "uploading", loaded: 0, error: undefined, handle } : p)));
+    handle.promise
+      .then((attachment) => updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, status: "done", loaded: p.file.size, attachment, handle: undefined } : p))))
+      .catch((e: ApiError) =>
+        updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, status: "error", error: e.message, handle: undefined } : p))),
+      );
+  }
+
+  function addFiles(files: File[], deduplicatePaste = false) {
+    const max = config?.max_upload_bytes ?? Infinity;
+    const now = Date.now();
+    const user = getStorageUserId();
+    const space = getActiveSpaceId();
+    const previous = pendingStore.get(compKey) ?? [];
+    const items: PendingUpload[] = files.map((f) => ({ key: uuid(), conversationId, file: f, status: "uploading", loaded: 0, addedAt: now }));
+    // A file chosen again after a reload takes the place of its unfinished entry.
+    const again = (p: PendingUpload) => p.restored && p.status === "error" && files.some((f) => f.name === p.file.name && f.size === p.file.size);
+    updatePending(conversationId, (cur) => [...cur.filter((p) => !again(p)), ...items]);
+    for (const [index, it] of items.entries()) {
+      if (it.file.size > max) {
+        updatePending(conversationId, (cur) =>
+          cur.map((p) => (p.key === it.key ? { ...p, status: "error", error: tr("超过单文件上限 {v}", { v: formatBytes(max) }) } : p)),
+        );
+      } else {
+        const candidates = deduplicatePaste && isLocalImageFile(it.file)
+          ? [...previous, ...items.slice(0, index)].filter(p => !p.restored && p.status !== "error" && p.addedAt !== undefined && now - p.addedAt < 4000 && p.file.size === it.file.size && p.file.type === it.file.type)
+          : [];
+        if (!candidates.length) startUpload(it);
+        else void (async () => {
+          for (const candidate of candidates) {
+            const same = await sameFileContent(it.file, candidate.file);
+            if (getStorageUserId() !== user) return;
+            const current = pendingStore.get(compKey) ?? [];
+            if (!current.some(p => p.key === it.key)) return; // Removed while checking.
+            if (same && current.some(p => p.key === candidate.key && p.status !== "error")) {
+              updatePending(conversationId, cur => cur.filter(p => p.key !== it.key), compKey);
+              notify(tr("图片已在待发送列表中"), "info");
+              return;
+            }
+          }
+          if (getStorageUserId() !== user || !pendingStore.get(compKey)?.some(p => p.key === it.key)) return;
+          if (getActiveSpaceId() !== space) {
+            updatePending(conversationId, cur => cur.map(p => p.key === it.key ? { ...p, status: "error", error: tr("已暂停") } : p), compKey);
+            return; // Never start an upload using a different space's request context.
+          }
+          startUpload(it);
+        })();
+      }
+    }
+    requestAnimationFrame(() => {
+      composerExtrasRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
+
+  async function removePending(p: PendingUpload) {
+    p.handle?.cancel();
+    updatePending(p.conversationId, (cur) => cur.filter((x) => x.key !== p.key));
+    if (p.attachment) api("DELETE", `/api/uploads/${p.attachment.id}`).catch(() => {});
+  }
+
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const files: File[] = [];
+    for (const item of Array.from(e.clipboardData.items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(new File([f], pastedName(f), { type: f.type }));
+      }
+    }
+    if (files.length) {
+      e.preventDefault();
+      addFiles(files, true);
+    }
+  }
+
+  // File drops anywhere on the panel (stream, composer, header). Text and link drags are
+  // left to the browser so they still work in the textarea.
+  function onDragOver(e: DragEvent) {
+    if (!isFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = readOnly || conv?.archived ? "none" : "copy";
+    if (!dragActive) setDragActive(true);
+  }
+
+  function onDragLeave(e: DragEvent) {
+    const to = e.relatedTarget as Node | null;
+    if (!to || !panel.current?.contains(to)) setDragActive(false);
+  }
+
+  function onDrop(e: DragEvent) {
+    if (!isFileDrag(e.dataTransfer)) return;
+    e.preventDefault();
+    setDragActive(false);
+    if (readOnly) return;
+    // Read the File objects now: the DataTransfer is emptied once this handler returns.
+    const { files, skipped } = filesFromDrop(e.dataTransfer);
+    if (conv?.archived) {
+      setDropNotice(tr("会话已归档，取消归档后才能添加附件"));
+      return;
+    }
+    setDropNotice(
+      skipped > 0
+        ? tr("有 {skipped} 项无法读取（不支持文件夹），请直接拖入文件", { skipped })
+        : files.length === 0
+          ? tr("没有读取到拖入的文件，请重试或使用 📎 选择文件")
+          : "",
+    );
+    if (files.length) addFiles(files);
+  }
+
+  // The window-level guard in App only runs after this panel; hide the overlay when a drag
+  // ends anywhere (Esc, drop outside the window).
+  useEffect(() => {
+    const clear = () => setDragActive(false);
+    window.addEventListener("dragend", clear);
+    window.addEventListener("drop", clear);
+    return () => {
+      window.removeEventListener("dragend", clear);
+      window.removeEventListener("drop", clear);
+    };
+  }, []);
+
+  // --------------------------------------------------------------- send
+  const uploading = pending.some((p) => p.status === "uploading");
+  const failed = pending.some((p) => p.status === "error");
+  const ready = pending.filter((p) => p.status === "done");
+  // An answer or quick-assigned task needs words (files go with them); an ordinary message needs words or a file.
+  const canSend = !readOnly && !sending && !uploading && !failed && (text.trim().length > 0 || (ready.length > 0 && !reply && !quickAssign)) && !conv?.archived;
+
+  const clipUrl = canSend && !quickAssign && !reply && !quoted.length && !notifyTokens.length && !ready.length
+    && /^https?:\/\/[^\s]+$/i.test(text.trim()) ? text.trim() : "";
+  const clipDraft = drafts.get(compKey);
+
+  // Reconcile only the submitted draft and entries. Edits remain possible while the server replies.
+  function clearSubmitted(sent: ComposerSend) {
+    const sameSpace = sent.mapKey === compKey;
+    const notified = sent.request.body.mention_token_ids as string[] | undefined;
+    if (sameSpace && notified) setNotifyTokens(cur => cur.filter(id => !notified.includes(id)));
+    const sameReply = sameSpace && reply?.questionId === sent.reply?.questionId && (!sent.reply || replyRevision.current === sent.replyRevision);
+    const sameText = drafts.get(sent.mapKey) === sent.draft;
+    const sameExecutor = !sameSpace || quickAssign === sent.executor;
+    if (sameText) {
+      const canWriteText = (readDraftEntry(`message:${conversationId}`, sent.draftPrefix)?.revision ?? null) === (sent.draft?.revision ?? null);
+      if (sameSpace && sameReply && sameExecutor) {
+        setText(sent.reply ? setAside ?? "" : "", canWriteText);
+        if (sent.reply) {
+          setSetAsideState(null);
+          if ((readDraftEntry(`aside:${conversationId}`, sent.draftPrefix)?.revision ?? null) === sent.asideRevision) {
+            writeDraft(`aside:${conversationId}`, null, undefined, sent.draftPrefix);
+          }
+        }
+        setMention(null);
+      } else {
+        drafts.delete(sent.mapKey);
+        if (canWriteText) writeDraft(`message:${conversationId}`, null, undefined, sent.draftPrefix);
+      }
+    }
+    if (sent.uploads.size) updatePending(conversationId, (cur) => cur.filter((p) => !sent.uploads.has(p.key)), sent.mapKey);
+    if (sameSpace && !sent.reply && sent.quotes.length) setQuoted((cur) => cur.filter((m) => !sent.quotes.includes(m)));
+    if (!sent.reply && sameSpace && sameExecutor && quoteWorkMode === sent.workMode) {
+      if (sent.executor) setQuickAssign(null);
+      setQuoteWorkMode("auto");
+    }
+    if (sent.reply) {
+      if (sameReply) {
+        setReplyState(null);
+        if ((readDraftEntry(`reply:${conversationId}`, sent.draftPrefix)?.revision ?? null) === sent.replyRevision) {
+          writeDraft(`reply:${conversationId}`, null, undefined, sent.draftPrefix);
+        }
+        setReplyIssue(null);
+        const ids = new Set(sent.materials.map((m) => m.id));
+        if (ids.size) setWorkAttach((cur) => cur.filter((m) => !ids.has(m.id)));
+      }
+      const key = `task:${sent.reply.workId}`;
+      if (sent.taskDraft && readDraftEntry(key, sent.draftPrefix)?.revision === sent.taskDraft) {
+        writeDraft(key, null, undefined, sent.draftPrefix);
+      }
+    }
+    updateComposerState(conversationId, { retry: null }, sent.mapKey, sent.composerPref);
+  }
+
+  // If the conversation is re-opened while sending, its current editor receives the acknowledgement.
+  useLayoutEffect(() => {
+    if (submission) submission.acknowledge = () => clearSubmitted(submission);
+  });
+
+  function startSend(path: string, body: Record<string, unknown>, signature = JSON.stringify([path, body]), handoff?: AssignmentHandoff): ComposerSend | null {
+    if (pendingSends.has(compKey)) return null;
+    let retry = getComposerState(conversationId, compKey).retry;
+    if (retry?.signature !== signature || (handoff && !retry.handoff)) {
+      // A pre-upgrade retry may have only the original input key. Retain that
+      // key when the user explicitly confirms the missing handoff.
+      retry = retry?.signature === signature
+        ? { ...retry, handoff }
+        : { signature, key: uuid(), path, body, handoff };
+      updateComposerState(conversationId, { retry }, compKey);
+    }
+    const taskDraft = reply ? readDraftEntry<{ text: string }>(`task:${reply.workId}`) : null;
+    const sent: ComposerSend = {
+      mapKey: compKey, draftPrefix: scopedPrefix("convault.draft."), composerPref: composerPrefix(),
+      request: retry, draft: drafts.get(compKey), submittedText: text, uploads: new Set(ready.map((p) => p.key)), quotes: quoted,
+      replyRevision: replyRevision.current, asideRevision: asideRevision.current,
+      materials: workAttach, reply, executor: quickAssign, workMode: quoteWorkMode,
+      taskDraft: taskDraft?.value.text === text ? taskDraft.revision : null,
+      acknowledge: () => clearSubmitted(sent),
+    };
+    pendingSends.set(compKey, sent);
+    // Clear the visible textarea immediately for 0ms responsiveness while preserving localStorage draft until acknowledged.
+    setTextState("");
+    setComposerRows(1);
+    scrollMode.current = "bottom";
+    composerListeners.forEach((l) => l());
+    setSendError("");
+    setDropNotice("");
+    requestAnimationFrame(() => scrollToBottom());
+    return sent;
+  }
+
+  function restoreFailedSend(sent: ComposerSend) {
+    if (!textRef.current.trim() && sent.submittedText) {
+      setTextState(sent.submittedText);
+      setComposerRows(Math.min(8, Math.max(1, sent.submittedText.split("\n").length)));
+    }
+  }
+
+  function endSend(sent: ComposerSend) {
+    if (pendingSends.get(sent.mapKey) !== sent) return;
+    pendingSends.delete(sent.mapKey);
+    composerListeners.forEach((l) => l());
+  }
+
+  function onComposerChange(val: string, caret: number | null) {
+    setText(val);
+    if (readOnly || reply || conv?.archived) {
+      if (mention) setMention(null);
+      return;
+    }
+    const pos = caret ?? val.length;
+    const before = val.slice(0, pos);
+    const m = /(^|\s)([@＠][^\s@＠]*)$/.exec(before);
+    if (m) {
+      const start = m.index + m[1].length;
+      setMention({ start, end: pos, query: m[2].slice(1) });
+      setMentionIdx(0);
+      ensureExecutors();
+      ensureReadableAgents();
+    } else if (mention) {
+      setMention(null);
+    }
+  }
+
+  function pickMention(ex: Executor) {
+    if (mention && mention.end > mention.start) {
+      const before = text.slice(0, mention.start);
+      const after = text.slice(mention.end);
+      const joined = before.length === 0 ? after.replace(/^\s+/, "") : `${before}${after}`;
+      setText(joined);
+    }
+    setQuickAssign({ ...ex });
+    setQuoteWorkMode("auto");
+    setMention(null);
+    setMentionIdx(0);
+    requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+  }
+
+  async function send() {
+    if (!canSend) return;
+    ++replyRequest.current;
+    if (reply) return sendAnswer(reply);
+    if (quickAssign) return sendQuickAssign(quickAssign);
+    const path = `/api/conversations/${conversationId}/messages`;
+    const body = { text, attachment_ids: ready.map((p) => p.attachment!.id), reply_to_message_id: quoted[0]?.id ?? null, mention_token_ids: notifyTokens };
+    const sent = startSend(path, body);
+    if (!sent) return;
+    try {
+      const msg = await api<Message>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      sent.acknowledge();
+      scrollMode.current = "bottom";
+      merge([msg]);
+      if (msg.attachments.length) setFilesVersion((v) => v + 1);
+      reloadConv();
+      onChanged();
+    } catch (e) {
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      restoreFailedSend(sent);
+      setSendError(tr("发送失败：{message}（内容已保留，可重试）", { message: (e as Error).message }));
+    } finally {
+      endSend(sent);
+    }
+  }
+
+  /** @智能体 quick-assign (supports batch quoted messages + auto create vs continue based on target bot). */
+  async function sendQuickAssign(target: Executor, handoffMode: "ask" | "graceful" | "force" = "ask") {
+    const instructions = text.trim();
+    if (!instructions) return;
+    const continuing = effectiveAssignMode === "continue" && linkedWork !== null;
+    const signature = JSON.stringify(["assign", target.token_id, instructions, quoteWorkMode,
+      quoted.map(m => m.id), ready.map(p => p.attachment!.id)]);
+    const previous = getComposerState(conversationId).retry;
+    const retry = previous?.signature === signature ? previous : null;
+    const retryInput = retry?.path.endsWith("/inputs");
+    if ((retryInput && (!continuing || retry?.path !== `/api/work-items/${linkedWork?.work_item_id}/inputs`)) ||
+        (retry?.handoff && (linkedWork?.work_item_id !== retry.handoff.workId || target.token_id !== retry.handoff.to))) {
+      setSendError(tr("任务状态已变化，请打开任务核对执行者。"));
+      return;
+    }
+    if (
+      continuing &&
+      linkedWork &&
+      handoffMode === "ask" && (!retry || (retryInput && !retry.handoff)) &&
+      linkedWork.status === "in_progress" &&
+      linkedWork.executor?.token_id !== target.token_id
+    ) {
+      confirmDialog({
+        title: tr("改派正在执行的任务？"),
+        confirmLabel: tr("通知交接并改派"),
+        busyLabel: tr("改派中…"),
+        body: (
+          <p>
+            {tr("任务「{title}」当前正由「{from}」执行。将通知当前设备保存 Git 坐标并收尾，释放后自动唤醒「{to}」（2 分钟未响应则自动接管）。", {
+              title: linkedWork.title,
+              from: linkedWork.executor?.name ?? tr("执行者"),
+              to: target.name,
+            })}
+          </p>
+        ),
+        action: () => sendQuickAssign(target, "graceful"),
+      });
+      return;
+    }
+    const unlockedBrief = quoted.find((m) => m.requirement_brief && m.requirement_brief.status !== "locked");
+    if (unlockedBrief) {
+      notify(tr("所选要求单尚未确认锁定，请先完成确认后再派单"));
+      return;
+    }
+    const reqEvidenceEntries = quoted
+      .filter((m) => m.requirement_brief?.status === "locked" && m.requirement_brief.evidence)
+      .map((m) => [m.id, m.requirement_brief!.evidence!] as const);
+    const reqEvidence = reqEvidenceEntries.length > 0 ? Object.fromEntries(reqEvidenceEntries) : undefined;
+    const firstLine = instructions.split(/\r?\n/).find((l) => l.trim())?.trim() || instructions;
+    const cleaned = firstLine.replace(/^[#*\-\s]+/, "").trim() || firstLine;
+    const title = cleaned.length > 80 ? `${cleaned.slice(0, 77)}…` : cleaned;
+    const materialIds = quoted.map((m) => m.id);
+    const attachmentIds = ready.map((p) => p.attachment!.id);
+    const needPrivateGrant = Boolean(conv?.private && !target.has_access);
+    let path = `/api/conversations/${conversationId}/work-items`;
+    const materials = {
+      material_ids: materialIds,
+      attachment_ids: attachmentIds,
+      ...(reqEvidence ? { requirement_evidence: reqEvidence } : {}),
+    };
+    let body: Record<string, unknown> = { title, instructions, executor_token_id: target.token_id, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
+    const handoff = retry?.handoff ?? (continuing && linkedWork && handoffMode === "graceful"
+      ? { workId: linkedWork.work_item_id, from: linkedWork.executor?.token_id, to: target.token_id, grantPrivate: needPrivateGrant, inputSaved: false }
+      : undefined);
+    if (continuing && linkedWork) {
+      const followUp = handoff || (linkedWork.executor?.token_id === target.token_id && ["pending", "in_progress"].includes(linkedWork.status));
+      path = `/api/work-items/${linkedWork.work_item_id}/${followUp ? "inputs" : "continue"}`;
+      body = followUp
+        ? { kind: "follow_up", text: instructions, ...materials }
+        : { text: instructions, executor_token_id: target.token_id, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
+    }
+    const spaceId = getActiveSpaceId();
+    const sent = startSend(path, body, signature, handoff);
+    if (!sent) return;
+    try {
+      let res: { message?: Message } | undefined;
+      if (!handoff?.inputSaved) {
+        res = await api("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+        if (pendingSends.get(sent.mapKey) !== sent) return;
+        if (handoff) {
+          handoff.inputSaved = true;
+          updateComposerState(conversationId, { retry: sent.request }, sent.mapKey, sent.composerPref);
+        }
+      }
+      const handoffState = handoff ? await finishHandoff(handoff, !!retry, spaceId) : null;
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      sent.acknowledge();
+      scrollMode.current = "bottom";
+      if (res?.message) {
+        merge([res.message]);
+      } else {
+        const fresh = await api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${lastSeqRef.current}&limit=100`).catch(() => null);
+        if (pendingSends.get(sent.mapKey) !== sent) return;
+        if (fresh?.items.length) merge(fresh.items);
+      }
+      if (ready.length) setFilesVersion((v) => v + 1);
+      if (needPrivateGrant) executorsLoadedFor.current = null;
+      loadWork();
+      reloadConv();
+      onChanged();
+      if (continuing && linkedWork) {
+        notify(
+          handoffState
+            ? handoffState === "switched"
+              ? tr("任务已改派给「{name}」", { name: target.name })
+              : tr("已发送补充并通知原设备交接，随后自动切换给「{name}」", { name: target.name })
+            : target.has_webhook
+              ? tr("已继续任务「{title}」，正在唤醒「{name}」", { title: linkedWork.title, name: target.name })
+              : tr("已继续任务「{title}」（交由「{name}」）", { title: linkedWork.title, name: target.name }),
+          "info",
+        );
+      } else {
+        notify(
+          target.has_webhook
+            ? tr("已派单给「{name}」，等待领取。", { name: target.name })
+            : tr("已派单给「{name}」", { name: target.name }),
+          "info",
+        );
+      }
+    } catch (e) {
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      restoreFailedSend(sent);
+      const sendError = handoff?.inputSaved
+        ? tr("补充已保存，交接未确认：{message}（原样重试不会重复发送补充）", { message: (e as Error).message })
+        : tr("派单失败：{message}（内容已保留，可重试）", { message: (e as Error).message });
+      updateComposerState(conversationId, { sendError }, sent.mapKey, sent.composerPref);
+    } finally {
+      endSend(sent);
+    }
+  }
+
+  /** The answer, bound to its question: one input message (with the picked sources and any files uploaded
+   *  here), checked on the server against the question that is open right now. Kept on any failure. */
+  async function sendAnswer(r: ReplyTarget) {
+    const unlockedBrief = workAttach.find((m) => m.requirement_brief && m.requirement_brief.status !== "locked");
+    if (unlockedBrief) {
+      notify(tr("所选要求单尚未确认锁定，请先完成确认后再派单"));
+      return;
+    }
+    const reqEvidenceEntries = workAttach
+      .filter((m) => m.requirement_brief?.status === "locked" && m.requirement_brief.evidence)
+      .map((m) => [m.id, m.requirement_brief!.evidence!] as const);
+    const path = `/api/work-items/${r.workId}/inputs`;
+    const body = {
+      kind: "answer",
+      text,
+      question_id: r.questionId,
+      material_ids: workAttach.map((m) => m.id),
+      attachment_ids: ready.map((p) => p.attachment!.id),
+      ...(reqEvidenceEntries.length > 0 ? { requirement_evidence: Object.fromEntries(reqEvidenceEntries) } : {}),
+    };
+    const sent = startSend(path, body);
+    if (!sent) return;
+    setReplyIssue(null);
+    try {
+      const res = await api<{ message?: Message }>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      sent.acknowledge();
+      scrollMode.current = "bottom";
+      if (res?.message) {
+        merge([res.message]);
+      } else {
+        const fresh = await api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${lastSeqRef.current}&limit=100`).catch(() => null);
+        if (pendingSends.get(sent.mapKey) !== sent) return;
+        if (fresh?.items.length) merge(fresh.items);
+      }
+      if (ready.length) setFilesVersion((v) => v + 1);
+      loadWork();
+      reloadConv();
+      onChanged();
+    } catch (e) {
+      if (pendingSends.get(sent.mapKey) !== sent) return;
+      restoreFailedSend(sent);
+      const err = e as ApiError;
+      if (err.status === 409 && err.data?.code) {
+        setReplyIssue({ code: err.data.code, current: err.data.current_question ?? null });
+      } else {
+        setSendError(tr("回答没有送达：{message}（内容、问题和资料都已保留，可重试）", { message: err.message }));
+      }
+    } finally {
+      endSend(sent);
+    }
+  }
+
+  // A late verification must not redirect a newer answer or resurrect a cancelled one.
+  const replyRequest = useRef(0);
+  async function beginReply(workId: string, questionId?: string) {
+    const request = ++replyRequest.current;
+    if (sending) return;
+    setSendError("");
+    const current = () => mountedRef.current && request === replyRequest.current && !pendingSends.has(compKey);
+    function bind(target: ReplyTarget) {
+      if (!reply && textRef.current.trim()) {
+        putAside([setAside, textRef.current].filter(Boolean).join("\n\n"));
+        setText("");
+      }
+      setReplyIssue(null);
+      const earlier = readDraft<{ text: string; decision: boolean }>(`task:${workId}`);
+      // A cancelled answer belongs to one question, even if the same task later asks another.
+      const pausedKey = `answer:${target.workId}:${target.questionId}`;
+      const paused = !reply ? readDraft<string>(pausedKey) : null;
+      if (paused) {
+        setText(paused);
+        writeDraft(pausedKey, null);
+      }
+      const answer = reply ? textRef.current : paused ?? "";
+      if (earlier?.text?.trim()) {
+        if (!answer.trim() && !earlier.decision) {
+          setText(earlier.text);
+          writeDraft(`task:${workId}`, null);
+        } else if (earlier.text.trim() !== answer.trim()) {
+          setReplyIssue({ code: "earlier_draft", earlier: earlier.text, decision: earlier.decision });
+        }
+      }
+      setMention(null);
+      focusReplyInput.current = true;
+      setReply(target);
+      if (inspectorOverlaysStream()) setPanelMode(null);
+      void locate(target.seq, undefined, { skipIfVisible: true });
+    }
+    if (reply && reply.workId !== workId && (textRef.current.trim() || workAttach.length)) {
+      notify(tr("请先发送或取消当前回答，再切换问题。"));
+      return;
+    }
+    const localWork = work.find(w => w.work_item_id === workId);
+    const localMsg = [...messagesRef.current].reverse().find(m =>
+      m.work?.work_item_id === workId && m.work.kind === "question" && (!questionId || m.id === questionId));
+    const fast = localMsg && localWork?.status === "waiting_for_user";
+    if (fast) bind({
+      workId, questionId: localMsg.id, seq: localMsg.seq, text: localMsg.text, title: localWork.title,
+      name: localWork.executor?.name ?? localMsg.source.sender?.token_name ?? tr("执行者"),
+    });
+    const revision = replyRevision.current;
+    let ov: WorkOverview;
+    try {
+      ov = await api<WorkOverview>("GET", `/api/work-items/${workId}`);
+    } catch (e) {
+      if (current() && !fast) setSendError(tr("无法打开这个问题：{message}", { message: (e as Error).message }));
+      return;
+    }
+    if (!current() || replyRevision.current !== revision) return;
+    const q = ov.open_question;
+    const expected = fast ? localMsg.id : questionId;
+    if (!q || ov.work_item.status !== "waiting_for_user" || (expected && q.message_id !== expected)) {
+      if (fast) setReplyIssue({
+        code: q ? "question_superseded" : "not_waiting",
+        current: q ? { message_id: q.message_id, seq: q.seq, text: q.text } : null,
+      });
+      else setSendError(q ? tr("这个问题已被新问题取代，请回复最新的问题 #{seq}。", { seq: q.seq }) : tr("这个任务现在没有在等回答。"));
+      return;
+    }
+    if (!fast) bind({ workId, questionId: q.message_id, seq: q.seq, name: ov.work_item.executor?.name ?? tr("执行者"), text: q.text, title: ov.work_item.title });
+  }
+
+  useLayoutEffect(() => {
+    // The hash transition can commit before the pending reply state. Only consume the
+    // focus request when the target and its visible composer are both mounted.
+    if (!reply) return;
+    if (!focusReplyInput.current || dagMode || !routeVisible || (panelMode && inspectorOverlaysStream())) return;
+    const input = composerInput.current;
+    input?.focus({ preventScroll: true });
+    focusReplyInput.current = false;
+    // WebKit can clear focus as history finishes restoring the chat.
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body && input?.isConnected) input.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [reply, dagMode, routeVisible, panelMode]);
+
+  function applyEarlierDraft(how: "replace" | "append") {
+    if (!reply || replyIssue?.code !== "earlier_draft") return;
+    setText(how === "replace" ? replyIssue.earlier : `${text.trimEnd()}\n\n${replyIssue.earlier}`);
+    writeDraft(`task:${reply.workId}`, null);
+    setReplyIssue(null);
+    composerInput.current?.focus();
+  }
+
+  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (mention && !e.nativeEvent.isComposing) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+      const listLen = mentionTab === "assign" ? mentionMatches.length : notifyMatches.length;
+      if (listLen > 0) {
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          setMentionIdx((i) => (i + 1) % listLen);
+          return;
+        }
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          setMentionIdx((i) => (i - 1 + listLen) % listLen);
+          return;
+        }
+        if (e.key === "Enter" || e.key === "Tab") {
+          e.preventDefault();
+          if (mentionTab === "assign") {
+            pickMention(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]);
+          } else {
+            const target = notifyMatches[Math.min(mentionIdx, notifyMatches.length - 1)];
+            if (target) {
+              setNotifyTokens((cur) =>
+                cur.includes(target.id)
+                  ? cur.filter((id) => id !== target.id)
+                  : cur.length < 20
+                    ? [...cur, target.id]
+                    : cur,
+              );
+              if (mention.end > mention.start) {
+                const before = text.slice(0, mention.start);
+                const after = text.slice(mention.end);
+                setText(before.length === 0 ? after.replace(/^\s+/, "") : `${before}${after}`);
+              }
+              setMention(null);
+              setMentionIdx(0);
+            }
+          }
+          return;
+        }
+      } else if (e.key === "Enter" && !e.shiftKey) {
+        // An open @query with zero matches must not accidentally submit a half-typed message.
+        e.preventDefault();
+        setMention(null);
+        return;
+      }
+    }
+    if (e.key === "Backspace" && !text && quickAssign && !reply) {
+      setQuickAssign(null);
+      return;
+    }
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      send();
+    }
+  }
+
+  // ------------------------------------------------------------ deletion
+  function deleteAttachment(a: Pick<Attachment, "id" | "original_name" | "size_bytes">) {
+    if (deleting.has(a.id)) return;
+    confirmDialog({
+      title: tr("删除附件「{original_name}」？", { original_name: a.original_name }),
+      danger: true,
+      confirmLabel: tr("删除附件"),
+      busyLabel: tr("删除中…"),
+      body: (
+        <>
+          <p>{tr("{v} · 删除后无法恢复。", { v: formatBytes(a.size_bytes) })}</p>
+          <p>{tr("同一消息里的文字和其他附件会保留；包含此文件的导出包将失效。")}</p>
+        </>
+      ),
+      action: async () => {
+        setDeleting((cur) => new Set(cur).add(a.id));
+        try {
+          const r = await api<{ message?: Message }>("DELETE", `/api/attachments/${a.id}`);
+          void removeAttachmentFromLocal(a.id);
+          if (r.message) refreshLoaded(r.message);
+          setLightbox((cur) => (cur?.id === a.id ? null : cur));
+          setFilesVersion((v) => v + 1);
+          if (r.message?.pinned) loadPins();
+          reloadConv();
+          onChanged();
+        } catch (e) {
+          throw new Error(tr("删除附件失败：{message}。附件未被删除。", { message: (e as Error).message }));
+        } finally {
+          setDeleting((cur) => {
+            const next = new Set(cur);
+            next.delete(a.id);
+            return next;
+          });
+        }
+      },
+    });
+  }
+
+  function deleteConversation() {
+    if (!conv || deletingConv) return;
+    confirmDialog({
+      title: tr("永久删除会话「{title}」？", { title: conv.title }),
+      danger: true,
+      confirmLabel: tr("永久删除"),
+      busyLabel: tr("删除中…"),
+      body: (
+        <>
+          <p>{tr("将删除 {message_count} 条消息和 {attachment_count} 个附件（{v}），无法恢复。该会话的导出包和暂存副本也会失效并被清理。", { message_count: conv.message_count, attachment_count: conv.attachment_count, v: formatBytes(conv.attachment_bytes) })}</p>
+          <p className="muted">{tr("如只想隐藏，请改用“归档”。")}</p>
+        </>
+      ),
+      action: async () => {
+        setDeletingConv(true);
+        try {
+          await api("DELETE", `/api/conversations/${conversationId}`);
+          void deleteLocalCacheByConversation(conversationId);
+        } catch (e) {
+          setDeletingConv(false);
+          throw new Error(tr("删除会话失败：{message}。会话未被删除。", { message: (e as Error).message }));
+        }
+        pending.forEach((p) => p.handle?.abort());
+        recentConvCache.delete(recentConvKey(conversationId));
+        drafts.delete(compKey);
+        writeDraft(`message:${conversationId}`, null);
+        updatePending(conversationId, () => []);
+        onDeleted(conversationId);
+      },
+    });
+  }
+
+  // ------------------------------------------------------------- header
+  async function saveTitle() {
+    try {
+      showConv(await api<Conversation>("PATCH", `/api/conversations/${conversationId}`, { title: titleDraft }));
+      setRenaming(false);
+      onChanged();
+    } catch (e) {
+      notify(tr("重命名失败：{message}", { message: (e as Error).message }));
+    }
+  }
+
+  function openContextEditor() {
+    context.setOpen(true);
+    setContextEdit((n) => n + 1);
+  }
+
+  async function setArchived(archived: boolean) {
+    try {
+      showConv(await api<Conversation>("PATCH", `/api/conversations/${conversationId}`, { archived }));
+      onChanged();
+    } catch (e) {
+      notify(tr("{v}失败：{message}", { v: archived ? tr("归档") : tr("取消归档"), message: (e as Error).message }));
+    }
+  }
+
+  // For handing the conversation to an agent (MCP tools take conversation_id). Success only once written.
+  async function copyConversationId() {
+    try {
+      if (!navigator.clipboard) throw new Error("unavailable");
+      await navigator.clipboard.writeText(conversationId);
+    } catch {
+      notify(tr("没能复制：浏览器不允许访问剪贴板。会话 ID：{conversationId}", { conversationId }));
+      return;
+    }
+    notify(tr("已复制会话 ID：{conversationId}", { conversationId }), "info");
+  }
+
+  // 私密: agents reach it only through a grant made one by one. Marking it lists the agents granted it so
+  // far, checked to be withdrawn as well; broad and legacy tokens lose it from their next request.
+  async function togglePrivate() {
+    if (!conv) return;
+    const put = async (on: boolean, withdraw: string[] = []) => {
+      const r = await api<Conversation & { withdrawn: string[] }>("PUT", `/api/conversations/${conversationId}/private`, { private: on, withdraw_token_ids: withdraw });
+      showConv(r);
+      onChanged();
+    };
+    if (conv.private) {
+      await confirmDialog({
+        title: tr("取消私密？"),
+        body: <p>{tr("取消后，范围是「全部会话（私密的除外）」的令牌和旧版令牌，从下一次请求起又能访问这个会话。")}</p>,
+        confirmLabel: tr("取消私密"),
+        busyLabel: tr("保存中…"),
+        action: () => put(false).catch((e) => Promise.reject(new Error(tr("未保存：{message}", { message: (e as Error).message })))),
+      });
+      return;
+    }
+    let granted: HandoffToken[];
+    try {
+      granted = (await api<{ tokens: HandoffToken[] }>("GET", `/api/conversations/${conversationId}/agent-access`)).tokens.filter((t) => t.active && t.via === "explicit");
+    } catch (e) {
+      notify(tr("没能读取智能体访问情况：{message}", { message: (e as Error).message }));
+      return;
+    }
+    const withdraw = new Set(granted.map((t) => t.id));
+    await confirmDialog({
+      title: tr("把「{title}」设为私密？", { title: conv.title }),
+      body: <PrivateChoices granted={granted} withdraw={withdraw} />,
+      confirmLabel: tr("设为私密"),
+      busyLabel: tr("保存中…"),
+      action: async () => {
+        await put(true, [...withdraw]).catch((e) => Promise.reject(new Error(tr("未保存：{message}", { message: (e as Error).message }))));
+        const kept = granted.filter((t) => !withdraw.has(t.id)).map((t) => tr("「{name}」", { name: t.name }));
+        notify(kept.length ? tr("已设为私密。仍可访问的智能体：{v}", { v: kept.join("") }) : tr("已设为私密。目前没有智能体能访问它。"), "info");
+      },
+    });
+  }
+
+  async function toggleArchive() {
+    if (!conv) return;
+    if (conv.archived) return setArchived(false);
+    const ok = await confirmDialog({
+      title: tr("归档会话「{title}」？", { title: conv.title }),
+      body: <p>{tr("归档后仍可在“已归档”中查看和恢复，资料不会删除。")}</p>,
+      confirmLabel: tr("归档"),
+    });
+    if (ok) setArchived(true);
+  }
+
+  function openPanel(mode: PanelMode, opener?: HTMLElement) {
+    setLocateError(null);
+    panelFocusAfterClose.current = null;
+    const source = opener ?? document.activeElement;
+    panelOpener.current = source instanceof HTMLElement && source !== document.body ? source : null;
+    setPanelMode(mode);
+  }
+
+  function togglePanel(mode: PanelMode, opener: HTMLElement) {
+    if (panelMode === mode) closePanel();
+    else openPanel(mode, opener);
+  }
+
+  function closePanel() {
+    if (panelMode === "work" && creatingWork && !hasWorkDraft(workDraft)) showWorkList();
+    if (panelMode === "work" && window.location.hash.startsWith(spaceHash(`#/c/${conversationId}/w/`))) {
+      window.history.replaceState(window.history.state, "", spaceHash(`#/c/${conversationId}`));
+    }
+    setLocateError(null);
+    const headerButton = panelMode === "files" ? filesBtn.current : panelMode === "work" ? workBtn.current : exportBtn.current;
+    panelFocusAfterClose.current = [panelOpener.current, headerButton, actionsBtn.current];
+    setPanelMode(null);
+  }
+
+  useEffect(() => {
+    if (!selecting || copying || forwarding || sharingSelected) return;
+    const onEsc = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key === "Escape" && !ev.defaultPrevented && !document.querySelector('[aria-modal="true"]')) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setSelecting(null);
+      }
+    };
+    window.addEventListener("keydown", onEsc);
+    return () => window.removeEventListener("keydown", onEsc);
+  }, [selecting, copying, forwarding, sharingSelected]);
+
+  useLayoutEffect(() => {
+    if (panelMode || !panelFocusAfterClose.current) return;
+    // Restore as the inspector unmounts, before the user can focus the composer and start typing.
+    const target = panelFocusAfterClose.current.find(el => el?.isConnected && el.getClientRects().length);
+    panelFocusAfterClose.current = null;
+    target?.focus({ preventScroll: true });
+  }, [panelMode]);
+
+  useEffect(() => {
+    if (!panelMode || !routeVisible || lightbox || clipping || qrOpen || renaming || mention || selecting) return;
+    const onPanelEsc = (ev: globalThis.KeyboardEvent) => {
+      if (ev.key !== "Escape" || ev.defaultPrevented || ev.isComposing) return;
+      if (document.querySelector('[aria-modal="true"]:not(.side-panel), .menu-layer')) return;
+      ev.preventDefault();
+      closePanel();
+    };
+    window.addEventListener("keydown", onPanelEsc);
+    return () => window.removeEventListener("keydown", onPanelEsc);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [panelMode, routeVisible, lightbox, clipping, qrOpen, renaming, mention, selecting]);
+
+  const unread = readTo ? messages.filter((m) => m.seq > readTo).length : 0;
+
+  function openWork(id: string, opener?: HTMLElement) {
+    setCreatingWork(false);
+    setWorkSel(id);
+    openPanel("work", opener);
+  }
+  function dispatchFromTopology(tokenIds: string[]) {
+    if (readOnly || !tokenIds.length) return;
+    const base = { ...(latestWorkDraft() ?? emptyWorkDraft()), suggestTeam: false, grantTokenIds: undefined };
+    const next: WorkDraft =
+      tokenIds.length >= 2
+        ? { ...base, executor: "", executors: tokenIds.slice(0, 5), collaboration: base.collaboration ?? { automatic: true, branches: {}, summaryExecutor: '', summaryInstructions: '' } }
+        : { ...base, executor: tokenIds[0] ?? "", executors: undefined, collaboration: undefined };
+    editWorkDraft(next, base);
+    setWorkSel(null);
+    openPanel("work");
+  }
+  function addToWork(m: Message) {
+    if (reply) {
+      // Answering: the message becomes a source of the answer (shown in the reply bar), nothing else opens.
+      setWorkAttach((cur) => (cur.some((x) => x.id === m.id) ? cur : [...cur, m]));
+      return;
+    }
+    if (creatingWork) {
+      const base = latestWorkDraft() ?? emptyWorkDraft();
+      const material = toDraftMaterial(m);
+      editWorkDraft(
+        {
+          ...base,
+          title: base.title || material.excerpt.split("\n")[0].slice(0, 60),
+          materials: base.materials.some((item) => item.id === m.id) ? base.materials : [...base.materials, material],
+        },
+        base,
+      );
+      openPanel("work");
+      return;
+    }
+    const open = work.filter((w) => isOpen(w.status));
+    setCreatingWork(false);
+    setWorkAttach((cur) => (cur.some((x) => x.id === m.id) ? cur : [...cur, m]));
+    setWorkSel(open.length === 1 ? open[0].work_item_id : workSel);
+    openPanel("work");
+  }
+  function createWorkFrom(m: Message) {
+    setWorkSel(null);
+    const draft = latestWorkDraft() ?? emptyWorkDraft();
+    const material = toDraftMaterial(m);
+    editWorkDraft({
+      ...draft,
+      title: draft.title || material.excerpt.split("\n")[0].slice(0, 60),
+      materials: draft.materials.some(item => item.id === m.id) ? draft.materials : [...draft.materials, material],
+    }, draft);
+    openPanel("work");
+  }
+  // Open items, and finished ones with requirements still pending, stay visible in the strip.
+  // Cancelled tasks never hang on the conversation strip, header badge, or topology switch.
+  const activeOrDoneWork = work.filter((w) => w.status !== "cancelled");
+  const openWorkItems = activeOrDoneWork.filter((w) => isOpen(w.status) || w.outstanding_inputs > 0);
+  const runningWork = activeOrDoneWork.filter((w) => phaseOf(w) === "running");
+  const hasTopologyEntry =
+    dagMode ||
+    openWorkItems.length > 0 ||
+    (topology?.counts.callable_machines ?? 0) > 0 ||
+    (topology?.counts.ungranted_executors ?? 0) > 0 ||
+    activeOrDoneWork.some((w) => Boolean(w.parallel_group_id));
+  const prevRunningCount = useRef(0);
+  useLayoutEffect(() => {
+    const prev = prevRunningCount.current;
+    prevRunningCount.current = runningWork.length;
+    if (runningWork.length > prev) {
+      const el = scroller.current;
+      if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }
+  }, [runningWork.length]);
+  const result = useCurrentResult(results.latest && !continuing.includes(results.latest.work_item_id) ? results.latest : undefined, resultRevision, readOnly || !!conv?.archived, () => {
+    if (mountedRef.current) { void loadWork(); onChanged(); }
+  });
+  const workTitles = new Map(work.map((w) => [w.work_item_id, w.title]));
+  const headerMotion = motionPreview?.target === conversationId ? motionPreview.state : conversationMotion(work, motionGesture).state;
+  // Each loaded question: open (its task waits on it), answered (a later answer or requirement for the same
+  // task), or superseded (a later question). Unknown otherwise: nothing is shown rather than a guess.
+  const questionState = new Map<string, "open" | "answered" | "superseded" | "expired">();
+  {
+    const waiting = new Set(work.filter((w) => w.status === "waiting_for_user").map((w) => w.work_item_id));
+    const cancelledIds = new Set(work.filter((w) => w.status === "cancelled").map((w) => w.work_item_id));
+    const nowMs = Date.now();
+    const later = new Map<string, "question" | "input">(); // walking backwards: what follows, per task
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      const w = m.work;
+      if (!w) continue;
+      if (w.kind === "question") {
+        const after = later.get(w.work_item_id);
+        const expired = cancelledIds.has(w.work_item_id) && !!w.expires_at && Date.parse(w.expires_at) <= nowMs;
+        const st = after === "question" ? "superseded" : after === "input" ? "answered" : waiting.has(w.work_item_id) ? "open" : expired ? "expired" : undefined;
+        if (st) questionState.set(m.id, st);
+        later.set(w.work_item_id, "question");
+      } else if (w.kind === "answer" || w.kind === "follow_up" || w.kind === "decision") {
+        later.set(w.work_item_id, "input");
+      }
+    }
+  }
+  useEffect(() => {
+    if (!reply || workListState !== "ready") return;
+    const target = work.find((w) => w.work_item_id === reply.workId);
+    if (!target || target.status !== "cancelled") return;
+    if (!text.trim() && !workAttach.length) {
+      setReply(null);
+      setReplyIssue(null);
+      updateComposerState(conversationId, { retry: null });
+      if (setAside !== null) {
+        setText(setAside);
+        putAside(null);
+      }
+    } else if (!replyIssue || replyIssue.code === "earlier_draft") {
+      setReplyIssue({ code: "not_waiting", current: null });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [work, workListState, reply?.workId]);
+
+  if (loadError && !conv) return (
+    <div className="empty-main">
+      <p role="alert">{tr("无法加载会话：{loadError}", { loadError })}</p>
+      <a className="btn" href={spaceHash("#/")}>{tr("返回会话列表")}</a>
+    </div>
+  );
+
+  const locateAlert = locateError && (
+    <div className="inline-alert" role="alert">
+      <Icon name="alert" size={16} />
+      <span>{locateError.text}</span>
+      <button className="icon-btn" onClick={e => {
+        const pane = e.currentTarget.closest<HTMLElement>(".side-panel");
+        const source = locateError.source;
+        setLocateError(null);
+        if (source?.isConnected && source !== document.body && source.getClientRects().length && (!pane || pane.contains(source))) source.focus();
+        else (pane ?? actionsBtn.current)?.focus({ preventScroll: true });
+      }} aria-label={tr("关闭提示")}>
+        <Icon name="close" size={14} />
+      </button>
+    </div>
+  );
+  const locateInPanel = phone && (panelMode === "files" || panelMode === "work");
+  let lastDate = "";
+  return (
+    <div
+      className="conversation"
+      ref={panel}
+      onDragEnter={onDragOver}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
+      <header className="conv-header">
+        <a
+          className="mobile-back icon-btn"
+          href={dagMode ? spaceHash(`#/c/${conversationId}`) : spaceHash("#/")}
+          aria-label={dagMode ? tr("返回对话") : tr("返回会话列表")}
+          onClick={(e) => {
+            if (dagMode) {
+              e.preventDefault();
+              setDagView(false);
+            }
+          }}
+        >
+          <Icon name="back" size={20} />
+        </a>
+        {hasTopologyEntry && (
+          <SlidingGroup className="conv-view-switch" label={tr("会话视图")} selected={dagMode ? 1 : 0}>
+            <button
+              type="button"
+              className={!dagMode ? "active" : ""}
+              aria-pressed={!dagMode}
+              onClick={() => setDagView(false)}
+            >
+              {tr("对话")}
+            </button>
+            <button
+              type="button"
+              className={dagMode ? "active" : ""}
+              aria-pressed={dagMode}
+              onClick={() => setDagView(true)}
+              title={tr("机器与任务执行拓扑图")}
+            >
+              <Icon name="flow" size={14} />
+              <span>{tr("拓扑")}</span>
+              {(topology?.counts.executing_machines ?? 0) > 0 && (
+                <span className="view-switch-count">{topology!.counts.executing_machines}</span>
+              )}
+            </button>
+          </SlidingGroup>
+        )}
+        {renaming && !readOnly ? (
+          <form
+            className="rename"
+            onSubmit={(e) => {
+              e.preventDefault();
+              saveTitle();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                e.stopPropagation();
+                setRenaming(false);
+              }
+            }}
+          >
+            <input autoFocus value={titleDraft} maxLength={300} onChange={(e) => setTitleDraft(e.target.value)} aria-label={tr("会话名称")} />
+            <button className="btn primary small" disabled={!titleDraft.trim()}>{tr("保存")}</button>
+            <button type="button" className="btn small" onClick={() => setRenaming(false)}>{tr("取消")}</button>
+          </form>
+        ) : (
+          <div className="title-wrap">
+            <h2>
+              {/* The title is also the 会话说明 toggle: a real button, so it works from the keyboard too. */}
+              <button
+                type="button"
+                className="conv-title-pill"
+                aria-expanded={context.open}
+                title={
+                  conv
+                    ? tr("{title} · {message_count} 条消息 · {attachment_count} 个附件 · {v}{v2}", { title: conv.title, message_count: conv.message_count, attachment_count: conv.attachment_count, v: formatBytes(conv.attachment_bytes), v2: conv.archived ? tr(" · 已归档") : "" })
+                    : undefined
+                }
+                onClick={() => context.setOpen((v) => !v)}
+              >
+                <ConversationAvatar id={conversationId} size={28} live state={headerMotion} priority={6} />
+                <span className="conv-title-text">{conv?.title ?? "…"}</span>
+                {conv?.private && !spaceRole && (
+                  <span className="private-mark" title={tr("私密：只有单独授权的智能体能访问")}>
+                    <Icon name="lock" size={14} />
+                    <span className="sr-only">{tr("私密")}</span>
+                  </span>
+                )}
+                {conv?.archived && <span className="pill">{tr("已归档")}</span>}
+                <Icon name="chevronDown" size={13} className="muted" />
+              </button>
+            </h2>
+            {conv && (
+              <span className="muted small header-counts">{tr("{message_count} 条消息 · {attachment_count} 个附件 · {v} {v2}", { message_count: conv.message_count, attachment_count: conv.attachment_count, v: formatBytes(conv.attachment_bytes), v2: conv.archived ? tr(" · 已归档") : "" })}</span>
+            )}
+            {!phone && transfers.map((t) => (
+              <span key={t.transfer_id} className={`transfer-line${t.complete ? " done" : ""}`} title={t.label}>
+                {transferLine(t)}
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="header-actions" role="toolbar" aria-label={tr("会话工具")}>
+          <a className="icon-btn tool search-toggle" href={spaceHash(`#/search?c=${encodeURIComponent(conversationId)}`)} aria-label={tr("搜索")} title={tr("在此会话中搜索")}>
+            <Icon name="search" size={19} />
+          </a>
+          <button
+            ref={contextBtn}
+            className={`icon-btn tool context-toggle${conv?.description || pins.length ? " has-content" : ""}`}
+            onClick={() => context.setOpen((v) => !v)}
+            aria-expanded={context.open}
+            aria-label={tr("会话说明{v}", { v: pins.length ? tr("（{n} 条置顶）", { n: pins.length }) : conv?.description ? tr("（已填写）") : "" })}
+            title={tr("会话说明与置顶消息")}
+          >
+            <Icon name="info" size={19} />
+            {pins.length > 0 && <span className="tool-count">{pins.length}</span>}
+          </button>
+          {hasTopologyEntry && (
+            <button
+              type="button"
+              className={`icon-btn tool topology-toggle${dagMode ? " active" : ""}`}
+              onClick={() => setDagView(!dagMode)}
+              aria-pressed={dagMode}
+              aria-label={dagMode ? tr("返回对话") : tr("机器与任务拓扑图")}
+              title={dagMode ? tr("返回对话") : tr("机器与任务执行拓扑图")}
+            >
+              <Icon name="flow" size={19} />
+              {(topology?.counts.executing_machines ?? 0) > 0 && (
+                <span className="tool-count">{topology!.counts.executing_machines}</span>
+              )}
+            </button>
+          )}
+          <button
+            ref={workBtn}
+            className="icon-btn tool work-toggle"
+            onClick={(e) => {
+              if (panelMode !== "work") {
+                setWorkSel(!creatingWork && openWorkItems.length === 1 ? openWorkItems[0].work_item_id : null);
+              }
+              togglePanel("work", e.currentTarget);
+            }}
+            aria-pressed={panelMode === "work"}
+            aria-label={tr("任务{v}", { v: openWorkItems.length ? tr("（{n} 项进行中）", { n: openWorkItems.length }) : "" })}
+            title={tr("任务：指派给执行者的工作")}
+          >
+            <Icon name="task" size={19} />
+            {openWorkItems.length > 0 && <span className="tool-count">{openWorkItems.length}</span>}
+          </button>
+          <button
+            ref={filesBtn}
+            className="icon-btn tool files-toggle"
+            onClick={e => togglePanel("files", e.currentTarget)}
+            aria-pressed={panelMode === "files"}
+            aria-label={tr("文件")}
+            title={tr("文件与内容索引")}
+          >
+            <Icon name="folder" size={19} />
+          </button>
+          <button
+            ref={exportBtn}
+            className="icon-btn tool export-toggle"
+            onClick={e => togglePanel("export", e.currentTarget)}
+            aria-pressed={panelMode === "export"}
+            aria-label={tr("导出 / 智能体")}
+            title={tr("授权给智能体、加载指令和快照导出")}
+          >
+            <Icon name="agent" size={19} />
+          </button>
+          {conv && (
+            <button
+              type="button"
+              className="icon-btn tool qr-toggle"
+              onClick={() => setQrOpen(true)}
+              aria-label={tr("会话二维码")}
+              title={tr("扫码加入此会话、手机接力或分享二维码")}
+            >
+              <Icon name="qr" size={19} />
+            </button>
+          )}
+          <Menu
+            label={tr("会话操作")}
+            triggerRef={actionsBtn}
+            className="tool"
+            items={[
+              { label: tr("新建会话"), disabled: readOnly, onSelect: () => (window.location.hash = spaceHash("#/new")) },
+              {
+                label: tr("在此会话中搜索"),
+                onSelect: () => (window.location.hash = spaceHash(`#/search?c=${encodeURIComponent(conversationId)}`)),
+              },
+              {
+                label: tr("会话二维码…"),
+                disabled: !conv,
+                onSelect: () => setQrOpen(true),
+              },
+              {
+                label: tr("重命名"), disabled: readOnly,
+                separatorBefore: true,
+                onSelect: () => {
+                  setTitleDraft(conv?.title ?? "");
+                  setRenaming(true);
+                },
+              },
+              {
+                label: conv?.description || pins.length ? tr("会话说明与置顶") : tr("添加会话说明"),
+                onSelect: () => (conv?.description || pins.length ? context.setOpen(true) : openContextEditor()),
+                disabled: !conv || (readOnly && !conv.description && !pins.length),
+              },
+              { label: openWorkItems.length ? tr("任务（{n} 项进行中）", { n: openWorkItems.length }) : tr("任务"), onSelect: () => {
+                  setWorkSel(!creatingWork && openWorkItems.length === 1 ? openWorkItems[0].work_item_id : null);
+                  openPanel("work");
+                },
+              },
+              ...(hasTopologyEntry ? [{
+                label: dagMode ? tr("返回对话") : tr("机器与任务拓扑图"),
+                onSelect: () => setDagView(!dagMode),
+              }] : []),
+              {
+                label: tr("导出 / 智能体"),
+                onSelect: () => openPanel("export"),
+                disabled: !conv,
+              },
+              ...((!spaceRole || spaceRole === "owner") ? [{
+                label: tr("邀请智能体…"),
+                onSelect: () => {
+                  requestInviteFocus();
+                  openPanel("export");
+                },
+                disabled: readOnly || !conv,
+              }] : []),
+              { label: tr("复制会话 ID"), onSelect: copyConversationId },
+              { label: tr("使用帮助"), icon: "help", onSelect: () => openFeatureHelp("conversations") },
+              ...(!spaceRole ? [{ label: conv?.private ? tr("取消私密") : tr("设为私密"), onSelect: togglePrivate, disabled: readOnly || !conv }] : []),
+              { label: conv?.archived ? tr("取消归档") : tr("归档"), onSelect: toggleArchive, disabled: readOnly || !conv },
+              ...(canManageSpace ? [{ label: deletingConv ? tr("删除中…") : tr("删除会话"), danger: true, onSelect: deleteConversation, disabled: readOnly || !conv || deletingConv }] : []),
+            ]}
+          >
+            <Icon name="more" size={19} />
+          </Menu>
+        </div>
+      </header>
+      {spaceRole && conv?.private && (
+        <div className="muted small" role="note" style={{ padding: "6px 16px" }}>
+          {tr("此会话原标为私密。已加入本空间的智能体可读取会话和附件。")}
+        </div>
+      )}
+      <div className="conversation-info">
+        {/* Phones: the transfer state gets its own line under the header instead of squeezing under the title. */}
+        {phone && transfers.length > 0 && (
+          <div className="transfer-strip">
+            {transfers.map((t) => (
+              <span key={t.transfer_id} className={`transfer-line${t.complete ? " done" : ""}`}>
+                {transferLine(t)}
+              </span>
+            ))}
+          </div>
+        )}
+
+        {conv && context.open && (
+          <ContextBar
+            key={conv.id}
+            conversation={conv}
+            pins={pins}
+            flash={context.flash}
+            readOnly={readOnly} editRequest={contextEdit}
+            onClose={() => {
+              context.setOpen(false);
+              requestAnimationFrame(() => contextBtn.current?.focus({ preventScroll: true }));
+            }}
+            onSaved={showConv}
+            onLocate={locate}
+            onUnpin={togglePin}
+          />
+        )}
+        {!dagMode && panelMode !== "work" && openWorkItems.length > 0 && (() => {
+          const seenParallel = new Set<string>();
+          const groupedOpen: { item: WorkSummary; parallelRunning: number; parallelTotal: number }[] = [];
+          for (const w of openWorkItems) {
+            if (w.parallel_group_id) {
+              if (seenParallel.has(w.parallel_group_id)) continue;
+              seenParallel.add(w.parallel_group_id);
+              const siblings = activeOrDoneWork.filter((s) => s.parallel_group_id === w.parallel_group_id);
+              const runningCnt = siblings.filter((s) => phaseOf(s) === "running").length;
+              groupedOpen.push({ item: w, parallelRunning: runningCnt, parallelTotal: siblings.length });
+            } else {
+              groupedOpen.push({ item: w, parallelRunning: 0, parallelTotal: 1 });
+            }
+          }
+          const callableCnt = topology?.counts.callable_machines ?? 0;
+          const execCnt = topology?.counts.executing_machines ?? 0;
+          return (
+            <div className="work-strip" role="region" aria-label={tr("进行中的任务")}>
+              {phone && (execCnt > 0 || groupedOpen.length > 1) && (
+                <button
+                  type="button"
+                  className="topo-strip-summary"
+                  onClick={() => setDagView(true)}
+                  title={tr("机器与任务执行拓扑图")}
+                >
+                  <span className={`topo-strip-dot${execCnt > 0 ? "" : " idle"}`} aria-hidden="true" />
+                  <Icon name="flow" size={14} />
+                  <span>
+                    {execCnt > 0
+                      ? tr("{run}/{total} 台机器执行中", { run: execCnt, total: Math.max(execCnt, callableCnt) })
+                      : tr("拓扑")}
+                  </span>
+                </button>
+              )}
+              {groupedOpen.slice(0, 2).map(({ item: w, parallelRunning, parallelTotal }) => (
+                <button
+                  key={w.work_item_id}
+                  className="work-card"
+                  onClick={(e) =>
+                    w.status === "waiting_for_user" ? beginReply(w.work_item_id) : openWork(w.work_item_id, e.currentTarget)
+                  }
+                >
+                  {w.executor ? (
+                    <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live priority={taskMotion(w).priority} />
+                  ) : (
+                    <Icon name="task" size={16} />
+                  )}
+                  <span className="work-card-title">{w.title}</span>
+                  {parallelTotal > 1 ? (
+                    <span className="topo-parallel-pill">
+                      {parallelRunning >= 2
+                        ? tr("{n} 台并行中", { n: parallelRunning })
+                        : tr("{n} 台并行指派", { n: parallelTotal })}
+                    </span>
+                  ) : (
+                    <>
+                      {externalRoom && w.phase?.code === "waiting_claim"
+                        ? <span className="tag">{tr("已派发，等待接单")}</span>
+                        : externalRoom && w.phase?.code === "running"
+                          ? <span className="tag ok">{tr("已接单，执行中")}</span>
+                          : <PhaseChip w={w} />}
+                      <span className="work-card-meta">{w.executor?.name ?? tr("未指定执行者")}</span>
+                    </>
+                  )}
+                  {w.status === "waiting_for_user" ? (
+                    <span className="work-card-cta">{ACTION_LABEL.answer} →</span>
+                  ) : (
+                    w.phase?.new_result && <span className="work-card-cta">{ACTION_LABEL.open_result} →</span>
+                  )}
+                </button>
+              ))}
+              {groupedOpen.length > 2 && (
+                <button className="link-btn small" onClick={(e) => openPanel("work", e.currentTarget)}>
+                  {tr("另有 {v} 项", { v: groupedOpen.length - 2 })}
+                </button>
+              )}
+            </div>
+          );
+        })()}
+        {!locateInPanel && locateAlert}
+        {dagMode && sendError && (
+          <div className="error-text small composer-note" role="alert">
+            {sendError}
+          </div>
+        )}
+      </div>
+
+      <div className="conv-body">
+        {panelMode && !phone && (
+          <div
+            className="side-panel-backdrop"
+            aria-hidden="true"
+            onClick={() => closePanel()}
+          />
+        )}
+        {dagMode && (
+          <TopologyFlow
+            topology={topology}
+            work={work}
+            currentResult={result.current}
+            loading={topologyLoading}
+            readOnly={readOnly || Boolean(conv?.archived)}
+            canGrantAgents={!readOnly && (!spaceRole || spaceRole === "owner")}
+            onClose={() => setDagView(false)}
+            onRefresh={() => void loadTopology()}
+            onSelectWork={(wid) => openWork(wid)}
+            onReplyQuestion={(wid) => beginReply(wid)}
+            onDispatchMachines={dispatchFromTopology}
+            onOpenGrantPanel={() => {
+              requestInviteFocus();
+              openPanel("export");
+            }}
+          />
+        )}
+        <div className="stream-wrap" hidden={dagMode}>
+          <div
+            className="stream"
+            ref={scroller}
+            onScroll={(e) => {
+              if (!routeVisible || dagMode) return;
+              const el = e.currentTarget;
+              savedChatScrollTop.current = el.scrollTop;
+              if (el.scrollTop < 60) loadOlder();
+              const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+              setScrolledUp(dist > 220);
+              if (dist < 120) setReadTo(lastSeq);
+              if (!saveFrame.current)
+                saveFrame.current = requestAnimationFrame(() => {
+                  saveFrame.current = 0;
+                  savePosition();
+                });
+            }}
+          >
+            <div className="stream-inner">
+            {!hasMore && !loading && !messagesError && conv && (
+              <div className="conv-intro">
+                <div className="intro-title">{conv.title}</div>
+                <div className="intro-meta">{tr("创建于 {v}", { v: formatDate(conv.created_at) })}</div>
+                {conv.description ? (
+                  <button className="intro-desc" onClick={() => context.setOpen(true)} title={tr("查看会话说明")}>
+                    {conv.description.split("\n")[0]}
+                  </button>
+                ) : (
+                  !readOnly && !conv.archived && (
+                    <button className="link-btn intro-add" onClick={openContextEditor}>{tr("添加会话说明")}</button>
+                  )
+                )}
+              </div>
+            )}
+            {hasMore && (
+              <div className="load-older">
+                <button className="btn small" onClick={loadOlder} disabled={loadingOlder}>
+                  {loadingOlder ? tr("加载中…") : tr("加载更早的消息")}
+                </button>
+              </div>
+            )}
+            {loading && messages.length === 0 && (
+              <div className="stream-state" role="status">{tr("加载消息…")}</div>
+            )}
+            {!loading && messagesError && messages.length === 0 && (
+              <div className="stream-state error" role="alert">
+                <Icon name="alert" size={22} />
+                <div>{tr("消息加载失败：{messagesError}", { messagesError })}</div>
+                <button className="btn small" onClick={() => setAttempt((n) => n + 1)}>
+                  <Icon name="refresh" size={15} /> {tr("重试")}
+                </button>
+              </div>
+            )}
+            {!loading && !messagesError && messages.length === 0 && (
+              <div className="stream-state">
+                <div className="stream-state-title">{tr("还没有消息")}</div>
+                <div>{tr("发送文字，或把文件拖到这里开始收集资料。")}</div>
+              </div>
+            )}
+            {messages.map((m, i) => {
+              const batch = selecting ? undefined : dispatches.get(m.seq);
+              const rows = selecting ? undefined : results.groups.get(m.seq);
+              const final = selecting ? undefined : results.finals.get(m.id);
+              const first = batch?.records[0] ?? rows?.[0];
+              const expanded = first && (expandedDispatches.has(first.id) || locatedDispatch === first.id);
+              const folded = (batch || rows) && !expanded;
+              if (folded && first !== m) return null;
+              const d = formatDate(m.created_at);
+              const sep = d !== lastDate;
+              lastDate = d;
+              return (
+                <div key={m.id} className={final ? "synthesis-message" : undefined}>
+                  {sep && (
+                    <div className="date-sep">
+                      <span>{d}</span> {formatTime(m.created_at)}
+                    </div>
+                  )}
+                  {batch && first === m && (
+                    <DispatchCard batch={batch} expanded={!!expanded} onOpen={openWork}
+                      onToggle={() => {
+                        if (locatedDispatch === m.id) setHighlight(null);
+                        toggleDispatch(m.id);
+                      }} />
+                  )}
+                  {rows && first === m && <div className="result-disclosure" id={expanded ? undefined : `msg-${m.seq}`}>
+                    <button type="button" className="link-btn" aria-expanded={!!expanded} onClick={() => {
+                      if (locatedDispatch === m.id) setHighlight(null);
+                      toggleDispatch(m.id);
+                    }}>{expanded ? tr("收起分工成果") : tr("查看 {n} 份分工成果", { n: rows.length })}</button>
+                  </div>}
+                  {!folded && <MessageItem
+                    synthesis={!!final}
+                    message={m}
+                    conversationTitle={conv?.title}
+                    onOpenImage={openViewer}
+                    onDeleteAttachment={deleteAttachment}
+                    deleting={deleting}
+                    readOnly={readOnly} onTogglePin={togglePin}
+                    onSaveText={saveText}
+                    onDeleteMessage={deleteMessage}
+                    onAdopt={adoptCurrent}
+                    onRequestSummary={readOnly || conv?.archived ? undefined : requestSummary}
+                    onClearSummary={readOnly ? undefined : clearSummary}
+                    onCreateWork={readOnly || conv?.archived ? undefined : createWorkFrom}
+                    workTitle={m.work ? workTitles.get(m.work.work_item_id) : undefined}
+                    onOpenWork={openWork}
+                    question={m.work?.kind === "question" ? questionState.get(m.id) : undefined}
+                    onReplyQuestion={m.work?.kind === "question" && questionState.get(m.id) === "open" && !readOnly && !conv?.archived ? () => beginReply(m.work!.work_item_id, m.id) : undefined}
+                    onAddToWork={!readOnly && !conv?.archived && activeOrDoneWork.length > 0 ? addToWork : undefined}
+                    onQuote={readOnly || conv?.archived ? undefined : (x) => addQuote([x])}
+                    onLocate={locate}
+                    onCopyProject={getActiveSpaceId() ? undefined : x => { setSelecting(new Set([x.id])); setCopying(true); }}
+                    onDispatchBrief={!readOnly && !conv?.archived ? dispatchFromBrief : undefined}
+                    onStartBrief={!readOnly && !conv?.archived ? (x) => setBriefSources([x]) : undefined}
+                    onStartSelect={readOnly ? undefined : (x) => setSelecting(new Set([x.id]))}
+                    selecting={selecting !== null}
+                    selected={selecting?.has(m.id) ?? false}
+                    onToggleSelect={(x) =>
+                      setSelecting((cur) => {
+                        const next = new Set(cur ?? []);
+                        if (next.has(x.id)) next.delete(x.id);
+                        else next.add(x.id);
+                        return next;
+                      })
+                    }
+                    highlighted={highlight === m.seq}
+                    highlightAttachment={highlight === m.seq ? highlightAtt : null}
+                    currentUserId={currentUserId}
+                    canManageSpace={canManageSpace}
+                    continued={!final && !sep && i > 0 && first !== m && (selecting !== null || dispatches.get(messages[i - 1].seq) === batch) && sameRun(messages[i - 1], m)}
+                    grouped={i + 1 < messages.length && (selecting !== null || dispatches.get(messages[i + 1].seq) === batch) && sameRun(m, messages[i + 1]) && formatDate(messages[i + 1].created_at) === d}
+                  />}
+                  {final && final === results.latest && <CollaborationResult item={final} result={result} onOpen={openWork} />}
+                </div>
+              );
+            })}
+            {canAskAboutRecord && !selecting && !sending && topology && (
+              <AskAboutMessage key={lastRecord.id} message={lastRecord} agents={topology.machines} onSent={message => {
+                if (!mountedRef.current) return;
+                if (message) merge([message]);
+                void loadWork();
+                reloadConv();
+                onChanged();
+              }} />
+            )}
+            {sending && submission && (submission.submittedText.trim() || submission.uploads.size > 0) && (
+              <div className="msg mine pending-send" role="status" aria-live="polite" style={{ opacity: 0.72 }}>
+                <div className="bubble">
+                  {submission.submittedText.trim() ? (
+                    <div className="msg-text" style={{ whiteSpace: "pre-wrap" }}>{submission.submittedText}</div>
+                  ) : null}
+                  {submission.uploads.size > 0 && (
+                    <div className="muted small">{tr("附带 {n} 个文件", { n: submission.uploads.size })}</div>
+                  )}
+                </div>
+                <div className="muted small" style={{ marginTop: 2 }}>{tr("发送中…")}</div>
+              </div>
+            )}
+            {runningWork.length > 0 && (
+              <div className="live-work-stack" role="status" aria-live="polite">
+                {runningWork.map((w, index) => {
+                  const whoName = w.executor?.name ?? tr("执行者");
+                  const hint = w.next_step || w.title;
+                  return (
+                    <button
+                      key={w.work_item_id}
+                      type="button"
+                      className="live-work-bubble"
+                      onClick={e => openWork(w.work_item_id, e.currentTarget)}
+                      title={tr("查看进行中的任务：{title}", { title: w.title })}
+                    >
+                      <span className="live-work-avatar" aria-hidden="true">
+                        {w.executor ? (
+                          <AgentAvatar seed={w.executor.token_id} size={28} state="orbit" live={index === 0} priority={8} />
+                        ) : (
+                          <span className="live-dot" />
+                        )}
+                      </span>
+                      <span className="live-work-body">
+                        <span className="live-work-top">
+                          <span className="live-work-who">{whoName}</span>
+                          <span className="live-work-verb">{tr("正在执行")}</span>
+                        </span>
+                        {hint && <span key={hint} className="live-work-sub">{hint}</span>}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            </div>
+          </div>
+          {locatingSeq !== null && (
+            <div className="scroll-bottom-btn has-unread" role="status" aria-live="polite" style={{ pointerEvents: "none" }}>
+              <Icon name="refresh" size={14} className="spin" />
+              <span>{tr("正在定位到消息 #{seq}…", { seq: locatingSeq })}</span>
+            </div>
+          )}
+          {locatingSeq === null && (scrolledUp || unread > 0) && (
+            <button type="button" className={`scroll-bottom-btn${unread > 0 ? " has-unread" : ""}`} onClick={scrollToBottom}>
+              <Icon name="arrowDown" size={14} />
+              {unread > 0 ? tr("{unread} 条新消息", { unread }) : tr("回到底部")}
+            </button>
+          )}
+        </div>
+        {panelMode && <Resizer pane={panelPane} label={tr("调整右侧面板宽度")} edge="left" />}
+        {panelMode === "export" && (
+          <ExportPanel
+            readOnly={readOnly}
+            isSpaceOwner={!spaceRole || spaceRole === "owner"}
+            conversation={conv}
+            config={config}
+            role={role}
+            onClose={closePanel}
+          />
+        )}
+        {panelMode === "work" && (
+          <WorkPanel
+            isPrivate={!!conv?.private}
+            canWake={!readOnly && (!spaceRole || spaceRole === "owner")}
+            locateAlert={locateInPanel && locateAlert}
+            onOpenFile={(id: string, nav?: string[]) => openViewer(id, nav)}
+            conversationId={conversationId}
+            readOnly={readOnly} archived={readOnly || conv?.archived}
+            items={work}
+            listState={workListState}
+            onRetryList={loadWork}
+            continuing={continuing}
+            setContinuing={setContinuing}
+            onWorkUpdated={onWorkLoaded}
+            selected={workSel}
+            draft={workDraft}
+            attach={workAttach}
+            onAttach={setWorkAttach}
+            onSelect={setWorkSel}
+            creating={creatingWork}
+            onBackFromCreate={showWorkList}
+            submitting={!!workSubmission}
+            createError={createError}
+            onCreate={createDraftedTask}
+            onDraft={editWorkDraft}
+            onOpenDraft={openWorkDraft}
+            onReplyQuestion={(id) => beginReply(id)}
+            onChanged={() => {
+              loadWork();
+              onChanged();
+            }}
+            onLocate={locate}
+            onClose={closePanel}
+          />
+        )}
+        {panelMode === "files" && (
+          <FileDrawer
+            locateAlert={locateInPanel && locateAlert}
+            conversationId={conversationId}
+            conversationTitle={conv?.title}
+            readOnly={readOnly || !!conv?.archived}
+            canModerate={canManageSpace}
+            currentUserId={currentUserId}
+            previewOpen={lightbox !== null}
+            version={filesVersion}
+            onClose={closePanel}
+            onLocate={locate}
+            onOpenImage={(a, nav) => openViewer(a, nav)}
+            onDelete={deleteAttachment}
+            deleting={deleting}
+          />
+        )}
+      </div>
+
+      {!dagMode && selecting && (
+        <div className="select-bar" role="toolbar" aria-label={tr("已选择的消息")}>
+          <span>{tr("已选 {n} 条", { n: selecting.size })}</span>
+          {!readOnly && !conv?.archived && (
+            <>
+              <button
+                className="btn primary small"
+                disabled={selecting.size === 0}
+                onClick={() => setBriefSources(messages.filter((m) => selecting.has(m.id)))}
+              >
+                <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
+              </button>
+              <button className="btn small" disabled={selecting.size === 0} onClick={() => addQuote(messages.filter((m) => selecting.has(m.id)))}>
+                {tr("批量引用")}
+              </button>
+            </>
+          )}
+          <button className="btn small" disabled={selecting.size === 0} onClick={() => setForwarding(true)}>{tr("转发…")}</button>
+          {!getActiveSpaceId() && <button className="btn small" disabled={!selecting.size} onClick={() => setCopying(true)}>{tr("复制到项目")}</button>}
+          {(!spaceRole || spaceRole === "owner") && <button className="btn small" disabled={selecting.size === 0} onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); setSharingSelected(true); }}>{tr("分享所选…")}</button>}
+          <button className="btn small" onClick={() => { setSelecting(null); setSharingSelected(false); }}>{tr("取消")}</button>
+        </div>
+      )}
+      {copying && selecting && <CopySelection messages={messages.filter(m => selecting.has(m.id))} close={() => setCopying(false)} />}
+      {briefSources && conv && (
+        <RequirementBriefDialog
+          conversationId={conv.id}
+          conversationTitle={conv.title}
+          sourceMessages={briefSources}
+          onClose={() => setBriefSources(null)}
+          onCreated={(createdMsg) => {
+            merge([createdMsg]);
+            setBriefSources(null);
+            setSelecting(null);
+            setQuoted([]);
+            notify(
+              createdMsg.requirement_brief?.status === "drafting"
+                ? tr("已发送提炼请求，等待智能体生成草稿")
+                : tr("要求确认单已发送给协作者"),
+              "info",
+            );
+            requestAnimationFrame(() => locate(createdMsg.seq));
+          }}
+        />
+      )}
+      {sharingSelected && selecting && conv && (
+        <ShareSelectedDialog
+          conversationId={conv.id}
+          conversationTitle={conv.title}
+          messageIds={messages.filter((m) => selecting.has(m.id)).map((m) => m.id)}
+          onClose={(created) => {
+            setSharingSelected(false);
+            if (created) {
+              setSelecting(null);
+              requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+            }
+          }}
+        />
+      )}
+      {forwarding && selecting && conv && (
+        <Suspense fallback={null}>
+          <ForwardDialog
+            source={conv}
+            selected={messages.filter((m) => selecting.has(m.id))}
+            onClose={() => setForwarding(false)}
+          onDone={(text, card) => {
+            setForwarding(false);
+            setSelecting(null);
+            if (card.conversation_id === conversationId) merge([card]);
+            notify(text, "info");
+          }}
+          />
+        </Suspense>
+      )}
+      <footer className="composer" hidden={dagMode || selecting !== null}>
+        {dropNotice && (
+          <div className="error-text small composer-note" role="alert">
+            {dropNotice}
+          </div>
+        )}
+        {spaceRole === "viewer" ? <div className="archived-bar">{projectArchived ? tr("项目已归档，仅可查看") : tr("只读成员")}</div> : conv?.archived ? (
+          <div className="archived-bar">
+            <Icon name="archive" size={16} />
+            <span>{tr("会话已归档，只能查看。取消归档后可继续发送和添加附件。")}</span>
+            <button className="btn small" onClick={() => setArchived(false)}>{tr("取消归档")}</button>
+          </div>
+        ) : (
+          <div className="composer-extras" ref={composerExtrasRef}>
+            {pending.length > 0 && (
+              <ul className="pending-list" aria-label={tr("待发送的附件")}>
+                {pending.map((p) => {
+                  const pct = p.file.size ? Math.min(100, Math.floor((p.loaded / p.file.size) * 100)) : 100;
+                  return (
+                    <li key={p.key} className={`pending ${p.status}`}>
+                      {!p.restored && isLocalImageFile(p.file) ? (
+                        <PendingImageThumb file={p.file} />
+                      ) : (
+                        <FileBadge name={p.file.name} mime={p.file.type || null} className="mini" />
+                      )}
+                      <div className="pending-body">
+                        <div className="pending-name" title={p.file.name}>
+                          {p.file.name}
+                        </div>
+                        <div className="pending-meta">
+                          {p.status === "uploading" &&
+                            (pct >= 100 && p.file.size > 0
+                              ? tr("正在校验 · {v}", { v: formatBytes(p.file.size) })
+                              : tr("上传中 {pct}% · {v} / {v2}", { pct, v: formatBytes(p.loaded), v2: formatBytes(p.file.size) }))}
+                          {p.status === "done" && (
+                            <span className="ok">
+                              <Icon name="check" size={13} /> {tr("已上传 ·")} {formatBytes(p.file.size)} {tr("· 随下一条消息发送")}
+                            </span>
+                          )}
+                          {p.status === "error" && <span className="error-text">{p.error}</span>}
+                        </div>
+                        {p.status === "uploading" && (
+                          <div className="progress" role="progressbar" aria-label={tr("{name} 上传进度", { name: p.file.name })} aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}>
+                            <div className="upload-fill" style={{ transform: `scaleX(${pct / 100})` }} />
+                          </div>
+                        )}
+                        {!p.restored && isLocalAudioFile(p.file) && <PendingAudioPreview file={p.file} />}
+                      </div>
+                      <div className="pending-actions">
+                        {p.status === "error" && p.restored ? (
+                          <button className="btn small" onClick={() => fileInput.current?.click()}>{tr("重新选择")}</button>
+                        ) : (
+                          p.status === "error" &&
+                          p.file.size <= (config?.max_upload_bytes ?? Infinity) && (
+                            <button className="btn small" onClick={() => startUpload(p)}>{tr("重试")}</button>
+                          )
+                        )}
+                        <button className="btn small ghost" disabled={submission?.uploads.has(p.key)} onClick={() => removePending(p)} aria-label={tr("移除 {name}", { name: p.file.name })}>
+                          {p.status === "uploading" ? tr("取消") : tr("移除")}
+                        </button>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {sendError && (
+              <div className="error-text small composer-note" role="alert">
+                {sendError}
+              </div>
+            )}
+            {!reply && setAside !== null && (
+              <div className="aside-bar" role="status">
+                <span className="muted small">{tr("有一份暂存的消息草稿：")}</span>
+                <span className="aside-text">{setAside}</span>
+                <button
+                  className="btn small"
+                  onClick={() => {
+                    setText(text.trim() ? `${text.trimEnd()}\n\n${setAside}` : setAside);
+                    putAside(null);
+                  }}
+                >
+                  {tr("放回输入框")}
+                </button>
+                <button className="btn small ghost" onClick={() => putAside(null)}>{tr("丢弃")}</button>
+              </div>
+            )}
+            {reply && (
+              <ReplyBar
+                reply={reply}
+                sending={sending}
+                issue={replyIssue}
+                materials={workAttach}
+                onLocate={() => locate(reply.seq)}
+                onRemoveMaterial={(id) => setWorkAttach((cur) => cur.filter((m) => m.id !== id))}
+                onCancel={() => {
+                  if (sending) return;
+                  // Never turn a half-written answer into instructions for the selected bot.
+                  if (setAside !== null || quickAssign || quoted.length || notifyTokens.length) {
+                    if (text.trim()) {
+                      const key = `answer:${reply.workId}:${reply.questionId}`;
+                      const other = readDraft<string>(key);
+                      if ((other && other !== text) || !writeDraft(key, text)) {
+                        setSendError(tr("无法单独暂存回答。请先复制回答，清空输入框后再取消。"));
+                        return;
+                      }
+                      notify(tr("回答已暂存，再次打开这个问题可继续填写。"), "info");
+                    }
+                    setText(setAside ?? "");
+                    putAside(null);
+                  }
+                  ++replyRequest.current;
+                  setReply(null);
+                  setReplyIssue(null);
+                  setSendError("");
+                  updateComposerState(conversationId, { retry: null });
+                }}
+                setAside={setAside}
+                onRebind={(qid) => beginReply(reply.workId, qid)}
+                onUseEarlier={applyEarlierDraft}
+                onKeepCurrent={() => setReplyIssue(null)}
+              />
+            )}
+            {!reply && quoted.length > 0 && (
+              <div className="quote-bar" role="region" aria-label={tr("已引用的消息")}>
+                <div className="quote-bar-head">
+                  <span className="quote-bar-title">
+                    <Icon name="reply" size={14} />
+                    <span>{quoted.length === 1 ? tr("引用消息") : tr("引用 {n} 条消息", { n: quoted.length })}</span>
+                  </span>
+                  {!quickAssign && suggestedExecutor && (
+                    <button
+                      type="button"
+                      className="chip quote-quick-at"
+                      onClick={() => {
+                        setQuickAssign({ ...suggestedExecutor });
+                        setQuoteWorkMode("auto");
+                        composerInput.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      @{suggestedExecutor.name}
+                    </button>
+                  )}
+                  {!quickAssign && (
+                    <button type="button" className="btn small" onClick={() => openMentionPicker("assign")}>
+                      {tr("@ 智能体派单")}
+                    </button>
+                  )}
+                  {!quickAssign && quoted.length >= 2 && (
+                    <button type="button" className="btn small" onClick={() => setBriefSources(quoted)}>
+                      <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
+                    </button>
+                  )}
+                  {quoted.length > 1 && (
+                    <button type="button" className="btn small ghost" onClick={() => { setQuoted([]); setQuoteWorkMode("auto"); }}>
+                      {tr("清空")}
+                    </button>
+                  )}
+                </div>
+                <div className="quote-chips">
+                  {quoted.map((qm) => {
+                    const who =
+                      qm.source.kind === "agent"
+                        ? (qm.source.sender?.token_name ?? qm.source.sender?.label ?? tr("智能体"))
+                        : qm.source.kind === "im"
+                          ? (qm.source.sender?.display_name ?? qm.source.sender?.username ?? qm.source.provider ?? "")
+                          : qm.source.author_user_id != null && qm.source.author_user_id !== currentUserId
+                            ? (qm.source.author_name ?? "")
+                            : "";
+                    const snip = qm.text.trim()
+                      ? qm.text.replace(/\s+/g, " ").trim().slice(0, 48)
+                      : qm.attachments.length
+                        ? tr("{n} 个附件", { n: qm.attachments.length })
+                        : tr("（无文字）");
+                    return (
+                      <div key={qm.id} className="quote-chip">
+                        <button type="button" className="quote-chip-jump" onClick={() => locate(qm.seq)} title={tr("跳转到消息 #{seq}", { seq: qm.seq })}>
+                          <span className="mono">#{qm.seq}</span>
+                          {who && <span className="quote-chip-who">{who}</span>}
+                          <span className="quote-chip-text">{snip}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn quote-chip-rm"
+                          aria-label={tr("移除引用 #{seq}", { seq: qm.seq })}
+                          onClick={() => removeQuote(qm.id)}
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                {!quickAssign && quoted.length > 1 && (
+                  <div className="muted small quote-bar-hint">
+                    {tr("直接发送将回复首条引用；点击「@ 智能体派单」可把全部 {n} 条作为任务资料。", { n: quoted.length })}
+                  </div>
+                )}
+              </div>
+            )}
+            {!reply && quickAssign && (
+              <div className="assign-bar" role="status">
+                <AgentAvatar seed={quickAssign.token_id} size={20} />
+                <span className="assign-label">
+                  {effectiveAssignMode === "continue" && linkedWork
+                    ? sameLinkedExecutor
+                      ? tr("继续任务「{title}」· {name}", { title: linkedWork.title, name: quickAssign.name })
+                      : tr("改派任务「{title}」给「{name}」", { title: linkedWork.title, name: quickAssign.name })
+                    : tr("派单给「{name}」", { name: quickAssign.name })}
+                </span>
+                {quickAssign.has_webhook && <span className="tag ok">Webhook</span>}
+                {linkedWork ? (
+                  <button
+                    type="button"
+                    className="chip assign-mode-toggle"
+                    onClick={() => setQuoteWorkMode(effectiveAssignMode === "continue" ? "new" : "continue")}
+                  >
+                    {effectiveAssignMode === "continue"
+                      ? tr("改为新建任务")
+                      : sameLinkedExecutor
+                        ? tr("改为继续原任务")
+                        : tr("改为改派原任务")}
+                  </button>
+                ) : (
+                  <span className="muted small assign-hint">
+                    {quoted.length > 0
+                      ? tr("发送将携带 {n} 条引用创建任务", { n: quoted.length })
+                      : tr("发送将直接创建任务")}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn assign-close"
+                  aria-label={tr("取消派单")}
+                  onClick={() => { setQuickAssign(null); setQuoteWorkMode("auto"); }}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            )}
+            {!readOnly && !reply && !quickAssign && notifyTokens.length > 0 && (
+              <div className="assign-bar" role="status">
+                <Icon name="agent" size={15} />
+                <span className="assign-label">
+                  {tr("发送时仅通知阅读：")}
+                  {notifyTokens
+                    .map((id) => (readableAgents ?? []).find((t) => t.id === id)?.name ?? id)
+                    .join(tr("、"))}
+                </span>
+                <button type="button" className="chip assign-mode-toggle" onClick={() => openMentionPicker("notify")}>
+                  {tr("调整")}
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn assign-close"
+                  aria-label={tr("清空通知对象")}
+                  onClick={() => setNotifyTokens([])}
+                >
+                  <Icon name="close" size={14} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {!readOnly && !conv?.archived && (
+          <>
+            {!reply && mention && (
+              <div className="mention-menu" role="dialog" aria-label={tr("选择智能体")}>
+                <div className="mention-tools">
+                  <button
+                    type="button"
+                    className={`chip${mentionTab === "assign" ? " active" : ""}`}
+                    aria-pressed={mentionTab === "assign"}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => { setMentionTab("assign"); setMentionIdx(0); ensureExecutors(); }}
+                  >
+                    {tr("派单执行")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`chip${mentionTab === "notify" ? " active" : ""}`}
+                    aria-pressed={mentionTab === "notify"}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => { setMentionTab("notify"); setMentionIdx(0); ensureReadableAgents(); }}
+                  >
+                    {tr("仅通知阅读")}
+                    {notifyTokens.length > 0 ? ` (${notifyTokens.length})` : ""}
+                  </button>
+                  <button className="chip" type="button" onMouseDown={e => e.preventDefault()}
+                    disabled={sending || !!workSubmission} onClick={startCollaboration}>
+                    {hasWorkDraft(workDraft) ? tr("任务草稿") : tr("多人协作")}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={tr("关闭")}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => setMention(null)}
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </div>
+                {(mentionTab === "assign" ? executorError : readableError) ? (
+                  <div className="mention-empty small" role="alert">{tr("无法加载智能体列表。")}{" "}
+                    <button className="link-btn" type="button" onClick={mentionTab === "assign" ? ensureExecutors : ensureReadableAgents}>{tr("重试")}</button>
+                  </div>
+                ) : mentionTab === "assign" ? (
+                  executorsLoading && executors === null ? (
+                    <div className="mention-empty muted small">{tr("加载执行者…")}</div>
+                  ) : mentionMatches.length === 0 ? (
+                    <div className="mention-empty muted small">
+                      {(executors ?? []).length === 0 ? (
+                        <NoExecutors conversationId={conversationId} />
+                      ) : (
+                        tr("没有找到匹配的执行者")
+                      )}
+                    </div>
+                  ) : (
+                    mentionMatches.map((ex, idx) => (
+                      <button
+                        key={ex.token_id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === mentionIdx}
+                        className={`mention-item ${idx === mentionIdx ? "active" : ""}`}
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => pickMention(ex)}
+                        onMouseEnter={() => setMentionIdx(idx)}
+                      >
+                        <AgentAvatar seed={ex.token_id} size={22} />
+                        <span className="mention-name">{ex.name}</span>
+                        {conv?.private && !ex.has_access && <span className="tag warn">{tr("派单时自动授权")}</span>}
+                        {ex.dispatch_mode && ex.dispatch_mode !== "open" && (
+                          <span className="tag warn">{DISPATCH_MODE_SHORT[ex.dispatch_mode]}</span>
+                        )}
+                        {ex.has_webhook && <span className="tag ok">Webhook</span>}
+                        <span className="mention-status muted small">
+                          {ex.busy ? tr("忙碌中") : ex.has_webhook ? tr("已配置 Webhook") : presenceText(ex.presence, ex.last_poll_at)}
+                        </span>
+                      </button>
+                    ))
+                  )
+                ) : readableAgentsLoading && readableAgents === null ? (
+                  <div className="mention-empty muted small">{tr("加载可通知的智能体…")}</div>
+                ) : notifyMatches.length === 0 ? (
+                  <div className="mention-empty muted small">
+                    {(readableAgents ?? []).length === 0
+                      ? tr("当前会话还没有已授权的智能体")
+                      : tr("没有找到匹配的智能体")}
+                  </div>
+                ) : (
+                  <div style={{ padding: "6px 8px" }}>
+                    <div className="muted small" style={{ marginBottom: 6 }}>
+                      {tr("发送这条消息时提醒所选智能体，不会创建或领取任务。")}
+                    </div>
+                    {notifyMatches.map((t) => {
+                      const checked = notifyTokens.includes(t.id);
+                      return (
+                        <label key={t.id} className="check-row" style={{ padding: "4px 2px" }}>
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={!checked && notifyTokens.length >= 20}
+                            onChange={(e) =>
+                              setNotifyTokens(
+                                e.target.checked
+                                  ? [...notifyTokens, t.id]
+                                  : notifyTokens.filter((id) => id !== t.id),
+                              )
+                            }
+                          />
+                          <span>{t.name}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+            <div className="composer-row">
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  setDropNotice("");
+                  addFiles(Array.from(e.target.files ?? []));
+                  e.target.value = "";
+                }}
+              />
+              {clipUrl && !recording && <button type="button" className="btn small clip-shortcut" onClick={() => setClipping("quick")}>
+                <Icon name="globe" size={16} /> {tr("剪藏到当前会话")}
+              </button>}
+              {recording ? (
+                <VoiceRecorderBar
+                  onComplete={(file) => {
+                    endRecording();
+                    addFiles([file]);
+                  }}
+                  onCancel={endRecording}
+                  onError={(msg) => {
+                    endRecording();
+                    setDropNotice(msg);
+                  }}
+                />
+              ) : (
+                <div className={`composer-box ${quickAssign && !reply ? "assign-mode" : ""}`}>
+                  <button className="icon-btn attach" title={tr("添加附件（也可粘贴图片或拖入文件）") + (config ? tr(" · 单个文件最大 {max}，分块上传，每块 {chunk}，网络中断后可续传", {
+                    max: formatBytes(config.max_upload_bytes), chunk: formatBytes(config.upload_chunk_bytes),
+                  }) : "")} aria-label={tr("添加附件")} onClick={() => fileInput.current?.click()}>
+                    <Icon name="plus" size={20} />
+                    {pending.length > 0 && (
+                      <span className={`attach-badge${pending.some((p) => p.status === "uploading") ? " busy" : ""}`} aria-hidden>
+                        {pending.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn clip-btn"
+                    title={tr("剪藏网页链接")}
+                    aria-label={tr("剪藏网页链接")}
+                    onClick={() => setClipping("form")}
+                  >
+                    <Icon name="globe" size={18} />
+                  </button>
+                  {!reply && (
+                    <button
+                      type="button"
+                      className={`icon-btn at-btn${quickAssign || notifyTokens.length > 0 ? " active" : ""}`}
+                      title={tr("@ 派单给智能体或仅通知阅读")}
+                      aria-label={tr("@ 选择智能体")}
+                      onClick={() => openMentionPicker(notifyTokens.length > 0 && !quickAssign ? "notify" : "assign")}
+                    >
+                      <span style={{ fontWeight: 600, fontSize: 16, lineHeight: 1 }} aria-hidden>@</span>
+                      {notifyTokens.length > 0 && !quickAssign && (
+                        <span className="attach-badge" aria-hidden>{notifyTokens.length}</span>
+                      )}
+                    </button>
+                  )}
+                  <textarea
+                    ref={composerInput}
+                    className={reply || quickAssign ? undefined : "conversation-hint"}
+                    value={text}
+                    onCompositionStart={() => {
+                      composingRef.current = true;
+                    }}
+                    onCompositionEnd={(e) => {
+                      composingRef.current = false;
+                      onComposerChange(e.currentTarget.value, e.currentTarget.selectionStart);
+                    }}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) {
+                        // Keep controlled value synced without DOM attribute mutations or synchronous storage I/O during iOS T9 IME composition.
+                        setTextState(val);
+                        return;
+                      }
+                      onComposerChange(val, e.target.selectionStart);
+                    }}
+                    onKeyDown={onKey}
+                    onPaste={onPaste}
+                    placeholder={
+                      reply
+                        ? tr("回复{name}的问题 #{seq}…", { name: reply.name, seq: reply.seq })
+                        : quickAssign
+                          ? tr("输入要交给「{name}」的任务说明…", { name: quickAssign.name })
+                          : conv?.title && !phone
+                            ? tr("给 {title} 发消息", { title: conv.title })
+                            : tr("发消息")
+                    }
+                    aria-label={tr("消息内容")}
+                    rows={composerRows}
+                    maxLength={config?.max_message_chars}
+                  />
+                  {canRecordVoice && (
+                    <button
+                      type="button"
+                      ref={mic}
+                      className="icon-btn mic-btn"
+                      title={tr("录音速记")}
+                      aria-label={tr("录音速记")}
+                      onClick={() => {
+                        setDropNotice("");
+                        setRecording(true);
+                      }}
+                    >
+                      <Icon name="mic" size={18} />
+                    </button>
+                  )}
+                  <button
+                    className={`send ${quickAssign && !reply ? "assign-send" : ""}`}
+                    onClick={send}
+                    disabled={!canSend}
+                    aria-label={reply ? tr("发送回答") : quickAssign ? tr("创建并派发任务") : tr("发送")}
+                    aria-busy={sending}
+                    title={sending ? tr("发送中…") : reply ? tr("发送回答") : quickAssign ? tr("派发任务（Enter）") : tr("发送（Enter）")}
+                  >
+                    <Icon name="arrowUp" size={17} className="send-arrow" />
+                    {sending && <Icon name="refresh" size={16} className="send-busy" />}
+                  </button>
+                </div>
+              )}
+            </div>
+            {(uploading || failed) && (
+              <div className="limits muted small busy">
+                {uploading ? tr("正在上传，完成后才能发送") : pending.some((p) => p.status === "error" && !p.restored) ? tr("有附件上传失败，请重试或移除") : tr("有附件没传完，请重新选择或移除")}
+                {config && tr(" · 单个文件最大 {v}", { v: formatBytes(config.max_upload_bytes) })}
+              </div>
+            )}
+          </>
+        )}
+      </footer>
+
+      {dragActive && (
+        <div className="drop-overlay" aria-hidden="true">
+          <div>{conv?.archived ? tr("会话「{title}」已归档，不能添加附件", { title: conv.title }) : tr("松开以上传文件到「{v}」", { v: conv?.title ?? tr("当前会话") })}</div>
+        </div>
+      )}
+      {clipping && !readOnly && (
+        <WebClipModal initialUrl={clipUrl} quick={clipping === "quick"}
+          conversationId={conversationId}
+          conversationTitle={conv?.title}
+          defaultPrivate={conv?.private}
+          defaultAutoIndex={conv?.auto_index}
+          onClose={() => setClipping(false)}
+          onClipped={(res, submittedUrl) => {
+            if (clipUrl === submittedUrl && drafts.get(compKey) === clipDraft) {
+              setText("", (readDraftEntry(`message:${conversationId}`)?.revision ?? null) === (clipDraft?.revision ?? null));
+            }
+            setClipping(false);
+            onChanged();
+            if (res.conversation_id === conversationId) {
+              merge([res.message]);
+              scrollToBottom();
+            } else {
+              window.location.hash = spaceHash(`#/c/${res.conversation_id}`);
+            }
+          }}
+        />
+      )}
+      {lightbox && (
+        <FileViewer
+          target={lightbox}
+          readOnly={readOnly || !!conv?.archived}
+          canModerate={canManageSpace}
+          currentUserId={currentUserId}
+          conversationId={conversationId}
+          conversationTitle={conv?.title}
+          onClose={() => setLightbox(null)}
+          onLocate={(seq, attachmentId, listAttachmentId) => { void locate(seq, listAttachmentId || attachmentId); }}
+          onDelete={(att) => deleteAttachment(att)}
+          deleting={deleting}
+        />
+      )}
+      {conv && (
+        <ConversationQrModal
+          open={qrOpen}
+          onClose={() => setQrOpen(false)}
+          conversationId={conversationId}
+          conversationTitle={conv.title}
+          spaceId={getActiveSpaceId()}
+          spaceName={spaceName}
+          canManageSpace={canManageSpace}
+          isArchived={Boolean(conv.archived)}
+          readOnly={readOnly}
+          publicBaseUrl={config?.public_base_url}
+        />
+      )}
+    </div>
+  );
+}
+
+// "文件转存：已存 12 / 57 个，未完成（3 个原件缺失）": stored means verified and attached here.
+function transferLine(t: TransferSummary): string {
+  const c = t.counts;
+  const notes = [
+    c.missing_source && tr("{missing_source} 个原件找不到", { missing_source: c.missing_source }),
+    c.failed && tr("{failed} 个校验失败", { failed: c.failed }),
+    c.undecided && tr("{undecided} 个待你决定", { undecided: c.undecided }),
+    c.excluded && tr("{excluded} 个已排除", { excluded: c.excluded }),
+    c.removed_after_storing && tr("{removed_after_storing} 个存入后被删除", { removed_after_storing: c.removed_after_storing }),
+  ].filter(Boolean);
+  return tr("文件转存：已存 {stored} / {selected} 个，{v}{v2}", { stored: c.stored, selected: c.selected, v: t.complete ? tr("已完成") : tr("未完成"), v2: notes.length ? tr("（{v}）", { v: notes.join(tr("，")) }) : "" });
+}
+
+/** The agents granted this conversation one by one, each checked to be withdrawn when it becomes 私密. */
+function PrivateChoices({ granted, withdraw }: { granted: HandoffToken[]; withdraw: Set<string> }) {
+  const [, rerender] = useState(0);
+  return (
+    <>
+      <p>{tr("私密后，只有你单独授权的智能体能访问它。范围是「全部会话（私密的除外）」的令牌和旧版令牌，从下一次请求起就访问不到了。私密只限制智能体的访问，不是加密；你自己的使用、搜索和导出不受影响。")}</p>
+      {granted.length > 0 ? (
+        <fieldset className="private-choices">
+          <legend className="small">{tr("已单独授权这个会话的智能体（勾选的将被撤销访问）")}</legend>
+          {granted.map((t) => (
+            <label key={t.id} className="check-row">
+              <input
+                type="checkbox"
+                checked={withdraw.has(t.id)}
+                onChange={(e) => {
+                  if (e.target.checked) withdraw.add(t.id);
+                  else withdraw.delete(t.id);
+                  rerender((n) => n + 1);
+                }}
+              />
+              {tr("撤销「{name}」的访问", { name: t.name })}
+            </label>
+          ))}
+          <p className="muted small">{tr("不勾选的智能体继续能访问。令牌本身不会被吊销。")}</p>
+        </fieldset>
+      ) : (
+        <p className="muted small">{tr("目前没有单独授权这个会话的智能体。")}</p>
+      )}
+    </>
+  );
+}
+
+/** The question the composer answers: enough to say so, and to bind the answer on the server. */
+interface ReplyTarget {
+  workId: string;
+  questionId: string;
+  seq: number;
+  name: string; // the executor's name
+  text: string; // the question
+  title: string; // the task
+}
+type ReplyIssue =
+  | { code: "question_answered" | "question_superseded" | "question_expired" | "not_waiting"; current: { message_id: string; seq: number; text: string } | null }
+  | { code: "earlier_draft"; earlier: string; decision: boolean };
+
+/** Above the composer while it answers a question: whom and which question, the sources going with it, and
+ *  what to do when the question changed or an earlier draft exists. Cancelling keeps the text. */
+function ReplyBar({ reply, sending, issue, materials, onLocate, onRemoveMaterial, onCancel, onRebind, onUseEarlier, onKeepCurrent, setAside }: {
+  setAside: string | null;
+  reply: ReplyTarget;
+  sending: boolean;
+  issue: ReplyIssue | null;
+  materials: Message[];
+  onLocate: () => void;
+  onRemoveMaterial: (id: string) => void;
+  onCancel: () => void;
+  onRebind: (questionId: string) => void;
+  onUseEarlier: (how: "replace" | "append") => void;
+  onKeepCurrent: () => void;
+}) {
+  return (
+    <div className={`reply-bar${issue && issue.code !== "earlier_draft" ? " stale" : ""}`} role="group" aria-label={tr("正在回复问题")}>
+      <div className="reply-main">
+        <Icon name="reply" size={15} />
+        <div className="reply-text">
+          <button className="link-btn reply-who" onClick={onLocate} title={tr("定位到这个问题")}>
+            {tr("回复{name} · 问题 #{seq}", { name: reply.name, seq: reply.seq })}
+          </button>
+          <span className="reply-q">{reply.text}</span>
+          <span className="muted small">{tr("任务：{title}", { title: reply.title })}</span>
+        </div>
+        <button className="icon-btn" disabled={sending} onClick={onCancel} aria-label={tr("取消回复（草稿保留）")} title={tr("取消回复（草稿保留）")}>
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+      {setAside !== null && <p className="muted small reply-aside">{tr("你正在写的消息已暂存，回答发出或取消回复后会放回输入框。")}</p>}
+      {materials.length > 0 && (
+        <ul className="reply-materials" aria-label={tr("随回答提供的资料")}>
+          {materials.map((m) => (
+            <li key={m.id}>
+              <span>#{m.seq}</span> <span className="work-excerpt">{m.text ? m.text.slice(0, 60) : tr("{n} 个附件", { n: m.attachments.length })}</span>
+              <button className="icon-btn" aria-label={tr("移除资料 #{seq}", { seq: m.seq })} onClick={() => onRemoveMaterial(m.id)}>
+                <Icon name="close" size={13} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {issue?.code === "earlier_draft" && (
+        <div className="reply-issue" role="status">
+          <p>{tr("在任务面板里还有一份没发出的回答：")}</p>
+          <blockquote>{issue.earlier}</blockquote>
+          {issue.decision && <p className="muted small">{tr("它被标记为“已确认的决定”；回答问题时不会带上这个标记。")}</p>}
+          <div className="row">
+            <button className="btn small" onClick={() => onUseEarlier("replace")}>{tr("改用它")}</button>
+            <button className="btn small" onClick={() => onUseEarlier("append")}>{tr("接在后面")}</button>
+            <button className="btn small ghost" onClick={onKeepCurrent}>{tr("保留现在的内容")}</button>
+          </div>
+        </div>
+      )}
+      {issue && issue.code !== "earlier_draft" && (
+        <div className="reply-issue" role="alert">
+          <p>
+            {issue.code === "question_answered"
+              ? tr("这个问题已经有人回答了，你的回答没有发出。内容和资料都已保留。")
+              : issue.code === "question_superseded"
+                ? tr("执行者提出了新的问题，你的回答没有发出。内容和资料都已保留。")
+                : issue.code === "question_expired"
+                  ? tr("这个问题已超过回答期限，任务已自动取消，你的回答没有发出。内容和资料都已保留。")
+                  : tr("这个任务已不再等待回答，你的回答没有发出。内容和资料都已保留。")}
+          </p>
+          <div className="row">
+            {issue.current && <button className="btn small" onClick={() => onRebind(issue.current!.message_id)}>{tr("改为回复问题 #{seq}", { seq: issue.current.seq })}</button>}
+            <button className="btn small ghost" onClick={onCancel}>{tr("改为普通消息")}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

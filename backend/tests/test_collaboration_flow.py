@@ -1,0 +1,239 @@
+import pytest
+from fastapi.testclient import TestClient
+from .conftest import make_token, new_conversation, provision_user, login
+from .test_work import EXECUTOR, tool
+
+
+def setup(client, *, shared=False, reviewer=None):
+    headers = {}
+    if shared:
+        sid = client.post('/api/spaces', json={'name': 'Flow'}).json()['id']
+        headers = {'X-Convault-Space': str(sid)}
+        cid = client.post('/api/conversations', headers=headers, json={'title': 'Flow'}).json()['id']
+        tokens = [client.post('/api/tokens', headers=headers, json={'name': f'ex{i}'}).json() for i in range(3)]
+    else:
+        cid = new_conversation(client, 'Flow')['id']
+        tokens = [make_token(client, f'ex{i}', [], permissions=EXECUTOR) for i in range(3)]
+    body = dict(client_message_id='flow-creation', title='Final report', instructions='Shared objective', material_ids=[],
+        branches=[dict(executor_token_id=tokens[i]['id'], title=f'Branch {i}', instructions=f'Only perform duty {i}') for i in range(2)],
+        summary_executor_token_id=tokens[2]['id'], summary_instructions='Synthesize the source results', reviewer_user_id=reviewer)
+    return cid, tokens, headers, body
+
+
+def deliver(anon, token, wid, key):
+    claimed = tool(anon, token, 'claim_work_item', work_item_id=wid, idempotency_key=key+'-claim')
+    assert claimed.get('claimed'), claimed
+    result = tool(anon, token, 'submit_work_result', run_id=claimed['run_id'], summary='Report '+key, idempotency_key=key+'-result')
+    assert result.get('result_message_id'), result
+    return result
+
+
+def test_simultaneous_last_branches_wake_synthesis(client, anon, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.services import work, webhooks
+
+    cid, tokens, headers, body = setup(client)
+    response = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    final_id = response['work_item']['work_item_id']
+    branches = response['collaboration']['branches']
+    branch_ids = {b['work_item_id'] for b in branches}
+    runs = [tool(anon, tokens[i], 'claim_work_item', work_item_id=b['work_item_id'],
+                 idempotency_key=f'race-claim-{i}') for i, b in enumerate(branches)]
+    assert all(r.get('claimed') for r in runs), runs
+    rendezvous = Barrier(2, timeout=10)
+    original_post = work._post
+    wakes = []
+
+    def post(db, settings, w, token, kind, *args, **kwargs):
+        if w.id in branch_ids and kind == 'result':
+            rendezvous.wait()  # both transactions hold their own run/item locks
+        return original_post(db, settings, w, token, kind, *args, **kwargs)
+
+    def wake(db, token_id, reason, **kwargs):
+        if reason == 'work_assigned' and kwargs.get('work_item_id') == final_id:
+            wakes.append(final_id)
+
+    monkeypatch.setattr(work, '_post', post)
+    monkeypatch.setattr(webhooks, 'enqueue_wake', wake)
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda i: tool(anon, tokens[i], 'submit_work_result',
+            run_id=runs[i]['run_id'], summary=f'Branch {i} finished', idempotency_key=f'race-result-{i}'), range(2)))
+    assert all(r.get('saved') for r in results), results
+    assert wakes == [final_id]
+    assert tool(anon, tokens[2], 'claim_work_item', work_item_id=final_id, idempotency_key='race-summary')['claimed']
+
+
+def test_old_collaboration_groups_keep_a_separate_synthesis_node(client):
+    from app.db import tenant_session
+    from app.models import WorkItem
+    cid, tokens, headers, body = setup(client)
+    response = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    final_id = response['work_item']['work_item_id']
+    branches = response['collaboration']['branches']
+    uid = client.get('/api/auth/me').json()['user_id']
+    with tenant_session(uid) as db:
+        final = db.get(WorkItem, final_id)
+        final.collaboration = {k: v for k, v in final.collaboration.items() if k != 'group_id'}
+        for b in branches:
+            db.get(WorkItem, b['work_item_id']).parallel_group_id = final_id
+    groups = client.get(f'/api/conversations/{cid}/topology').json()['task_groups']
+    assert len(groups) == 2
+    assert next(g for g in groups if g['is_parallel'])['total_branch_count'] == 2
+    assert next(g for g in groups if g['group_id'] == final_id)['links']
+    assert client.get(f"/api/work-items/{branches[0]['work_item_id']}/collaboration").json()['summary_work_item_id'] == final_id
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_end_to_end_roles_dependencies_acceptance(client, anon, shared):
+    cid, ts, headers, body = setup(client, shared=shared)
+    path = f'/api/conversations/{cid}/collaborations'
+    r = client.post(path, headers=headers, json=body)
+    assert r.status_code == 201, r.text
+    ov = r.json(); wid = ov['work_item']['work_item_id']
+    assert client.post(path, headers=headers, json=body).json()['replayed']
+    assert client.post(path, headers=headers, json={**body, 'title': 'Changed'}).status_code == 409
+    branches = ov['collaboration']['branches']
+    assert len(branches) == 2
+    topology = client.get(f'/api/conversations/{cid}/topology', headers=headers).json()
+    groups = topology['task_groups']
+    group = next(g for g in groups if g['is_parallel'])
+    synthesis = next(g for g in groups if g['group_id'] == wid)
+    assert group['total_branch_count'] == 2
+    assert {b['work_item_id'] for b in group['branches']} == {b['work_item_id'] for b in branches}
+    assert synthesis['total_branch_count'] == 1 and not synthesis['is_parallel']
+    assert synthesis['links'][0]['source_group_id'] == group['group_id']
+    assert synthesis['links'][0]['blocked']
+    assert client.get(f"/api/work-items/{branches[0]['work_item_id']}/collaboration", headers=headers).json()['summary_work_item_id'] == wid
+    for i, b in enumerate(branches):
+        instructions = client.get(f"/api/work-items/{b['work_item_id']}", headers=headers).json()['instructions'][0]['text']
+        assert 'Shared objective' in instructions and f'Only perform duty {i}' in instructions
+    assert 'error' in tool(anon, ts[2], 'claim_work_item', work_item_id=wid, idempotency_key='too-early')
+    for i, b in enumerate(branches):
+        deliver(anon, ts[i], b['work_item_id'], f'branch-{i}')
+    groups = client.get(f'/api/conversations/{cid}/topology', headers=headers).json()['task_groups']
+    assert next(g for g in groups if g['is_parallel'])['completed_branch_count'] == 2
+    assert not next(g for g in groups if g['group_id'] == wid)['links'][0]['blocked']
+    final = deliver(anon, ts[2], wid, 'final')
+    assert len(client.get(f'/api/work-items/{wid}', headers=headers).json()['runs'][-1]['dependency_basis']) == 2
+    view_path = f'/api/work-items/{wid}/collaboration'
+    view = client.get(view_path, headers=headers).json()
+    assert view['state'] == 'pending_confirmation'
+    client.post(f'/api/work-items/{wid}/seen', headers=headers, json={'result_message_id': final['result_message_id']})
+    assert client.get(view_path, headers=headers).json()['state'] == 'pending_confirmation'
+    confirmation = {'result_message_id': final['result_message_id'], 'evidence_token': view['evidence']}
+    for _ in range(2):
+        r = client.post(f'/api/work-items/{wid}/confirmation', headers=headers, json=confirmation)
+        assert r.status_code == 200, r.text
+        assert r.json()['state'] == 'confirmed'
+        assert len(r.json()['confirmations']) == 1
+    # Changing a source invalidates acceptance and rejects stale page actions.
+    source_mid = client.get(f"/api/work-items/{branches[0]['work_item_id']}", headers=headers).json()['latest_result']['message_id']
+    assert client.patch(f'/api/messages/{source_mid}', headers=headers, json={'text': 'Revised evidence', 'base_revision': 0}).status_code == 200
+    assert client.get(view_path, headers=headers).json()['state'] == 'needs_refresh'
+    assert client.post(f'/api/work-items/{wid}/confirmation', headers=headers, json=confirmation).status_code == 400
+
+
+def test_waiting_for_initial_branches_vs_revising_a_delivered_branch(client, anon):
+    cid, ts, _, body = setup(client)
+    ov = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    wid = ov['work_item']['work_item_id']
+    path = f'/api/work-items/{wid}/collaboration'
+    initial = ov['collaboration']
+    assert initial['state'] == 'in_progress' and not initial['basis_changed']
+    assert not initial['can_confirm']
+    branches = initial['branches']
+    for i, b in enumerate(branches):
+        deliver(anon, ts[i], b['work_item_id'], f'branch-{i}')
+    deliver(anon, ts[2], wid, 'first-summary')
+    before = client.get(path).json()
+    assert before['state'] == 'pending_confirmation' and before['can_confirm']
+    branch = branches[0]['work_item_id']
+    assert client.post(f'/api/work-items/{branch}/continue', json={'text': 'Revise source'}).status_code == 200
+    changed = client.get(path).json()
+    assert changed['state'] == 'needs_refresh' and changed['basis_changed']
+    assert not changed['can_confirm']
+    deliver(anon, ts[0], branch, 'revised-source')
+    assert client.get(path).json()['state'] == 'needs_refresh'
+    assert client.post(f'/api/work-items/{wid}/continue', json={'text': 'Update synthesis'}).status_code == 200
+    deliver(anon, ts[2], wid, 'new-summary')
+    updated = client.get(path).json()
+    assert updated['state'] == 'pending_confirmation' and not updated['basis_changed']
+    assert updated['can_confirm'] and updated['evidence'] != before['evidence']
+
+
+def test_partial_synthesis_is_explicit_and_keeps_branches(client, anon):
+    cid, ts, h, body = setup(client)
+    ov = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    wid = ov['work_item']['work_item_id']; branches = ov['collaboration']['branches']
+    path = f'/api/work-items/{wid}/collaboration/omit'
+    assert client.post(path, json={'branch_ids':[b['work_item_id'] for b in branches], 'reason':'skip all'}).status_code == 400
+    deliver(anon, ts[0], branches[0]['work_item_id'], 'branch')
+    r = client.post(path, json={'branch_ids':[branches[1]['work_item_id']], 'reason':'Second branch unavailable'})
+    assert r.status_code == 200, r.text
+    assert r.json()['omissions'][0]['reason'] == 'Second branch unavailable'
+    assert client.get(f"/api/work-items/{branches[1]['work_item_id']}").json()['work_item']['status'] == 'pending'
+    assert client.delete(f"/api/work-items/{wid}/links/does-not-exist").status_code == 400
+    final = deliver(anon, ts[2], wid, 'partial')
+    assert len(client.get(f'/api/work-items/{wid}').json()['runs'][-1]['dependency_basis']) == 1
+    assert client.post(path, json={'branch_ids':[branches[0]['work_item_id']], 'reason':'late change'}).status_code == 400
+
+
+def test_atomic_creation_and_personal_reviewer_boundary(client, anon):
+    cid, ts, h, body = setup(client)
+    path = f'/api/conversations/{cid}/collaborations'
+    invalid = {**body, 'branches': [body['branches'][0], {**body['branches'][1], 'executor_token_id':'missing'}]}
+    assert client.post(path, json=invalid).status_code == 400
+    assert client.get(f'/api/conversations/{cid}/work-items').json()['items'] == []
+    assert client.post(path, json={**body, 'reviewer_user_id':999999}).status_code == 400
+    assert anon.post(path, json=body).status_code == 401
+
+
+def test_only_designated_live_member_confirms(client, anon, app, settings):
+    uid = provision_user(settings.database_url, 'reviewer', 'reviewer-pass-123')['id']
+    reviewer = login(TestClient(app), username='reviewer', password='reviewer-pass-123')
+    cid, ts, h, body = setup(client, shared=True, reviewer=uid)
+    sid = h['X-Convault-Space']
+    assert client.post(f'/api/conversations/{cid}/collaborations', headers=h, json=body).status_code == 400
+    assert client.post(f'/api/spaces/{sid}/members', json={'username':'reviewer','role':'member'}).status_code == 201
+    r = client.post(f'/api/conversations/{cid}/collaborations', headers=h, json=body)
+    assert r.status_code == 201, r.text
+    ov = r.json(); wid = ov['work_item']['work_item_id']
+    for i,b in enumerate(ov['collaboration']['branches']):
+        deliver(anon, ts[i], b['work_item_id'], f'b{i}')
+    final = deliver(anon, ts[2], wid, 'final')
+    view = reviewer.get(f'/api/work-items/{wid}/collaboration', headers=h).json()
+    confirmation = dict(result_message_id=final['result_message_id'], evidence_token=view['evidence'])
+    assert client.post(f'/api/work-items/{wid}/confirmation', headers=h, json=confirmation).status_code == 403
+    assert reviewer.post(f'/api/work-items/{wid}/confirmation', headers=h, json=confirmation).status_code == 200
+    client.patch(f'/api/spaces/{sid}/members/{uid}', json={'role':'viewer'})
+    assert reviewer.post(f'/api/work-items/{wid}/confirmation', headers=h, json=confirmation).status_code == 403
+
+    # A departed/demoted reviewer must not block the group indefinitely.
+    owner = client.get('/api/auth/me').json()['user_id']
+    r = client.post(f'/api/work-items/{wid}/collaboration/reviewer', headers=h, json={'reviewer_user_id': owner})
+    assert r.status_code == 200, r.text
+    assert r.json()['state'] == 'pending_confirmation'
+    assert r.json()['can_confirm']
+    assert client.post(f'/api/work-items/{wid}/confirmation', headers=h, json={**confirmation, 'evidence_token': r.json()['evidence']}).status_code == 200
+
+
+@pytest.mark.parametrize('change', ['result','input','material'])
+def test_acceptance_tracks_the_delivered_evidence(client, anon, change):
+    from .conftest import send
+    cid,ts,h,body=setup(client)
+    material=send(client,cid,'Original source')
+    body['material_ids']=[material['id']]
+    ov=client.post(f'/api/conversations/{cid}/collaborations',json=body).json()
+    wid=ov['work_item']['work_item_id']
+    for i,b in enumerate(ov['collaboration']['branches']):
+        deliver(anon,ts[i],b['work_item_id'],f'b{i}')
+    final=deliver(anon,ts[2],wid,'final')
+    path=f'/api/work-items/{wid}/collaboration'
+    before=client.get(path).json()
+    assert before['state']=='pending_confirmation'
+    mid=final['result_message_id'] if change=='result' else ov['instructions'][0]['message_id'] if change=='input' else material['id']
+    r=client.patch(f'/api/messages/{mid}',json={'text':'Changed after delivery','base_revision':0})
+    assert r.status_code==200,r.text
+    assert client.get(path).json()['state']=='needs_refresh'
+    assert client.post(f'/api/work-items/{wid}/confirmation',json={'result_message_id':final['result_message_id'],'evidence_token':before['evidence']}).status_code==400

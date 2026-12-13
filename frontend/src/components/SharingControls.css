@@ -1,0 +1,92 @@
+.space-settings .space-stats-grid {
+  grid-template-columns: 1fr 1fr 1.5fr;
+  gap: 0;
+  border: 1px solid var(--separator);
+  background: var(--surface);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.space-settings .space-stat-card {
+  min-width: 0;
+  border: none;
+  border-radius: 0;
+  overflow-wrap: anywhere;
+}
+.space-settings .space-stat-card + .space-stat-card { border-inline-start: 1px solid var(--separator); }
+.space-settings .space-stat-card strong { font-size: 14px; font-variant-numeric: tabular-nums; }
+.space-bots h4 { margin: 0; }
+.agent-invitation {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  margin-top: 12px;
+  border-radius: 12px;
+  background: var(--fill);
+}
+.agent-invitation > :first-child { flex: 1 1 240px; min-width: 0; line-height: 1.55; }
+.agent-invitation > .btn { max-width: 100%; white-space: normal; }
+.share-actions, .bot-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.space-bots > .share-actions, .key-history { justify-content: space-between; }
+.space-bot, .bot-join, .bot-links, .key-entry { border-top: 1px solid var(--separator); padding-top: 14px; margin-top: 12px; }
+.bot-identity { flex-wrap: nowrap; gap: 12px; align-items: flex-start; }
+.bot-identity .org-grow { flex: 1; }
+.bot-mark {
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+.space-bot > .share-actions, .agent-space > .share-actions { margin-top: 10px; }
+.space-bot > .share-actions:empty { display: none; }
+.share-actions .share-controls, .share-actions .key-panel { display: contents; }
+.share-inset {
+  order: 1;
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  background: var(--fill);
+  padding: 12px;
+  border-radius: 12px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.share-more { font-size: 13px; color: var(--text-2); }
+.share-more > summary { cursor: pointer; padding: 10px 0; width: fit-content; }
+.share-inset .share-actions, .share-options { gap: 7px; }
+.share-options { min-width: 0; border: 0; margin: 0; padding: 0; }
+.share-options legend { font-size: 13px; font-weight: 600; padding: 0 0 8px; }
+.share-options .btn[aria-pressed="true"] { color: var(--accent-text); box-shadow: inset 0 0 0 1.5px var(--accent); background: var(--accent-soft); }
+.share-options > .field { margin-top: 10px; }
+.share-options > .share-actions:last-child { justify-content: space-between; }
+.share-options .share-more[open] { margin-bottom: 12px; }
+.share-options .org-row { margin-top: 0; }
+.key-secret { background: var(--canvas); border: 1px solid var(--accent-line); padding: 12px; border-radius: 10px; font-size: 13px; margin-top: 12px; }
+.key-secret code { display: block; margin: 8px 0; overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
+.key-entry { line-height: 1.65; margin-top: 8px; padding-top: 10px; }
+.key-entry .share-actions:not(:empty) { margin-block: 6px; }
+.key-history, .key-panel > .share-inset, .space-bot > form.share-inset { margin-top: 10px; }
+.key-history { font-size: 13px; }
+.bot-links { font-size: 13px; padding-top: 4px; }
+@media (max-width: 640px) {
+  .space-settings .space-stat-card { padding: 10px 8px; }
+  .space-settings .space-stat-card strong { font-size: 12px; }
+  .space-bots .btn.small, .share-inset .btn.small, .share-controls .btn.small { min-height: 42px; padding-inline: 11px; }
+  .organizations .share-inset input:not([type=checkbox]), .organizations .share-inset select,
+  .organizations .bot-join select { font-size: 16px; }
+  .share-options > .share-actions:first-of-type .btn { flex: 1 0 auto; }
+  .share-options .btn.primary { width: 100%; }
+  .share-inset { padding: 10px; }
+}

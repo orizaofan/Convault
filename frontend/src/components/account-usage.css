@@ -1,0 +1,142 @@
+.account-usage {
+  min-width: 0;
+  margin: 0 0 14px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--canvas);
+  box-shadow: var(--card);
+  box-sizing: border-box;
+}
+
+.account-usage-heading,
+.account-usage-owner,
+.account-quota-summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.account-usage-heading,
+.account-quota-summary {
+  justify-content: space-between;
+}
+
+.settings-content .account-usage-heading h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.014em;
+}
+
+.account-usage-heading a {
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.account-usage-owner {
+  margin-top: 0;
+  color: var(--text);
+  font-size: 14.5px;
+  align-items: center;
+}
+
+.account-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.account-profile-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.account-avatar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-usage-owner bdi {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.account-usage-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 12px;
+}
+
+.account-usage-stats > div {
+  flex: 1 0 max-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+
+.account-usage-stats dt,
+.account-quota-summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.account-usage-stats dd {
+  margin: 2px 0 0;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  font-variant-numeric: tabular-nums;
+}
+
+.account-quota-summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.account-quota-excess {
+  color: var(--danger);
+  font-weight: 500;
+}
+
+.account-quota-meter {
+  --account-quota-fill: var(--accent);
+  height: 7px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: var(--fill-2);
+}
+
+.account-quota-meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--account-quota-fill);
+}
+
+.account-quota-meter.over {
+  --account-quota-fill: var(--danger);
+}
+
+@media (forced-colors: active) {
+  .account-quota-meter {
+    outline: 1px solid CanvasText;
+  }
+  .account-quota-meter > span {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

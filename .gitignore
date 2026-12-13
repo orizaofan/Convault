@@ -1,0 +1,25 @@
+.venv/
+.DS_Store
+__pycache__/
+*.pyc
+node_modules/
+frontend/dist/
+.env
+data/
+*.egg-info/
+.pytest_cache/
+test-results/
+*.tsbuildinfo
+# private runtime data and credentials
+.env.*
+!.env.example
+secrets/*
+!secrets/README
+backups/
+*.dump
+*.sql.gz
+*.sqlite
+*.db
+exports/
+e2e/screenshots/
+e2e/test-results/

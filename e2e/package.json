@@ -1,0 +1,7 @@
+{
+  "name": "convault-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node ui-e2e.mjs" },
+  "dependencies": { "playwright": "1.62.1" }
+}

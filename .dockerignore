@@ -1,0 +1,19 @@
+**/.venv
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+frontend/dist
+data
+.env
+.git
+e2e/test-results
+
+.env.*
+secrets
+backups
+exports
+*.dump
+*.sql.gz
+
+# Bridge runtime configuration, queues and credentials stay outside application images.
+deploy/bridge

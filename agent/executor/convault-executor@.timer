@@ -1,0 +1,13 @@
+# Polls for executor %i: the next run starts a few minutes after the previous one ENDED, so runs never
+# overlap however long one takes. The interval is changed with a drop-in (setup.sh --interval).
+[Unit]
+Description=Convault executor %i: poll for work
+
+[Timer]
+OnActiveSec=1min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=20s
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

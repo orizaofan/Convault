@@ -1,0 +1,11 @@
+# Every Convault executor on this machine, together: tasks and Steward passes share this budget.
+# The limits are written by convault-executor-setup.sh (from `convault_workspace.py plan`) into
+# /etc/systemd/system/convault-executors.slice.d/limits.conf; without them this slice limits nothing.
+[Unit]
+Description=Convault executors (shared resource budget)
+Before=slices.target
+
+[Slice]
+MemoryAccounting=yes
+CPUAccounting=yes
+TasksAccounting=yes

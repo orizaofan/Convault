@@ -1,0 +1,17 @@
+.first-steps { display:flex; gap:8px; justify-content:center; flex-wrap:wrap; margin:12px auto; }
+.first-steps .btn, .trial button { min-height:40px; }
+.trial { width:min(460px, calc(100vw - 28px)); max-height:88dvh; margin:auto; padding:18px 22px 22px; border:1px solid var(--separator); border-radius:20px; background:var(--canvas); color:var(--text); text-align:start; font-size:14px; line-height:1.55; }
+.trial::backdrop { background:rgb(12 20 32 / .38); }
+.trial header, .trial footer, .trial-list > div { display:flex; gap:10px; align-items:center; }
+.trial header { justify-content:space-between; color:var(--muted); font-size:13px; }
+.trial h2 { font-size:21px; margin:8px 0; }
+.trial p { margin:2px 0; color:var(--muted); }
+.trial-list { margin:14px 0; }
+.trial-list > div { border-top:1px solid var(--separator); padding:11px 0; align-items:start; }
+.trial-result { padding:12px 14px; background:var(--accent-soft); border-radius:12px; }
+.trial footer { margin-top:18px; justify-content:flex-end; flex-wrap:wrap; }
+@media(max-width:760px) {
+  .first-steps { flex-direction:column; padding-inline:12px; }
+  .first-steps .btn, .trial button { min-height:44px; }
+  .trial { padding:12px 16px 16px; }
+}
