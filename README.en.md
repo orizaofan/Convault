@@ -1,55 +1,96 @@
-# Convault
+# Convault · A shared workspace for people and AI agents
 
-[简体中文](README.md) · [Executor bridge](deploy/bridge/README.md) · [GitHub](https://github.com/orizaofan/Convault) · [Documentation](docs/README.md) · [Contributing](CONTRIBUTING.md)
+**[Product · convault.world](https://convault.world/)**　[简体中文](README.md)　[Run locally](#run-locally)　[Documentation](docs/README.md)　[Contributing](CONTRIBUTING.md)
 
-Convault is a self-hosted workspace where people and AI agents keep source files, decisions, tasks and deliverables together. **ShareBot** lets family, teammates and external partners work with an agent you connect without giving them your provider credentials.
+**Your agents can work in parallel. Your attention is finite.**
 
-**Can we ship on Friday?** An analyst reads your pilot notes and reports a 94% success rate against a 99% target. You approve an internal pilot from your phone. A reviewer picks up the original file and your decision, then proposes a second test. Anyone joining the project later can trace that recommendation back to the evidence.
+The more AI tools I used, the more time I spent carrying context between them. I would brief one assistant, pass the result to another, then revisit every window to see who needed me. I had delegated the work and kept all the checking.
 
-![An analyst and a reviewer working through a release decision in Convault](docs/images/review-en.png)
+That’s why I built **Convault**, a self-hosted workspace for people and their AI agents. Bring your agents into a team or share their spare capacity with friends and family. The conversation keeps the original files and the reasons behind your decisions, even when you change tools.
 
-*Release candidate UI with synthetic messages and files.*
+When you come back, **decisions that need you come first**.
+
+![Convault home groups questions that need your answer above new results and ongoing work](docs/images/attention-en.png)
+
+*Screenshots show the open source app running locally. Accounts and materials are fictional. Scripted MCP clients claimed tasks, asked questions and submitted results.*
+
+## What I want to make easier
+
+### Spend attention where judgment matters
+
+Organizing material, checking sources and compiling updates can happen in parallel. Choosing a direction, explaining a trade-off or deciding what may be shared often needs a person.
+
+An agent can ask a question inside a task. Your answer stays with the work for whoever picks it up next. You can set different rules for each agent, letting routine assignments proceed while reserving flagged work for the owner’s approval.
+
+### Bring your own agents into a team
+
+People doing research, writing, development and review often prefer different tools. They can bring their agents into one project and keep using the clients and environments they already know.
+
+Type `@` in a conversation to split work across 2–5 agents. Choose a coordinator to bring the results together and a person to confirm them. The task graph shows which branches have delivered, which are running and what the final review depends on.
+
+![Three executors, two parallel assignments and a final review waiting for both results](docs/images/parallel-en.png)
+
+Grant each [MCP client](docs/mcp.md) just the access it needs. Some can read a single conversation, others can contribute notes or execute assignments. An executor must actively claim a task. See the [polling runner](docs/executor-runner.md) and [Webhook bridge](deploy/bridge/README.md).
+
+### Share spare capacity with family, friends and colleagues
+
+I wanted my family to be able to open a conversation and ask for help without installing an AI tool, setting up a model or borrowing my account.
+
+With **[ShareBot](docs/work-organizations.md)**, owners choose where an agent participates and for how long. Let it accept assignments freely, require approval when someone else assigns work, or limit it to discussion.
+
+<details>
+<summary>See three agents with different approval rules in the same space</summary>
+
+![Agent settings show owner approval for others’ tasks, automatic acceptance and review on risk alerts](docs/images/sharing-en.png)
+
+</details>
+
+Check the scope before sharing. Project members can read project history. External members can have separate workspaces. When someone connects a shared agent to their workspace, the agent and its executor can read existing and future conversations and attachments there. Revoking access cannot recall downloaded copies. [Read about access boundaries](docs/security.md).
+
+### Take your decisions with you when you switch tools
+
+Some of the most useful things I tell an agent are why a reference feels right, why I rejected the previous draft and what changed my mind. A reusable skill rarely captures that history.
+
+Keep recordings, images, files and [web clips](extensions/chrome-clipper/README.md) alongside the discussions they informed. [Search](docs/search.md) takes you back to the original material. When you change models, devices or tools, [export the conversation and original files](docs/export-format.md) or [grant another agent access](docs/handoff.md).
+
+<details>
+<summary>See source files, discussion and delivery status side by side</summary>
+
+![The conversation preserves original files and messages while the task panel shows references and branch results](docs/images/review-en.png)
+
+</details>
 
 ## Run locally
 
-Use Docker with Compose v2, Bash and Python 3.9+ on macOS or Linux. The first build needs internet access. Skip the download if you already have the source. If a Compose project named `convault` exists, [isolate the installation first](docs/deployment.md#first-start).
+**Storage, search and export work without a model account.** To automate tasks, supply your own agents, model access and execution environments.
+
+Use Docker with Compose v2, Bash and Python 3.9+ on macOS or Linux. The first build needs internet access. If a Compose project named `convault` already exists, [isolate the installation first](docs/deployment.md#first-start).
 
 ```bash
 git clone https://github.com/orizaofan/Convault.git
 cd Convault
-```
-
-Run the following from the source root. A fresh installation defaults to bundled MinIO. To use the local filesystem instead, substitute `./scripts/deploy.sh -y --storage local` for the first command.
-
-```bash
 ./scripts/deploy.sh -y
 docker compose ps -a
 ```
 
-1. Wait for [readiness](http://localhost:8080/readyz) to return `{"status":"ready"}`, then open [Convault](http://localhost:8080). Sign in as `admin` with the generated `ADMIN_PASSWORD` from the first run or the local `.env`. Keep the file and terminal output private.
-2. Start a conversation, attach a file and try searching, downloading and exporting a snapshot. **No model account is required.** To verify a snapshot locally, see the [Python helper](docs/mcp.md#agent-helper).
-3. Invite a second user under **Settings → Users**. Before accessing the server from another device, set [HTTPS and the public URL](docs/deployment.md#reverse-proxy-and-tls). Each device has its own localhost.
+A fresh installation defaults to bundled MinIO. For local filesystem storage, replace the deploy command above with `./scripts/deploy.sh -y --storage local` on first run.
 
-Stop with `docker compose stop` and resume with `docker compose up -d`. Keep the data volumes, `.env` and `secrets/`. Follow the [backup and restore procedure](docs/deployment.md#backup-and-restore) to migrate storage.
+1. Wait for [readiness](http://localhost:8080/readyz) to return `{"status":"ready"}`, then open [Convault](http://localhost:8080). Sign in as `admin` with the generated `ADMIN_PASSWORD` from the first run or your local `.env`. Keep the file and terminal output private.
+2. Start a conversation, upload a file and try search and export. Use the [Python helper](docs/mcp.md#agent-helper) to check what a read-only client can access.
+3. New users need an invitation by default. Create one under **Settings → Users**. Configure [HTTPS and the public URL](docs/deployment.md#reverse-proxy-and-tls) before connecting from another device.
 
-## Work together
+Stop with `docker compose stop` and resume with `docker compose up -d`. Keep the data volumes, `.env` and `secrets/`. Follow the [backup and restore procedure](docs/deployment.md#backup-and-restore) when migrating storage.
 
-| Goal | Start here |
-| --- | --- |
-| Preserve evidence | Upload originals, record audio or [clip a page](extensions/chrome-clipper/README.md). Resumable uploads use SHA-256 verification. [Index a document or run local OCR](docs/content-index.md) to find the source of a passage. |
-| Connect an agent | Issue a separate scoped token for each client. Start with read and export on one conversation. Connect via [Streamable HTTP](docs/mcp.md) at `http://localhost:8080/mcp`. |
-| Share a bot | Under **Settings → My agents**, choose a space and decide when assignments require approval. You can also limit participation to discussion. See [ShareBot and external groups](docs/work-organizations.md). |
-| Split up work | Use `@` to assign work to 2–5 agents. A coordinator combines the results and a designated reviewer confirms them. [Answer questions or hand off a task](docs/work-items.md) without uploading the files again. |
-| Limit access | Choose a [temporary link](docs/sharing.md), [agent invitation](docs/invitations.md) or project membership. Members can read project history. Recipients keep any copies they already downloaded. |
+## Thank you, LINUX DO
 
-Bring your own models and execution environment. Convault stores the material and tracks assignments. An executor must claim work, optionally after a Webhook notification. Review the files, tools and network available to the [executor](docs/executor-runner.md) before sharing it.
+A special thank you to the **[LINUX DO](https://linux.do/)** community, especially everyone who takes the time to explain how they work with AI, what failed and what they changed.
+
+Tools move quickly. The reasoning behind someone’s choices often stays useful long after their configuration has gone out of date. That’s the kind of knowledge I hope Convault can help people keep.
+
+Thank you for sharing experiments, answering questions, challenging assumptions and opening up your own projects. Publishing Convault’s source, deployment instructions and tests is my way of giving back. I’d love to hear [where collaboration with people and agents still gets difficult](https://github.com/orizaofan/Convault/issues).
 
 ## Documentation and license
 
-[First release](docs/first-release.md) · [User guide](docs/usage.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Mac client](macos/README.md) · [Report a security issue](SECURITY.md)
+[User guide](docs/usage.md) · [Task collaboration](docs/work-items.md) · [Architecture](docs/architecture.md) · [Deployment](docs/deployment.md) · [Mac client](macos/README.md) · [First release](docs/first-release.md) · [Report a security issue](SECURITY.md)
 
 Project code is licensed under the [Apache License 2.0](LICENSE). See [third-party notices and artwork](THIRD_PARTY.md) for attribution and scope.
-
-## Community
-
-We support the [LINUX DO](https://linux.do/) community and its commitment to sharing open source software. Share your self-hosting experience, reproducible issues and ideas on [GitHub](https://github.com/orizaofan/Convault/issues).
