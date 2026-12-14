@@ -9,17 +9,17 @@
 
 进入含有 `docker-compose.yml` 的源码目录。首次运行需要联网下载镜像和依赖。先运行 `docker compose ls -a`，如果有同名项目 `convault`，请先[隔离项目](deployment.md#first-start)。以下示例适用于 macOS 或 Linux 终端。
 
-如果你已按首页执行 `./scripts/deploy.sh -y`，请核对第 2 步的服务状态后直接登录。想分步观察配置生成与容器启动，可以先只生成 `.env`（自动填充数据库、MinIO 与初始管理员的独立随机密码，文件权限为 `0600`）。在新目录执行以下命令，已有实例先备份配置。
+如果你已按首页运行部署脚本，请核对第 2 步的服务状态后直接登录。想分步观察配置生成与容器启动，可以先只生成 `.env`（文件权限为 `0600`）。以下命令适用于全新安装，附件保存在本机 Docker 数据卷中。
 
 ```bash
-./scripts/deploy.sh -y --no-start
+./scripts/deploy.sh -y --storage local --no-start
 ```
 
 在本机编辑器里查看 `.env` 中的 `ADMIN_PASSWORD`（脚本终端也会在首次生成时提示一次），保存在密码管理器里。不要把配置文件、终端截图或完整的 `docker compose config` 输出发到公开讨论。
 
 ## 2. 构建并启动服务
 
-默认启用内置 MinIO。只用本地磁盘时，在上一步生成配置时加 `--storage local`。首次构建内置 MinIO 还要下载 Go 模块。
+需要内置 MinIO 时，在上一步首次生成配置时去掉 `--storage local`。首次构建还会下载 Go 模块并编译 MinIO 服务端和客户端。部署脚本的 `--wait` 只控制容器启动后等待就绪的时间，构建耗时另计。
 
 ```bash
 docker compose config --quiet

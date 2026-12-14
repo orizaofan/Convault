@@ -101,8 +101,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if ! command -v python3 >/dev/null 2>&1; then
-  echo "[!] 未检测到 python3，请先安装 Python 3。" >&2
+if [[ ! "$WAIT_SECONDS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "[!] --wait 需要正整数秒数。" >&2
+  exit 2
+fi
+
+if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null; then
+  echo "[!] 请先安装 Python 3.9 或更高版本。" >&2
   exit 1
 fi
 
@@ -115,14 +120,18 @@ if [[ "$NO_START" -eq 0 ]]; then
     echo "[!] 未检测到 'docker compose' v2 插件，请升级 Docker 或安装 docker-compose-plugin。" >&2
     exit 1
   fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "[!] 无法连接 Docker，请检查 Docker 是否已启动、当前上下文和用户权限。可运行 docker info 排查。" >&2
+    exit 1
+  fi
 fi
 
-SETUP_ARGS=()
+export CONVAULT_ENV_FILE="$ENV_FILE"
 if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
-  SETUP_ARGS+=("--non-interactive")
+  bash "$ROOT_DIR/scripts/setup.sh" --non-interactive
+else
+  bash "$ROOT_DIR/scripts/setup.sh"
 fi
-
-CONVAULT_ENV_FILE="$ENV_FILE" bash "$ROOT_DIR/scripts/setup.sh" "${SETUP_ARGS[@]}"
 
 if [[ "$NO_START" -eq 1 ]]; then
   exit 0
@@ -137,14 +146,20 @@ FINAL_BIND="$(read_cfg CONVAULT_BIND)"
 FINAL_PORT="$(read_cfg CONVAULT_PORT)"
 FINAL_ADMIN="$(read_cfg ADMIN_USERNAME)"
 
-COMPOSE_CMD=(docker compose --project-directory "$ROOT_DIR" --env-file "$ENV_FILE" up -d)
+COMPOSE_CMD=(docker compose --project-directory "$ROOT_DIR" --env-file "$ENV_FILE")
+"${COMPOSE_CMD[@]}" config --quiet
 if [[ "$NO_BUILD" -eq 0 ]]; then
-  COMPOSE_CMD+=(--build)
+  # Only migrate declares the app build. Build it before Compose resolves
+  # the other services that share its local image.
+  echo ">>> 正在构建镜像，首次构建需要联网。"
+  if [[ "$(read_cfg COMPOSE_PROFILES)" == "minio" ]]; then
+    echo ">>> 内置 MinIO 需要下载 Go 模块并编译服务端和客户端，首次构建可能较久。"
+  fi
+  "${COMPOSE_CMD[@]}" build
 fi
 
-echo ""
-echo ">>> 正在构建并启动 Convault 服务栈..."
-"${COMPOSE_CMD[@]}"
+echo ">>> 正在启动 Convault 服务栈..."
+"${COMPOSE_CMD[@]}" up -d --no-build
 
 PROBE_HOST="$FINAL_BIND"
 if [[ -z "$PROBE_HOST" || "$PROBE_HOST" == "0.0.0.0" || "$PROBE_HOST" == "::" ]]; then
@@ -158,7 +173,8 @@ DEADLINE=$((SECONDS + WAIT_SECONDS))
 while [[ $SECONDS -lt $DEADLINE ]]; do
   if python3 - "$PROBE_URL" <<'PY' >/dev/null 2>&1
 import sys, urllib.request
-with urllib.request.urlopen(sys.argv[1], timeout=2) as resp:
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(sys.argv[1], timeout=2) as resp:
     sys.exit(0 if resp.status == 200 else 1)
 PY
   then

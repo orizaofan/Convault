@@ -64,16 +64,20 @@
 
 Convault 可以自托管。**保存、搜索和导出资料无需模型账号。** 想让 AI 执行任务时，再接入自己的智能体。模型、订阅和执行环境由你提供。
 
-准备带 Compose v2 的 Docker、Bash 和 Python 3.9+。首次构建需要联网。以下命令适用于 macOS 或 Linux 的全新安装。已有同名 Compose 项目请先看[部署与隔离](docs/deployment.md#first-start)。
+在 macOS 或 Linux 上准备 Git、Bash、Python 3.9+ 和带 Compose v2、Buildx 的 Docker。先启动 Docker，确认 `docker info` 可用。首次构建需要联网下载镜像和依赖。已有名为 `convault` 的 Compose 项目请先看[部署与隔离](docs/deployment.md#first-start)。
+
+**第一次体验，建议把附件保存在本机的 Docker 数据卷里。** 这样可以跳过 MinIO 编译。以下命令用于全新安装。
 
 ```bash
 git clone https://github.com/orizaofan/Convault.git
 cd Convault
-./scripts/deploy.sh -y
+./scripts/deploy.sh -y --storage local
 docker compose ps -a
 ```
 
-首次安装默认使用内置 MinIO。如果只想把文件保存在本地磁盘，把上面的部署命令换成 `./scripts/deploy.sh -y --storage local`。两种方式选一种。
+需要内置 MinIO 时，首次安装把上面的部署命令换成 `./scripts/deploy.sh -y`。脚本默认选择 MinIO，会额外下载 Go 模块并编译服务端和客户端。**两条命令选一条**，切换存储不会自动搬迁已有附件。
+
+默认只监听本机的 `127.0.0.1:8080`。如果在远程服务器上试用，可在自己电脑上运行 `ssh -N -L 8080:127.0.0.1:8080 user@server`，将 `user@server` 换成你的 SSH 登录地址，保持终端打开。
 
 1. [就绪检查](http://localhost:8080/readyz) 返回 `{"status":"ready"}` 后，打开 [Convault](http://localhost:8080)。初始账号为 `admin`，密码在首次终端输出和本机 `.env` 的 `ADMIN_PASSWORD` 中。请勿公开启动日志。
 2. 先建一个会话，上传文件，试试搜索和导出。按[首次使用指南](docs/getting-started.md)接入只读客户端，核验它能看到哪些资料。

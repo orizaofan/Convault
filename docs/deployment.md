@@ -30,12 +30,14 @@ Choose **one** starting point for a fresh directory. The installer writes `.env`
 
 | Goal | Command |
 | --- | --- |
-| Local installation with bundled MinIO | `./scripts/deploy.sh -y` |
-| Filesystem storage without MinIO | `./scripts/deploy.sh -y --storage local` |
+| First trial with attachments in a local Docker volume | `./scripts/deploy.sh -y --storage local` |
+| Bundled MinIO (installer default, builds two additional binaries) | `./scripts/deploy.sh -y` |
 | Configure a reverse proxy origin | `./scripts/deploy.sh -y --url https://convault.example.com` |
 | Interactive setup, including external storage | `./scripts/setup.sh`, review configuration and follow the manual start below |
 
-For a manual start, generate configuration first with `./scripts/deploy.sh -y --no-start` or use the interactive setup. To run a separate local trial, generate its config with `./scripts/deploy.sh -y --storage local --port 18080 --url http://localhost:18080 --no-start` and set `COMPOSE_PROJECT_NAME=convault_trial` and `CONVAULT_IMAGE=convault-trial:local` in its own `.env` before running Compose.
+Check `docker info`, `docker compose version` and `docker buildx version` before building. Both modes need access to container registries, npm and Python packages. Bundled MinIO also downloads Go modules. The `--wait` timeout starts after Compose starts the containers. Increasing it will not resolve a failed download or build.
+
+For a manual start, generate configuration first with `./scripts/deploy.sh -y --storage local --no-start` or use the interactive setup. To run a separate local trial, generate its config with `./scripts/deploy.sh -y --storage local --port 18080 --url http://localhost:18080 --no-start` and set `COMPOSE_PROJECT_NAME=convault_trial` and `CONVAULT_IMAGE=convault-trial:local` in its own `.env` before running Compose.
 
 ```bash
 docker compose config --quiet

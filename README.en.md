@@ -64,16 +64,20 @@ Keep recordings, images, files and [web clips](extensions/chrome-clipper/README.
 
 **Storage, search and export work without a model account.** To automate tasks, supply your own agents, model access and execution environments.
 
-Use Docker with Compose v2, Bash and Python 3.9+ on macOS or Linux. The first build needs internet access. If a Compose project named `convault` already exists, [isolate the installation first](docs/deployment.md#first-start).
+On macOS or Linux, install Git, Bash, Python 3.9+ and Docker with Compose v2 and Buildx. Start Docker and check that `docker info` works. The first build downloads images and dependencies. If a Compose project named `convault` already exists, [isolate the installation first](docs/deployment.md#first-start).
+
+**For a first trial, store attachments in a local Docker volume.** This skips compiling MinIO. Run these commands for a fresh installation.
 
 ```bash
 git clone https://github.com/orizaofan/Convault.git
 cd Convault
-./scripts/deploy.sh -y
+./scripts/deploy.sh -y --storage local
 docker compose ps -a
 ```
 
-A fresh installation defaults to bundled MinIO. For local filesystem storage, replace the deploy command above with `./scripts/deploy.sh -y --storage local` on first run.
+For bundled MinIO, replace the deploy command above with `./scripts/deploy.sh -y` on first install. This is the installer default and also downloads Go modules and compiles the server and client. **Choose one command.** Switching storage does not migrate existing attachments.
+
+The app listens on `127.0.0.1:8080` by default. To try it on a remote server, run `ssh -N -L 8080:127.0.0.1:8080 user@server` on your computer with your own SSH destination. Leave the tunnel open.
 
 1. Wait for [readiness](http://localhost:8080/readyz) to return `{"status":"ready"}`, then open [Convault](http://localhost:8080). Sign in as `admin` with the generated `ADMIN_PASSWORD` from the first run or your local `.env`. Keep the file and terminal output private.
 2. Start a conversation, upload a file and try search and export. Use the [Python helper](docs/mcp.md#agent-helper) to check what a read-only client can access.

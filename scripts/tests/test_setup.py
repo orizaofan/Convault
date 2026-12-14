@@ -138,6 +138,65 @@ line three'
                 self.run_setup(path, PUBLIC_BASE_URL="https://example.com\nINJECTED=true")
             self.assertEqual(path.read_text(), original)
 
+    def test_local_url_tracks_port_and_preserves_proxy_origin(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / ".env"
+            for port, overrides, expected in (
+                ("18080", {}, "http://localhost:18080"),
+                ("18081", {}, "http://localhost:18081"),
+                ("18082", {"PUBLIC_BASE_URL": "https://files.example.org"}, "https://files.example.org"),
+                ("18083", {}, "https://files.example.org"),
+            ):
+                self.run_setup(path, CONVAULT_PORT=port, **overrides)
+                values = {k: v for k, v, _ in dotenv.entries(path.read_text())}
+                self.assertEqual(values["PUBLIC_BASE_URL"], expected)
+                self.assertEqual(values["CONVAULT_PORT"], port)
+
+    def test_deploy_rejects_invalid_options_before_config_changes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / ".env"
+            original = "CUSTOM_SETTING=keep\n"
+            path.write_text(original)
+            for option, value in (("--storage", "locl"), ("--port", "0"),
+                                  ("--port", "65536"), ("--port", "abc"), ("--wait", "soon")):
+                with self.subTest(option=option, value=value):
+                    result = subprocess.run(
+                        ["bash", str(ROOT / "scripts/deploy.sh"), "-y", "--no-start", option, value],
+                        env=dict(os.environ, CONVAULT_ENV_FILE=str(path)), capture_output=True,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(path.read_text(), original)
+
+    def test_deploy_preflight_and_local_image_build_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / ".env"
+            docker = Path(d) / "docker"
+            docker.write_text(
+                '#!/bin/sh\n'
+                'echo "$*" >> "$CALLS"\n'
+                'if [ "$1" = info ]; then exit "$INFO_STATUS"; fi\n'
+                # Stop before polling HTTP. This test never starts real containers.
+                'case "$*" in *" up "*) exit 42;; esac\n'
+            )
+            docker.chmod(0o700)
+            calls = Path(d) / "calls"
+            env = {k: v for k, v in os.environ.items() if k not in dotenv.MANAGED}
+            env.update(PATH=d + os.pathsep + env["PATH"], CONVAULT_ENV_FILE=str(path),
+                       CALLS=str(calls), INFO_STATUS="1")
+            command = ["bash", str(ROOT / "scripts/deploy.sh"), "-y", "--storage", "local"]
+            result = subprocess.run(command, env=env, capture_output=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse(path.exists())
+            env["INFO_STATUS"] = "0"
+            for options in ([], ["--no-build"]):
+                calls.write_text("")
+                result = subprocess.run(command + options, env=env, capture_output=True)
+                self.assertEqual(result.returncode, 42)
+                actions = [line.split(str(path) + " ", 1)[1] for line in calls.read_text().splitlines()
+                           if "--env-file" in line]
+                expected = ["config --quiet"] + ([] if options else ["build"]) + ["up -d --no-build"]
+                self.assertEqual(actions, expected)
+
     def test_one_click_deploy_script_non_interactive_no_start(self):
         with tempfile.TemporaryDirectory() as d:
             path = Path(d) / ".env"

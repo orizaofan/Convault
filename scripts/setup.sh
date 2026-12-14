@@ -88,9 +88,10 @@ IDX_PW="$(read_existing INDEXER_DB_PASSWORD)"
 [[ -z "$APP_PW" ]] && APP_PW="$(rand_alnum 32)"
 [[ -z "$IDX_PW" ]] && IDX_PW="$(rand_alnum 32)"
 
-CUR_URL="${PUBLIC_BASE_URL:-$(read_existing PUBLIC_BASE_URL)}"
+PREVIOUS_PORT="$(read_existing CONVAULT_PORT)"
+CUR_URL="$(read_existing PUBLIC_BASE_URL)"
 CUR_BIND="${CONVAULT_BIND:-$(read_existing CONVAULT_BIND)}"
-CUR_PORT="${CONVAULT_PORT:-$(read_existing CONVAULT_PORT)}"
+CUR_PORT="${CONVAULT_PORT:-$PREVIOUS_PORT}"
 CUR_ADMIN="${ADMIN_USERNAME:-$(read_existing ADMIN_USERNAME)}"
 CUR_ADMIN_PW="${ADMIN_PASSWORD:-$(read_existing ADMIN_PASSWORD)}"
 CUR_PROFILES="${COMPOSE_PROFILES-$(read_existing COMPOSE_PROFILES)}"
@@ -118,10 +119,18 @@ CUR_GDOM="${GOOGLE_ALLOWED_DOMAINS:-$(read_existing GOOGLE_ALLOWED_DOMAINS)}"
 CUR_GMAILS="${GOOGLE_ALLOWED_EMAILS:-$(read_existing GOOGLE_ALLOWED_EMAILS)}"
 
 echo "1) 访问地址与监听端口 / Public URL & Bind Port"
-PUBLIC_BASE_URL="$(prompt_val "   对外访问地址 PUBLIC_BASE_URL (如 https://convault.example.com)" "${CUR_URL:-http://localhost:8080}")"
-PUBLIC_BASE_URL="${PUBLIC_BASE_URL%/}"
 CONVAULT_BIND="$(prompt_val "   宿主机绑定地址 CONVAULT_BIND (反代填 127.0.0.1，局域网直连填 0.0.0.0)" "${CUR_BIND:-127.0.0.1}")"
 CONVAULT_PORT="$(prompt_val "   宿主机监听端口 CONVAULT_PORT" "${CUR_PORT:-8080}")"
+if [[ ! "$CONVAULT_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( CONVAULT_PORT > 65535 )); then
+  echo "[!] CONVAULT_PORT 必须是 1 到 65535 的整数。" >&2
+  exit 2
+fi
+# Follow a changed port only for the previous auto-generated localhost URL.
+if [[ -z "$CUR_URL" || "$CUR_URL" == "http://localhost:${PREVIOUS_PORT:-8080}" ]]; then
+  CUR_URL="http://localhost:$CONVAULT_PORT"
+fi
+PUBLIC_BASE_URL="$(prompt_val "   对外访问地址 PUBLIC_BASE_URL (如 https://convault.example.com)" "${PUBLIC_BASE_URL:-$CUR_URL}")"
+PUBLIC_BASE_URL="${PUBLIC_BASE_URL%/}"
 
 echo ""
 echo "2) 初始管理员账号 / Bootstrap Admin Account"
@@ -160,6 +169,7 @@ if [[ -n "${STORAGE_CHOICE:-}" ]]; then
     1|minio|bundled) STORAGE_DEF="1" ;;
     2|external|s3)   STORAGE_DEF="2" ;;
     3|local|disk)    STORAGE_DEF="3" ;;
+    *) echo "[!] --storage 请选择 minio、local 或 s3。" >&2; exit 2 ;;
   esac
 elif [[ "$(lc "$CUR_BLOB_BACKEND")" == "local" || ( -f "$ENV_FILE" && -z "$CUR_BLOB_BACKEND" ) ]]; then
   STORAGE_DEF="3"
@@ -177,7 +187,8 @@ PICKED_STORAGE="$(prompt_val "   选择存储方案 (1=内置 MinIO [优选], 2=
 case "$(lc "$PICKED_STORAGE")" in
   2|external|s3) STORAGE_MODE="external" ;;
   3|local|disk)  STORAGE_MODE="local" ;;
-  *)             STORAGE_MODE="bundled_minio" ;;
+  1|minio|bundled) STORAGE_MODE="bundled_minio" ;;
+  *) echo "[!] 请选择 1、2 或 3。" >&2; exit 2 ;;
 esac
 
 GENERATED_MINIO_PW=0
@@ -312,5 +323,5 @@ fi
 echo "  新用户默认配额: ${USER_QUOTA_MB} MB  |  共享空间默认配额: ${SPACE_QUOTA_MB} MB"
 echo ""
 echo "  下一步启动服务："
-echo "    docker compose up -d --build"
+echo "    docker compose build && docker compose up -d --no-build"
 echo "============================================================"
