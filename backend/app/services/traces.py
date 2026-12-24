@@ -123,6 +123,12 @@ def _extract_meta(
         summary["filename"] = args["filename"][:80]
     if isinstance(args.get("query"), str) and args["query"]:
         summary["query_len"] = len(args["query"])
+    if tool_name == "read_work_attachment":
+        if "section" in res:
+            summary["section_selected"] = True
+        for key in ("attachment_id", "source_seq", "page", "text_offset", "method", "available", "issue"):
+            if isinstance(res.get(key), (str, int, bool)):
+                summary[key] = res[key]
     if tool_name == "list_my_work" and isinstance(res, dict):
         summary["work_items"] = len(res.get("items") or []) if isinstance(res.get("items"), list) else 0
         summary["steward_due"] = len(res.get("steward") or []) if isinstance(res.get("steward"), list) else 0

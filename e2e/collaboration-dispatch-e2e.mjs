@@ -41,10 +41,12 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await mockApi(page, { ...conversationResponses(conversation, [], []), [prefix + '/executors']: { executors: agents },
       [prefix + '/schedules']: { items: [] }, [path]: ov, [path + '/collaboration']: view, [path + '/traces']: traces });
     let attempts = 0;
+    const policies = [];
     let release;
     const held = new Promise(resolve => { release = resolve; });
     await page.route('**' + prefix + '/coordinated-work', async route => {
       attempts++;
+      policies.push(route.request().postDataJSON().allow_rework);
       if (attempts === 1) return route.fulfill({ status: 503, json: { detail: 'retry once' } });
       if (attempts === 3) await held;
       return route.fulfill({ status: 201, json: ov });
@@ -54,16 +56,21 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     const start = button(page, '开始协作');
     async function openTeam() {
       await composer.fill(goal);
-      await button(page, '@ 选择智能体').click();
+      await page.keyboard.insertText('@');
       await button(page.locator('.mention-menu'), '多人协作').click();
+      const policy = page.getByRole('checkbox', { name: /允许协调者将一项/ });
+      assert.equal(await policy.isChecked(), false);
+      if (!attempts) await policy.check();
       await start.click();
     }
     await openTeam();
     await page.getByRole('alert').filter({ hasText: 'retry once' }).waitFor();
     assert.equal(await composer.inputValue(), goal);
-    await start.click();
+    await button(page, '原样重试').click();
+    await page.locator('.progress-trigger').click();
     const line = page.locator('.work-now');
     await line.waitFor();
+    assert.deepEqual(policies, [true, true]);
     assert.equal(await composer.inputValue(), '', 'submitted composer draft should be consumed');
     assert.match(await line.innerText(), /等待.*唤醒回执/);
     const trace = { id: 1, source: 'webhook', tool_name: 'webhook:work_assigned', token_id: 't0',
@@ -163,7 +170,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     });
     await composer.fill('临时输入');
     await openTeam();
-    await line.waitFor();
+    await page.locator('.progress-trigger').waitFor();
     assert.equal(await composer.inputValue(), '');
     await page.reload();
     assert.equal(await composer.inputValue(), expected);

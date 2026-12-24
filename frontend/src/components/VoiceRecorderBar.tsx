@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { tr } from "../i18n";
 import { encodeMonoWav16k } from "../wav";
+import { confirmDialog } from "./Dialog";
 import Icon from "./Icon";
 
 const MIC_STORAGE_KEY = "cv_mic_id";
@@ -50,16 +51,63 @@ function buildVoiceFilename(ext: string): string {
   });
 }
 
-export default function VoiceRecorderBar({
-  onComplete,
-  onCancel,
-  onError,
-}: {
-  onComplete: (file: File) => void;
+function Clip({ file }: { file: File }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    const src = URL.createObjectURL(file);
+    setUrl(src);
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+  return <audio style={{ maxWidth: "100%" }} controls src={url || undefined} aria-label={file.name} />;
+}
+
+type RecorderProps = {
+  onComplete: (files: File[]) => void;
   onCancel: () => void;
   onError: (message: string) => void;
+};
+
+export default function VoiceRecorderBar({ onComplete, onCancel, onError }: RecorderProps) {
+  const [deviceId, setDeviceId] = useState(savedMicId);
+  const [clips, setClips] = useState<File[]>([]);
+  const [error, setError] = useState("");
+  const [elapsed, setElapsed] = useState(0);
+  function segment(file: File, next: string | null, interrupted: boolean, seconds: number) {
+    setElapsed(n => n + seconds);
+    const numbered = new File([file], (clips.length + 1) + "-" + file.name, { type: file.type });
+    const files = [...clips, numbered];
+    if (interrupted) {
+      setClips(files);
+      setError(tr("录音中断，已保留可用片段。"));
+    } else if (next !== null) {
+      setClips(files);
+      setDeviceId(next);
+    } else onComplete(clips.length ? files : [file]);
+  }
+  return <div className="voice-rec-wrap">
+    {clips.length > 0 && <div style={{ maxHeight: "24dvh", overflow: "auto" }}>
+      <div className="small">{tr("已保留 {n} 段，完成后一起添加。", { n: clips.length })}</div>
+      {clips.map((file, i) => <Clip key={i} file={file} />)}
+    </div>}
+    {error ? <div role="alert">{error}
+      <button className="btn" onClick={onCancel}>{tr("放弃录音")}</button>
+      <button className="btn primary" onClick={() => onComplete(clips)}>{tr("完成录音")}</button>
+    </div> : <Capture key={clips.length} elapsed={elapsed} deviceId={deviceId} switching={clips.length > 0} onSegment={segment}
+      onCancel={clips.length ? () => setError(tr("本段已取消，之前的录音仍保留。")) : onCancel} onError={clips.length ? setError : onError} />}
+  </div>;
+}
+
+function Capture({ deviceId, elapsed, switching, onSegment, onCancel, onError }: Omit<RecorderProps, "onComplete"> & {
+  deviceId: string;
+  elapsed: number;
+  switching: boolean;
+  onSegment: (file: File, next: string | null, interrupted: boolean, seconds: number) => void;
 }) {
-  const [deviceId, setDeviceId] = useState<string>(() => savedMicId());
+  const nextDevice = useRef<string | null>(null);
+  const interrupted = useRef(false);
+  const finishing = useRef(false);
+  const started = useRef(0);
+  const onComplete = (file: File) => onSegment(file, nextDevice.current, interrupted.current, Math.round((Date.now() - started.current) / 1000));
   const [activeDeviceId, setActiveDeviceId] = useState<string>("");
   const [activeLabel, setActiveLabel] = useState<string>("");
   const [devices, setDevices] = useState<AudioDevice[]>([]);
@@ -161,7 +209,7 @@ export default function VoiceRecorderBar({
         try {
           stream = await navigator.mediaDevices.getUserMedia(preferred);
         } catch (err) {
-          if (deviceId && err instanceof DOMException && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
+          if (!switching && deviceId && err instanceof DOMException && (err.name === "OverconstrainedError" || err.name === "NotFoundError")) {
             saveMicId("");
             stream = await navigator.mediaDevices.getUserMedia({ audio: true });
           } else {
@@ -174,6 +222,7 @@ export default function VoiceRecorderBar({
         }
 
         const track = stream.getAudioTracks()[0];
+        if (switching) saveMicId(deviceId);
         const trackSettings = track?.getSettings?.();
         setActiveDeviceId(trackSettings?.deviceId ?? deviceId);
         setActiveLabel(track?.label ?? "");
@@ -252,18 +301,23 @@ export default function VoiceRecorderBar({
             ) ?? "";
           try {
             const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
-            recorderRef.current = rec;
             rec.ondataavailable = (ev) => {
-              if (ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
+              if (!cancelled && recorderRef.current === rec && ev.data && ev.data.size > 0) chunksRef.current.push(ev.data);
             };
             rec.onstop = () => {
+              if (cancelled || recorderRef.current !== rec) { cleanup(); return; }
+              if (!finishing.current && rec.state === "inactive") {
+                interrupted.current = true;
+                finish();
+                if (actionRef.current === "discard") return;
+              }
               const mode = actionRef.current;
               const chunks = chunksRef.current;
               chunksRef.current = [];
               const actualMime = (rec.mimeType || mime || "audio/mp4").split(";")[0].trim() || "audio/mp4";
               cleanup();
               if (cancelled || mode !== "finish" || chunks.length === 0) {
-                if (!cancelled && mode === "finish") callbacksRef.current.onCancel();
+                if (mode === "finish") callbacksRef.current.onError(tr("本段未录到音频。"));
                 return;
               }
               const ext =
@@ -277,12 +331,19 @@ export default function VoiceRecorderBar({
               callbacksRef.current.onComplete(new File(chunks, buildVoiceFilename(ext), { type: actualMime }));
             };
             rec.start(250);
+            recorderRef.current = rec;
           } catch {
             /* PCM WAV capture still handles recording */
           }
         }
 
-        startedAt = Date.now();
+        if (!recorderRef.current && !processor) throw new Error(tr("本段未录到音频。"));
+        track?.addEventListener?.("ended", () => {
+          if (cancelled || finishing.current) return;
+          interrupted.current = true;
+          finish();
+        }, { once: true });
+        started.current = startedAt = Date.now();
         setReady(true);
         secTimer = window.setInterval(() => {
           const elapsed = Date.now() - startedAt;
@@ -321,8 +382,11 @@ export default function VoiceRecorderBar({
   }, [deviceId]);
 
   function finish() {
+    if (finishing.current) return;
+    finishing.current = true;
+    setReady(false);
     const pcm = pcmChunksRef.current;
-    if (pcm.length > 0) {
+    if (pcm.length > 0 && (!chunksRef.current.length || pcm.length * 4096 < sampleRateRef.current * MAX_PCM_SECONDS)) {
       actionRef.current = "discard";
       const copy = pcm.slice();
       pcmChunksRef.current = [];
@@ -342,15 +406,17 @@ export default function VoiceRecorderBar({
     }
 
     const rec = recorderRef.current;
-    if (!rec || rec.state === "inactive") {
-      onCancel();
+    if (!rec) {
+      onError(tr("本段未录到音频。"));
       return;
     }
     actionRef.current = "finish";
-    rec.stop();
+    if (rec.state !== "inactive") rec.stop();
   }
 
   function cancel() {
+    if (finishing.current) return;
+    finishing.current = true;
     actionRef.current = "discard";
     pcmChunksRef.current = [];
     const rec = recorderRef.current;
@@ -359,12 +425,15 @@ export default function VoiceRecorderBar({
     onCancel();
   }
 
-  function changeDevice(nextId: string) {
-    saveMicId(nextId);
-    setDeviceId(nextId);
+  async function changeDevice(nextId: string) {
+    if (nextId === activeDeviceId || !ready || finishing.current) return;
+    if (!await confirmDialog({ title: tr("切换麦克风"), body: tr("当前录音会保留为独立片段，完成前不上传。"),
+      confirmLabel: tr("保留本段并换麦"), cancelLabel: tr("继续用原麦") })) return;
+    nextDevice.current = nextId;
+    finish();
   }
 
-  const timeStr = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  const timeStr = `${Math.floor((elapsed + seconds) / 60)}:${String((elapsed + seconds) % 60).padStart(2, "0")}`;
   const selectedDevice = devices.find((d) => d.deviceId === activeDeviceId) ?? devices[0] ?? null;
   const shownMicLabel = shortMicLabel(selectedDevice?.label || activeLabel);
 
@@ -412,7 +481,7 @@ export default function VoiceRecorderBar({
             <span className="voice-mic-label">{shownMicLabel}</span>
             <Icon name="chevron" size={12} className="voice-mic-caret" />
             <select
-              className="voice-mic-native-select"
+              className="voice-mic-native-select" disabled={!ready}
               value={selectedDevice.deviceId}
               onChange={(e) => changeDevice(e.target.value)}
               aria-label={tr("切换麦克风")}

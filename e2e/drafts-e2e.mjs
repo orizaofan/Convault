@@ -164,6 +164,7 @@ try {
   assert((await mcp(a.token, "report_work_progress", { run_id: c2.run_id })).status === 401, "revoked: refused");
   await page.reload();
   await panel.locator(".work-title-row .work-status", { hasText: "Executor access ended" }).waitFor();
+  await panel.locator(".progress-trigger").click();
   const pt = await panel.innerText();
   assert(/Access for .* was revoked or has expired, so it cannot continue/.test(pt) && !/is working on it|In progress/.test(pt.split("\n").slice(0, 6).join(" ")), pt.slice(0, 600));
   await panel.getByRole("button", { name: /Change executor/ }).first().waitFor();

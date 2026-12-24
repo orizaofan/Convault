@@ -306,6 +306,10 @@ def test_two_shared_agents_respect_one_host_across_projects(client, anon):
     blocked = next(i for i, r in enumerate(results) if not r.get("claimed"))
     assert "host" in results[blocked]["error"]
     report(first, 2)
+    old = make_token(client, "Retired executor", [conv["id"]], permissions=PERMS)
+    report(old, 1)
+    assert "host" in claim(jobs[blocked])["error"]
+    assert client.delete(f"/api/tokens/{old['id']}").is_success
     assert claim(jobs[blocked])["claimed"]
 
 

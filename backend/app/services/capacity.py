@@ -241,7 +241,7 @@ def capacity_problem(db: Session, token_id: str, *, lock: bool = False) -> str |
     """None if this executor may start one more attempt now. With lock, claims on the same host are
     serialized until the transaction ends (call before creating the run)."""
     from ..db import get_current_tenant
-    from .agent_access import claim_host, shared_host_usage
+    from .agent_access import claim_host, host_peers, shared_host_usage
 
     row = db.get(ExecutorStatus, token_id)
     host = claim_host(db, token_id, row.host_id if row else None)
@@ -263,8 +263,7 @@ def capacity_problem(db: Session, token_id: str, *, lock: bool = False) -> str |
         if shared is not None:
             on_host, host_limit = shared
         else:
-            peers = db.execute(select(ExecutorStatus.token_id, ExecutorStatus.host_max_concurrent)
-                               .where(ExecutorStatus.host_id == host)).all()
+            peers = host_peers(db, host)
             host_limit = min((x.host_max_concurrent for x in peers if x.host_max_concurrent), default=1)
             on_host = _live_runs(db, [x.token_id for x in peers])
         if on_host >= host_limit:
@@ -355,7 +354,7 @@ def _assigned(db: Session, p: Principal, work_item_id: str, *, lock: bool = Fals
 def assess(settings, p: Principal, work_item_id: str) -> dict[str, Any]:  # noqa: ANN001
     """Read-only: what a task asks and which files it involves (metadata only, nothing downloaded), its declared
     requirements, and whether this executor fits and has a free slot, so it can decide before claiming."""
-    from .work import overview
+    from .work import executor_focus, overview
 
     with session_scope() as db:
         tok, w = _assigned(db, p, work_item_id)
@@ -364,8 +363,19 @@ def assess(settings, p: Principal, work_item_id: str) -> dict[str, Any]:  # noqa
         row = db.get(ExecutorStatus, tok.id)
         reasons = fit(row, w.requirements)
         busy = capacity_problem(db, tok.id) if w.status == "pending" else None
+        # A bridge may summarize this fixed, text-only assignment before the
+        # first model turn. Never infer its type from a user-supplied title.
+        instructions = ov["instructions"]
+        consultation = (
+            w.status == "pending" and not w.current_run_id and not w.latest_result_message_id
+            and not w.requirements and not w.collaboration and not ov["materials"]
+            and not ov.get("safety_notices") and not ov["work_item"].get("risk_signals")
+            and len(instructions) == 1 and instructions[0]["kind"] == "instruction"
+            and instructions[0].get("consultation")
+        )
         return {
-            "work_item": ov["work_item"], "status": w.status,
+            "focus": executor_focus(db, p, ov), "work_item": ov["work_item"], "status": w.status,
+            **({"text_consultation": True} if consultation else {}),
             "instructions": [{k: i[k] for k in ("seq", "kind", "text")} for i in ov["instructions"]],
             "files": [{k: f.get(k) for k in ("attachment_id", "original_name", "size_bytes", "mime")} for f in files],
             "files_total_bytes": sum(f.get("size_bytes") or 0 for f in files),

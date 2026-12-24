@@ -1,8 +1,12 @@
+import PhoneConversationRow from "./PhoneConversationRow";
+import { useTaskPosition } from "./useTaskPosition";
+import { TaskPager, TaskPages, useContinueTasks } from "./ContinueTasks";
 import Brand from "./Brand";
+import { boardMessage } from "./Whiteboard";
 import SlidingGroup from "./SlidingGroup";
 import { FirstSteps } from "./FirstSteps";
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { api, ContinueSection, Conversation, DESIGN_PREVIEW, getActiveSpaceId, SpaceKind, SpaceSummary, spaceHash, WorkSummary, WorkRead, WorkCache } from "../api";
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { api, ApiError, type MemberNotice, ContinueSection, Conversation, DESIGN_PREVIEW, getActiveSpaceId, SpaceKind, SpaceSummary, spaceHash, WorkSummary, WorkRead, WorkCache } from "../api";
 import { listTime } from "../format";
 import { notify } from "./Dialog";
 import Icon from "./Icon";
@@ -11,7 +15,7 @@ import { QrCodeCard, QrScannerModal } from "./QrCode";
 import { HelpButton, openFeatureHelp } from "./FeatureHelp";
 import Menu from "./Menu";
 import UserAvatar from "./UserAvatar";
-import { ACTION_LABEL, conversationStatus, PhaseChip, phaseLine } from "./WorkPanel";
+import { ACTION_LABEL, conversationStatus, PhaseChip, phaseBadge, progressLine, needsMyApproval } from "./WorkPanel";
 import { AgentAvatar, ConversationAvatar } from "./Agent";
 import { locale, localized, setLocale, speakerLabel, tk, tr } from "../i18n";
 import { MOTION_LABEL, MOTION_STATES, type MotionState, setMotionPreview, useAppearance, useMotionPreview } from "../characters/Character";
@@ -19,6 +23,7 @@ import { conversationMotion, taskMotion, type MotionGesture } from "../character
 import { conversationDraftPreview } from "../drafts";
 import { useInstallPrompt } from "../pwa";
 import { isSseLive, notifyDesktop, subscribeEvents } from "../events";
+import { useLatestRefresh } from "../useLatestRefresh";
 import { isPhone, navigate, usePhone } from "../layout";
 
 function roomLabel(sp: SpaceSummary) {
@@ -33,6 +38,7 @@ interface Props {
   activeSpace?: SpaceSummary | null;
   spaces?: SpaceSummary[];
   onClip?: () => void;
+  onInviteProject: (id: number) => void;
   onSelectSpace?: (spaceId: number | null) => void;
   onSpacesChanged?: () => void;
   workCache: WorkCache;
@@ -40,6 +46,7 @@ interface Props {
   onWorkLoaded: WorkRead;
   onGesturesChanged: (g: Record<string, MotionGesture>) => void;
   version: number;
+  messageVersion: number;
   deleted: ReadonlySet<string>; // hidden at once, before the list reloads
   onLoaded: (c: Conversation[]) => void;
   userId?: number | null;
@@ -49,7 +56,7 @@ interface Props {
   onOpenCommandPalette?: () => void;
 }
 
-export default function Sidebar({ activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, loadedWorkConversations, onWorkLoaded, onGesturesChanged, version, deleted, onLoaded, userId = null, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
+export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, loadedWorkConversations, onWorkLoaded, onGesturesChanged, version, messageVersion, deleted, onLoaded, userId = null, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   useEffect(() => {
@@ -102,6 +109,7 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       setNewSpaceDesc("");
       setNewSpaceKind("project");
       onSpacesChanged?.();
+      if (created.kind !== "external_group") onInviteProject(created.id);
       onSelectSpace?.(created.id);
       notify(
         created.kind === "external_group"
@@ -115,9 +123,12 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       setCreatingSpace(false);
     }
   }
+  const [mention, setMention] = useState<MemberNotice | null>(null);
   const [items, setItems] = useState<Conversation[]>([]);
   const [archivedCount, setArchivedCount] = useState(0);
+  const [filterText, setFilterText] = useState("");
   const [q, setQ] = useState("");
+  const composing = useRef(false);
   // If the window becomes one column mid-filter, keep this pane until the user picks a destination.
   const [keepFilteredList, setKeepFilteredList] = useState(false);
   const filterInput = useRef<HTMLInputElement>(null);
@@ -137,19 +148,54 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
     };
   }, []);
   const [mode, setMode] = useState<"conv" | "archived" | "work">("conv");
+  const [revealed, reveal] = useState<string | null>(null);
+  useEffect(() => reveal(null), [mode, phone, q, activeSpace?.id, activeId]);
   const showArchived = mode === "archived";
   const setShowArchived = (v: boolean) => setMode(v ? "archived" : "conv");
-  const [work, setWork] = useState<WorkSummary[] | null>(null); // filtered by name
-  const [sections, setSections] = useState<ContinueSection[] | null>(null); // the default 任务 view
-  const [attention, setAttention] = useState(0);
-  const [listError, setListError] = useState(false);
+  type Matches = Pick<ContinueSection, "items" | "page" | "page_size" | "total">;
+  const [matches, setMatches] = useState<(Matches & { query: string }) | null>(null);
+  const work = matches?.query === q ? matches : null;
+  const searchPage = useRef(1);
+  const { sections, attention, failed: tasksFailed, refresh: loadContinue, showNotice, dismissResults } = useContinueTasks();
+  const [queryError, setListError] = useState(false);
+  const taskTab = mode === "work" && !q;
+  const taskPosition = useTaskPosition(q, mode === "work", q ? work : sections, workCache);
+  useLayoutEffect(() => {
+    searchPage.current = 1;
+    setMatches(null);
+  }, [q]);
+  const listError = taskTab ? tasksFailed : queryError;
   const [loaded, setLoaded] = useState(false);
+  // A cleared filter can still show the previous response while the full list loads.
+  const [unfiltered, setUnfiltered] = useState(false);
+  const chatState = listError ? "error" : showArchived ? "archive" : q ? "filtered"
+    : !loaded || !unfiltered ? "loading" : items.length ? "ready" : "empty";
+  const taskState = listError ? "error" : q ? "filtered" : !sections ? "loading"
+    : sections.some(section => section.items.length) ? "ready" : "empty";
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const listNode = useRef<HTMLElement>(null);
+  const anchor = useRef<{ row: HTMLElement; top: number } | null>(null);
+  const depth = useRef(100);
+  const [appending, setAppending] = useState(false);
   const reqId = useRef(0);
-  // Conversation pagination and the global task snapshot are independent. In particular,
-  // the first conversation request starts after the initial task request on a cold load.
-  const continueReqId = useRef(0);
-  useEffect(() => () => { reqId.current++; continueReqId.current++; }, []);
+  useLayoutEffect(() => {
+    reqId.current++;
+    depth.current = 100;
+    anchor.current = null;
+    setListError(false);
+    setAppending(false);
+    if (listNode.current) listNode.current.scrollTop = 0;
+  }, [mode, q]);
+  useLayoutEffect(() => {
+    const saved = anchor.current;
+    anchor.current = null;
+    if (saved?.row.isConnected && listNode.current) {
+      const delta = saved.row.getBoundingClientRect().top - saved.top;
+      // The anchor itself may have moved to the most recent position.
+      if (Math.abs(delta) < listNode.current.clientHeight) listNode.current.scrollTop += delta;
+    }
+  }, [items]);
+  useEffect(() => () => { reqId.current++; }, []);
   // Only a decision the user must make is surfaced here; routine maintenance is silent.
   // Due work nobody is holding is shown too, quietly: what was observed, not why.
   const [stewardNeeds, setStewardNeeds] = useState(0);
@@ -190,63 +236,75 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
   async function load(cursor?: string) {
     const id = ++reqId.current;
     const requestedAt = performance.now();
-    if (mode === "work" && q.trim()) {
-      // A name filter searches all tasks, newest activity first.
-      const params = new URLSearchParams({ limit: "50", q: q.trim() });
+    if (mode === "work") {
+      if (!q) return;
+      const params = new URLSearchParams({ limit: "50", page: String(searchPage.current), q });
       try {
-        const r = await api<{ items: WorkSummary[] }>("GET", `/api/work-items?${params}`);
-        if (id === reqId.current) { setListError(false); setWork(r.items); onWorkLoaded(r.items, requestedAt); }
-      } catch {
-        if (id === reqId.current) setListError(true);
+        const r = await api<Matches>("GET", `/api/work-items?${params}`);
+        if (id !== reqId.current) return;
+        searchPage.current = r.page ?? 1;
+        setListError(false);
+        setMatches({ ...r, query: q });
+        onWorkLoaded(r.items, requestedAt);
+      } catch (err) {
+        if (id !== reqId.current) return;
+        if (err instanceof ApiError && [401, 403, 404].includes(err.status)) setMatches(null);
+        setListError(true);
       }
       return;
     }
-    if (mode === "work") {
-      await loadContinue(id);
-      return;
+    // Keep the requested depth even if a live update overtakes "Load more".
+    // A fresh cursor chain also drops archived/deleted rows from the older pages.
+    if (cursor) {
+      depth.current = items.length + 100;
+      setAppending(true);
     }
-    const params = new URLSearchParams({ archived: showArchived ? "only" : "exclude", limit: "100" });
-    if (q.trim()) params.set("q", q.trim());
+    const params = new URLSearchParams({ archived: showArchived ? "only" : "exclude" });
+    const checkMentions = activeSpace && !q && !showArchived && !cursor;
+    if (checkMentions) params.set("include_mentions", "true");
+    if (q) params.set("q", q);
     if (cursor) params.set("cursor", cursor);
     try {
-      const r = await api<{ items: Conversation[]; next_cursor: string | null; archived_count?: number }>("GET", `/api/conversations?${params}`);
-      if (id !== reqId.current) return;
-      const next = cursor ? [...items, ...r.items] : r.items;
+      const next = cursor ? [...items] : [];
+      let r: { mention?: MemberNotice | null; items: Conversation[]; next_cursor: string | null; archived_count?: number };
+      do {
+        params.set("limit", String(Math.min(200, depth.current - next.length)));
+        r = await api<typeof r>("GET", `/api/conversations?${params}`);
+        if (id !== reqId.current) return;
+        if (params.has("include_mentions")) {
+          setMention(r.mention ?? null);
+          params.delete("include_mentions");
+        }
+        next.push(...r.items);
+        if (!r.next_cursor || !r.items.length) break;
+        params.set("cursor", r.next_cursor);
+      } while (next.length < depth.current);
+      const nav = listNode.current;
+      if (!cursor && nav && nav.scrollTop > 0) {
+        const rect = nav.getBoundingClientRect();
+        const row = document.elementFromPoint(rect.x + rect.width / 2, rect.top + 12)?.closest<HTMLElement>(".conv-item");
+        if (row && nav.contains(row)) anchor.current = { row, top: row.getBoundingClientRect().top };
+      }
       setListError(false);
       setLoaded(true);
+      setUnfiltered(!showArchived && !q);
       setItems(next);
       setNextCursor(r.next_cursor);
       if (typeof r.archived_count === "number") setArchivedCount(r.archived_count);
       onLoaded(next);
     } catch {
       if (id === reqId.current) setListError(true);
+    } finally {
+      if (id === reqId.current) setAppending(false);
     }
   }
 
-  // What needs the user, what arrived, what is moving (services/work.py continue_list). Also feeds the
-  // quiet count on the 任务 tab, so it is refreshed whichever list is shown.
-  async function loadContinue(listId = reqId.current) {
-    const id = ++continueReqId.current;
-    const requestedAt = performance.now();
-    try {
-      const r = await api<{ sections: ContinueSection[]; attention: number }>("GET", "/api/work-items/continue");
-      if (id !== continueReqId.current) return;
-      setAttention(r.attention);
-      if (mode === "work" && listId === reqId.current) setListError(false);
-      setSections(r.sections);
-      onWorkLoaded(r.sections.flatMap(s => s.items), requestedAt, "continue");
-    } catch {
-      if (mode === "work" && id === continueReqId.current && listId === reqId.current) setListError(true);
-    }
-  }
   const lastRefreshAt = useRef(0);
+  const lastTaskRefreshAt = useRef(0);
   useEffect(() => {
-    if (mode !== "work") {
-      lastRefreshAt.current = Date.now();
-      loadContinue();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, mode]);
+    lastTaskRefreshAt.current = Date.now();
+    loadContinue();
+  }, [version, loadContinue]);
 
   useEffect(() => {
     const t = setTimeout(() => {
@@ -255,15 +313,26 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
     }, q ? 200 : 0);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, mode, version]);
+  }, [q, mode, version, messageVersion]);
 
-  // Counts change from outside too (a Recorder agent, IM ingestion, phone uploads). SSE pushes
-  // updates immediately (<200ms); fallback polling relaxes to 60s while SSE is live.
+  // Keep the subscription and any queued work event alive when switching tabs or typing a
+  // filter. The scheduled read still needs the latest list, rather than the one that saw the event.
+  const currentList = useRef({ load, filteringTasks: false });
+  useLayoutEffect(() => { currentList.current = { load, filteringTasks: mode === "work" && !!q }; });
+  const refreshList = useLatestRefresh();
+
+  // Batch external updates from SSE. The fallback poll relaxes to 60s while live.
   useEffect(() => {
-    const tick = () => {
+    // An older response is still useful when a stream is faster than the
+    // connection. Apply it, then read the most recent state once.
+    const updateList = () => void refreshList(() => {
       lastRefreshAt.current = Date.now();
-      load();
-      if (mode !== "work") loadContinue();
+      return currentList.current.load();
+    });
+    const tick = () => {
+      updateList();
+      lastTaskRefreshAt.current = Date.now();
+      loadContinue();
     };
     let lastTick = Date.now();
     const t = setInterval(() => {
@@ -280,37 +349,51 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       tick();
     };
     let sseSoon: ReturnType<typeof setTimeout> | undefined;
+    let lastEventAt = 0;
+    let lastTaskEventAt = 0;
     const unsub = subscribeEvents((ev) => {
+      if (ev.kind === "mention") {
+        updateList();
+        return;
+      }
       if (ev.kind !== "conversation" && ev.kind !== "message" && ev.kind !== "work") return;
-      const eventAt = Date.now();
-      clearTimeout(sseSoon);
+      lastEventAt = Date.now();
+      // A plain post cannot change a task. Preserve any work/edits in this batch
+      // and keep the independent fallback poll even during continuous chat.
+      if (ev.kind !== "message" || ev.action !== "posted" || ev.work_item_id) lastTaskEventAt = lastEventAt;
+      if (sseSoon !== undefined) return;
       sseSoon = setTimeout(() => {
-        // Skip only when a refresh already started after this event arrived (it will include the change).
-        if (lastRefreshAt.current > eventAt) return;
-        lastTick = Date.now();
-        tick();
-      }, 150);
+        sseSoon = undefined;
+        if (lastTaskEventAt && lastTaskRefreshAt.current <= lastTaskEventAt) {
+          lastTaskRefreshAt.current = lastTick = Date.now();
+          loadContinue();
+        }
+        const relevantAt = currentList.current.filteringTasks ? lastTaskEventAt : lastEventAt;
+        if (lastRefreshAt.current <= relevantAt) updateList();
+        lastTaskEventAt = 0;
+      }, Math.max(150, lastRefreshAt.current + 350 - Date.now()));
     });
     // Task status is re-read on navigation too, so a row never lags behind the inspector just opened
     // (QA-01): quick successive navigations make one request, after the last of them.
     let soon: ReturnType<typeof setTimeout> | undefined;
     const onNavigate = () => {
-      if (mode === "work" && q.trim()) return;
+      if (currentList.current.filteringTasks) return;
       clearTimeout(soon);
       soon = setTimeout(() => loadContinue(), 300);
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
     window.addEventListener("hashchange", onNavigate);
     return () => {
       clearInterval(t);
       unsub();
       clearTimeout(sseSoon);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
       window.removeEventListener("hashchange", onNavigate);
       clearTimeout(soon);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, mode]);
+  }, [loadContinue, refreshList]);
 
   // Tab title unread badge + optional browser desktop notification when a task needs attention while hidden.
   const prevAttention = useRef<number | null>(null);
@@ -320,16 +403,18 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       document.title = document.hidden && attention > 0 ? `(${attention}) ${baseTitle}` : baseTitle;
     };
     syncTitle();
+    let notice: Notification | undefined;
     if (prevAttention.current !== null && attention > prevAttention.current && document.hidden) {
-      notifyDesktop(
+      notice = notifyDesktop(
         "Convault",
-        tr("{n} 件事需要你处理（智能体提问或新结果已交付）", { n: attention }),
+        tr("{n} 件事需要你处理", { n: attention }),
         spaceHash("#/"),
       );
     }
     prevAttention.current = attention;
     document.addEventListener("visibilitychange", syncTitle);
     return () => {
+      notice?.close();
       document.removeEventListener("visibilitychange", syncTitle);
       document.title = baseTitle;
     };
@@ -357,8 +442,23 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
     }
   }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
   const tasksByConv = new Map<string, WorkSummary[]>();
-  for (const { item: w } of Object.values(workCache)) tasksByConv.set(w.conversation_id, [...(tasksByConv.get(w.conversation_id) ?? []), w]);
-  const currentTask = (w: WorkSummary) => workCache[w.work_item_id]?.item ?? w;
+  for (const { item: w } of Object.values(workCache)) {
+    if (!showNotice(w)) continue;
+    const tasks = tasksByConv.get(w.conversation_id);
+    if (tasks) tasks.push(w);
+    else tasksByConv.set(w.conversation_id, [w]);
+  }
+  const currentTask = (w: WorkSummary) => {
+    const current = workCache[w.work_item_id]?.item;
+    if (!current || current === w) return w;
+    // Detail reads omit list-only fields. Keep them for the same revision only.
+    if (current.action === undefined && current.updated_at === w.updated_at &&
+        current.phase?.code === w.phase?.code && current.latest_result_message_id === w.latest_result_message_id) {
+      return { ...w, ...current };
+    }
+    return w.grouped_results && current.latest_result_message_id === w.latest_result_message_id
+      ? { ...current, grouped_results: w.grouped_results } : current;
+  };
   useEffect(() => {
     const globalTasks = new Set((sections ?? []).flatMap(s => s.items.map(w => w.work_item_id)));
     for (const { item: w } of Object.values(workCache)) {
@@ -411,6 +511,8 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
     <div className="space-switcher" ref={spaceMenuRef}>
       <button
         type="button"
+        data-phone-action="space"
+        data-space-id={activeSpace?.id ?? "personal"}
         className={`space-switcher-btn${activeSpace ? " is-shared" : ""}`}
         title={activeSpace?.kind === "external_room"
           ? [roomLabel(activeSpace), activeSpace.name, activeSpace.room_owner].filter(Boolean).join(" · ") : undefined}
@@ -498,11 +600,15 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
                   navigate("#/settings/space/invite");
                   return;
                 }
+                if (activeSpace.kind !== "external_room") {
+                  onInviteProject(activeSpace.id);
+                  return;
+                }
                 setSpaceQrBusy(true);
                 try {
                   const res = await api<{ url: string }>(`POST`, `/api/spaces/${activeSpace.id}/invites`, {
-                    role: activeSpace.kind === "external_room" ? "viewer" : "member",
-                    max_uses: activeSpace.kind === "external_room" ? 1 : 5,
+                    role: "viewer",
+                    max_uses: 1,
                     expires_in_hours: 168,
                     note: "",
                   });
@@ -515,7 +621,7 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
               }}
             >
               <Icon name="qr" size={15} />
-              <span className="space-menu-label">{activeSpace.kind === "external_room" ? tr("邀请他人查看工作区") : activeSpace.kind === "external_group" ? tr("外部成员入组码") : tr("空间邀请二维码…")}</span>
+              <span className="space-menu-label">{activeSpace.kind === "external_room" ? tr("邀请他人查看工作区") : activeSpace.kind === "external_group" ? tr("外部成员入组码") : tr("邀请同事")}</span>
             </button>
           )}
           <button
@@ -570,11 +676,21 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       <div className="input-icon">
         <Icon name="search" size={16} />
         <input
+          data-phone-action="filter"
           ref={filterInput}
           type="search"
           placeholder={mode === "work" ? tr("筛选任务") : tr("筛选会话")}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
+          value={filterText}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={(e) => {
+            composing.current = false;
+            setFilterText(e.currentTarget.value);
+            setQ(e.currentTarget.value.trim());
+          }}
+          onChange={(e) => {
+            setFilterText(e.target.value);
+            if (!composing.current) setQ(e.target.value.trim());
+          }}
           onFocus={() => setKeepFilteredList(true)}
           onBlur={(e) => {
             // A dialog temporarily owns focus. Keep its opener available if the viewport changes.
@@ -583,8 +699,8 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
           aria-label={mode === "work" ? tr("按名称筛选任务") : tr("搜索会话名称")}
         />
       </div>
-      {q.trim() && (
-        <a className="small search-all" href={spaceHash(`#/search?${new URLSearchParams({ q: q.trim() })}`)}>{tr("在消息、文件和会话说明中搜索「{v}」›", { v: q.trim() })}</a>
+      {q && (
+        <a className="small search-all" data-phone-part="search-all" href={spaceHash(`#/search?${new URLSearchParams({ q })}`)}>{tr("在消息、文件和会话说明中搜索「{v}」›", { v: q })}</a>
       )}
     </div>
   );
@@ -592,6 +708,8 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
   return (
     <aside
       className="sidebar"
+      data-phone-navigation={phone ? "1" : undefined}
+      data-account-name={phone && !activeSpace ? username : undefined}
       data-keep-filtered-list={keepFilteredList || undefined}
       onClick={(event) => {
         // An ordinary click on the current conversation won't dispatch a hashchange.
@@ -605,7 +723,9 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
           <div className="sidebar-mobile-lead">
             <Menu
               label={tr("账户：{username}", { username })}
+              phoneMenu="account"
               className="mobile-account-menu"
+              sheet
               align="start"
               placement="below"
               triggerClassName="mobile-account-btn"
@@ -630,15 +750,15 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
             </button>
           )}
           {phone && onClip && (
-            <button type="button" className="icon-btn" title={tr("剪藏网页")} aria-label={tr("剪藏网页")} onClick={onClip}>
+            <button type="button" className="icon-btn" data-phone-action="clip" title={tr("剪藏网页")} aria-label={tr("剪藏网页")} onClick={onClip}>
               <Icon name="globe" />
             </button>
           )}
-          <a className="icon-btn" href={spaceHash("#/search")} title={tr("搜索消息、文件和会话")} aria-label={tr("搜索")}>
+          <a data-phone-action="search" className="icon-btn" href={spaceHash("#/search")} title={tr("搜索消息、文件和会话")} aria-label={tr("搜索")}>
             <Icon name="search" />
           </a>
           {/* Phones: 新建会话 sits here instead of the full-width row, as in the Claude app. */}
-          <button type="button" className="icon-btn new-conv-head" disabled={activeSpace?.archived || activeSpace?.role === "viewer"} title={tr("新建会话")} aria-label={tr("新建会话")} onClick={() => navigate("#/new")}>
+          <button type="button" data-phone-action="create" className="icon-btn new-conv-head" disabled={activeSpace?.archived || activeSpace?.role === "viewer"} title={tr("新建会话")} aria-label={tr("新建会话")} onClick={() => navigate("#/new")}>
             <Icon name="plus" />
           </button>
         </div>
@@ -747,7 +867,7 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
             <QrCodeCard
               value={spaceQr.url}
               title={activeSpace.name}
-              subtitle={activeSpace.kind === "external_room" ? tr("仅限一人使用，接受后可查看本工作区全部会话和文件。") : tr("7 天内有效 · 可供 5 位成员扫码加入")}
+              subtitle={tr("仅限一人使用，接受后可查看本工作区全部会话和文件。")}
               size={196}
             />
           </div>
@@ -756,23 +876,29 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       {searchBox}
       {listError && <div className="list-empty" role="alert">
         {mode === "work" ? tr("暂时无法更新任务列表。") : tr("暂时无法更新会话列表。")}{" "}
-        <button className="link-btn" onClick={() => void load()}>{tr("重试")}</button>
+        <button className="link-btn" onClick={() => taskTab ? loadContinue() : void load()}>{tr("重试")}</button>
       </div>}
       <SlidingGroup className="list-tabs" label={tr("会话列表")} selected={mode === "work" ? 1 : 0}>
-        <button className={mode !== "work" ? "active" : ""} aria-pressed={mode !== "work"} onClick={() => setShowArchived(false)}>{tr("会话")}</button>
-        <button className={mode === "work" ? "active" : ""} aria-pressed={mode === "work"} onClick={() => setMode("work")} aria-label={tr("任务")} title={attention ? tr("{attention} 项需要你处理", { attention }) : undefined}>
+        <button data-phone-action="chats" className={mode !== "work" ? "active" : ""} aria-pressed={mode !== "work"} onClick={() => setShowArchived(false)}>{tr("会话")}</button>
+        <button data-phone-action="tasks" data-attention={attention} className={mode === "work" ? "active" : ""} aria-pressed={mode === "work"} onClick={() => setMode("work")} aria-label={tr("任务")} title={attention ? tr("{attention} 项需要你处理", { attention }) : undefined}>
           {tr("任务")}{attention > 0 && <span className="tab-count" aria-hidden>{attention}</span>}
         </button>
       </SlidingGroup>
       {mode === "work" && (
-        <nav className="conv-list work-list" aria-label={q ? tr("匹配的任务") : tr("继续工作")}>
+        <nav {...taskPosition} data-phone-list="tasks" data-list-state={taskState} className="conv-list work-list" aria-label={q ? tr("匹配的任务") : tr("继续工作")}>
           {q ? (
             <>
-              {!listError && work && work.length === 0 && <div className="list-empty">{tr("没有匹配的任务")}</div>}
-              {work?.map((w) => <TaskRow key={w.work_item_id} w={currentTask(w)} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />)}
+              {!listError && !work && <div className="list-empty" role="status">{tr("加载中…")}</div>}
+              {!listError && work && work.items.length === 0 && <div className="list-empty">{tr("没有匹配的任务")}</div>}
+              {work?.items.map((w) => <TaskRow key={w.work_item_id} w={currentTask(w)} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />)}
+              {work && <TaskPager {...work} onPage={page => {
+                searchPage.current = page;
+                void load();
+              }} />}
             </>
           ) : (
             <>
+              {!listError && !sections && <div className="list-empty" role="status">{tr("加载中…")}</div>}
               {!listError && sections && sections.every((x) => x.items.length === 0) && <div className="list-empty">{tr("暂无任务")}</div>}
               {sections
                 ?.filter((x) => x.items.length > 0)
@@ -780,11 +906,12 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
                   <section key={x.key} className="work-section" aria-label={SECTION_LABEL[x.key]}>
                     <h4 className="work-section-head">
                       {SECTION_LABEL[x.key]}
-                      <span className="muted"> {x.items.length}</span>
+                      <span className="muted"> {x.total ?? x.items.length}</span>
                     </h4>
                     {x.items.map((w) => (
-                      <TaskRow key={w.work_item_id} w={currentTask(w)} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />
+                      <TaskRow key={w.work_item_id} w={currentTask(w)} recent={x.key === "recent"} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />
                     ))}
+                    <TaskPages section={x} />
                   </section>
                 ))}
             </>
@@ -801,7 +928,13 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
       )}
       {/* With no open conversation, two recent companions keep the list alive. Their
           independent gaze/blink timers stagger the gestures; task states retain priority. */}
-      <nav className="conv-list" hidden={mode === "work"}>
+      <nav ref={listNode} data-phone-list="chats" data-list-state={chatState} className="conv-list" hidden={mode === "work"} onScroll={() => { if (revealed) reveal(null); }}>
+        {activeSpace && !q && !showArchived && mention && !deleted.has(mention.conversation_id) && (
+          <a className="member-notice" href={spaceHash(`#/c/${mention.conversation_id}/m/${mention.seq}`)}>
+            <span>{tr("{name} 提到了你", { name: mention.author_name })}{mention.count > 1 && ` · ${mention.count}`}</span>
+            <span className="muted small">{mention.title} · #{mention.seq}</span>
+          </a>
+        )}
         {showArchived && (
           <div className="archived-list-head">
             <button type="button" className="link-btn small archived-back" onClick={() => setShowArchived(false)}>
@@ -815,22 +948,42 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
         {phone && loaded && !listError && !q && !showArchived && !activeSpace && !items.length &&
           <FirstSteps onSpace={() => setCreateSpaceOpen(true)} />}
         {items.filter((c) => !deleted.has(c.id)).map((c, index) => {
-          const badge = conversationStatus(tasksByConv.get(c.id) ?? []);
-          const auto = conversationMotion(tasksByConv.get(c.id) ?? [], gestures[c.id]?.state);
+          // Detail reads can still populate the task cache while browsing the archive.
+          const quiet = showArchived || c.archived;
+          const tasks = quiet ? [] : tasksByConv.get(c.id) ?? [];
+          const readOnly = activeSpace?.archived || activeSpace?.role === "viewer";
+          const badge = conversationStatus(tasks, readOnly);
+          const auto = conversationMotion(tasks, quiet ? undefined : gestures[c.id]?.state);
           const shown: MotionState = preview?.target === c.id ? preview.state : auto.state;
           const draft = c.id !== activeId ? conversationDraftPreview(c.id) : null;
-          return (
+          const link = (
             <a
               key={c.id}
               href={spaceHash(`#/c/${c.id}`)}
+              onClick={e => {
+                if (!e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) dismissResults(tasks);
+              }}
               className={`conv-item ${c.id === activeId ? "active" : ""}`}
+              data-conversation-id={c.id}
+              data-private={c.private || undefined}
+              data-message-count={c.message_count}
+              data-file-count={c.attachment_count}
               aria-current={c.id === activeId ? "page" : undefined}
               title={tr("{message_count} 条消息{v}{v2}", { message_count: c.message_count, v: c.attachment_count ? tr(" · {attachment_count} 个文件", { attachment_count: c.attachment_count }) : "", v2: c.created_via === "im" ? " · IM" : "" })}
             >
               <ConversationAvatar id={c.id} size={36} state={shown} live={shown !== "idle" || c.id === activeId || (!activeId && index < 2)} priority={preview?.target === c.id ? 9 : c.id === activeId ? 4 + auto.priority : auto.priority + (gestures[c.id] ? 2 : 0)} />
               <div className="conv-meta">
                 <div className="conv-top">
-                  <span className="conv-title">{c.title}</span>
+                  <span className="conv-title" data-phone-preview="title">{c.title}</span>
+                  {badge && (
+                    <span className={`conv-work-pill ${badge.tone}`} title={badge.line}>
+                      <PhaseChip w={badge.item} readOnly={readOnly} />
+                      {badge.alsoRunning > 0 && <span className="conv-also" title={tr("另有 {n} 项进行中", { n: badge.alsoRunning })}>
+                        <span aria-hidden>+{badge.alsoRunning}</span>
+                        <span className="sr-only">{tr("另有 {n} 项进行中", { n: badge.alsoRunning })}</span>
+                      </span>}
+                    </span>
+                  )}
                   {c.private && !activeSpace && (
                     <span className="conv-private" title={tr("私密")}>
                       <Icon name="lock" size={13} />
@@ -839,16 +992,6 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
                   )}
                 </div>
                 <span className="conv-time">{listTime(c.last_message_at ?? c.updated_at)}</span>
-                {badge && (
-                  <div className="conv-state" title={badge.line}>
-                    <span className={`conv-work-pill ${badge.tone}`}>
-                      {badge.tone === "attention" && <span className="conv-work-mark" aria-hidden>!</span>}
-                      {badge.tone === "running" && <span className="live-dot" aria-hidden />}
-                      {badge.label}
-                    </span>
-                    {badge.alsoRunning > 0 && <span className="conv-also">{tr("另有 {n} 项进行中", { n: badge.alsoRunning })}</span>}
-                  </div>
-                )}
                 <div className="conv-sub">
                   {draft ? (
                     <>
@@ -862,9 +1005,14 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
               </div>
             </a>
           );
+          return phone ? (
+            <PhoneConversationRow key={c.id} id={c.id} title={c.title} open={revealed === c.id} reveal={reveal}>
+              {link}
+            </PhoneConversationRow>
+          ) : link;
         })}
         {nextCursor && (
-          <button className="btn small block" onClick={() => load(nextCursor)}>{tr("加载更多")}</button>
+          <button className="btn small block" disabled={appending} onClick={() => load(nextCursor)}>{appending ? tr("加载中…") : tr("加载更多")}</button>
         )}
       </nav>
       {(!phone || (DESIGN_PREVIEW && appearance.demo)) && (
@@ -901,6 +1049,8 @@ export default function Sidebar({ activeId, onClip, activeSpace = null, spaces =
 
 export const SECTION_LABEL: Record<ContinueSection["key"], string> = localized({
   needs_you: tk("需要你回答"),
+  approvals: tk("需要你放行"),
+  reviews: tk("需要你核对"),
   new_results: tk("新结果"),
   additions: tk("补充待处理"),
   in_motion: tk("进行中与等待"),
@@ -908,45 +1058,79 @@ export const SECTION_LABEL: Record<ContinueSection["key"], string> = localized({
 });
 const EXCERPT_LABEL: Record<string, string> = localized({ question: tk("问题"), addition: tk("补充"), result: tk("结果"), progress: tk("进展") });
 
+// Preserve a short distinguishing suffix without changing the accessible title.
+function TaskTitle({ title }: { title: string }) {
+  const tail = title.match(/(?:\s*[·•｜|—–]\s*[^·•｜|—–]{1,10}|\s+[-–]\s+.{1,10}|\s*(?:第[一二三四五六七八九十0-9]+[版轮期]|[vV]\d+(?:\.\d+)*|[（(【][^）)】]{1,8}[）)】]))$/u);
+  return tail && tail.index ? (
+    <span className="conv-title task-title-split" data-phone-preview="title" title={title}>
+      <span>{title.slice(0, tail.index)}</span><span>{tail[0]}</span>
+    </span>
+  ) : <span className="conv-title" data-phone-preview="title" title={title}>{title}</span>;
+}
+
 /** A task as one compact row: title, status, the record that matters, and the next step. */
-export function TaskRow({ w, active }: { w: WorkSummary; active: boolean }) {
+export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active: boolean; recent?: boolean }) {
+  const { answer } = useContinueTasks();
+  const canAnswer = answer && w.action === "answer" && w.status === "waiting_for_user"
+    && w.excerpt?.kind === "question" && w.excerpt.message_id;
   // Waiting states say why; the others show the stored record that matters (question, addition, result).
   const why = w.phase && ["stalled", "executor_revoked", "unassigned", "waiting_capability", "owner_paused", "awaiting_agent_owner", "waiting_dependency", "executor_unavailable", "waiting_capacity", "waiting_executor", "waiting_claim"].includes(w.phase.code);
   const ex = why ? null : w.excerpt;
-  const line = w.phase ? phaseLine(w.phase, w.executor?.name, w.excerpt?.round) : null;
-  return (
-    <a href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-      {w.executor ? <AgentAvatar seed={w.executor.token_id} size={30} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} /> : <span className="agent-avatar empty" aria-hidden />}
+  const line = w.phase ? progressLine(w, !answer) : null;
+  const action = needsMyApproval(w, !answer) ? "approve_execution" :
+    !answer || w.action === "approve_execution" ? (w.action === "open_result" ? "open_result" : "follow") : w.action;
+  const compact = recent && ex?.kind === "result" && w.phase?.code === "delivered" && !w.phase.new_result && !w.outstanding_inputs;
+  const details = (
+    <a data-task-id={w.work_item_id} title={line ?? undefined} href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
+      {w.executor && <AgentAvatar seed={w.executor.token_id} size={25} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
       <div className="conv-meta">
         <div className="conv-top">
-          <span className="conv-title">{w.title}</span>
+          <TaskTitle title={w.title} />
+          <PhaseChip w={w} readOnly={!answer} variant="list" />
         </div>
         <span className="conv-time">{listTime(w.updated_at)}</span>
         <div className="conv-sub">
-          <PhaseChip w={w} />
           <span className="work-row-where">
+            {why && <span aria-hidden="true">{phaseBadge(w, !answer)[0]} · </span>}
             {w.executor?.name ?? tr("未指定执行者")} · {w.conversation_title}
           </span>
         </div>
-        {ex ? (
-          <div className="work-row-excerpt">
+        {ex && (
+          <div className={compact ? "work-row-excerpt compact" : "work-row-excerpt"}>
             <span className="muted">{ex.kind === "result" && ex.round ? tr("第 {round} 轮", { round: ex.round }) : EXCERPT_LABEL[ex.kind]}{tr("：")}</span>
             {ex.text || (ex.files ? tr("{files} 个文件", { files: ex.files }) : "")}
           </div>
-        ) : (
-          line && <div className="work-row-excerpt muted">{line}</div>
         )}
-        {w.action && <span className="work-row-action">{ACTION_LABEL[w.action]} ›</span>}
+        {action && !canAnswer && <span className="sr-only">
+          {ACTION_LABEL[action]}
+          {w.phase?.code === "additions_pending" && w.phase.new_result && <> · {tr("新结果")}</>}
+        </span>}
       </div>
     </a>
   );
+  if (w.grouped_results?.length) return <div className="grouped-deliveries">
+    {details}
+    <details>
+      <summary>{tr("另有 {n} 份分工交付", { n: w.grouped_results.length })}</summary>
+      {w.grouped_results.map(b => <a key={b.work_item_id} href={spaceHash(`#/c/${w.conversation_id}/w/${b.work_item_id}`)}>
+        {b.title}
+      </a>)}
+    </details>
+  </div>;
+  if (!canAnswer) return details;
+  return <div className="answer-task">
+    {details}
+    <button type="button" className="btn small" onClick={() => answer(w)}>{tr("回答")}</button>
+  </div>;
 }
 
 // The latest speaker and what they said (or sent), so a conversation can be recognised before opening it.
 function lastLine(c: Conversation): string {
   const m = c.last_message;
   if (!m) return tr("还没有消息");
-  const what = m.text || (m.file_count ? tr("发送了 {file_count} 个文件", { file_count: m.file_count }) : tr("（无文字）"));
+  const board = boardMessage(m.text);
+  const what = board ? `${tr("白板")} · ${board.name}` :
+    m.text || (m.file_count ? tr("发送了 {file_count} 个文件", { file_count: m.file_count }) : tr("（无文字）"));
   return tr("{speaker}：{what}", { speaker: speakerLabel(m.speaker), what });
 }
 

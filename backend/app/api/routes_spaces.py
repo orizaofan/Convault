@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..security.auth import Principal, require_user
 from ..services import spaces as space_svc
@@ -51,6 +51,7 @@ class MemberRoleIn(BaseModel):
 
 
 class SpaceInviteIn(BaseModel):
+    include_signup: bool = False
     role: str = Field(default="member", pattern="^(admin|member|viewer|external)$")
     offer_my_agents: bool = False
     require_agents: bool = False
@@ -84,10 +85,10 @@ def create_space(body: SpaceCreateIn, request: Request, p: Principal = Depends(r
 
 
 @router.get("/api/spaces/{space_id}")
-def get_space(space_id: int, p: Principal = Depends(require_user)):
+def get_space(space_id: int, members_only: bool = False, p: Principal = Depends(require_user)):
     assert p.user_id is not None
     try:
-        return space_svc.get_space_detail(space_id, p.user_id)
+        return space_svc.get_space_detail(space_id, p.user_id, members_only=members_only)
     except space_svc.NotFound as e:
         return JSONResponse({"detail": str(e), "code": "space_not_found"}, status_code=404)
     except (space_svc.SpaceFull, space_svc.SpaceInviteGone, space_svc.SpacePermissionDenied) as e:
@@ -174,6 +175,7 @@ def create_space_invite(space_id: int, body: SpaceInviteIn, request: Request, p:
             role=body.role,
             max_uses=body.max_uses,
             expires_in_hours=body.expires_in_hours,
+            include_signup=body.include_signup,
             offer_my_agents=body.offer_my_agents,
             require_agents=body.require_agents,
             note=body.note,
@@ -203,11 +205,21 @@ def preview_space_invite(secret: str):
         raise _translate_space_error(e) from None
 
 
+class AcceptSpaceInviteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    space_id: int | None = Field(default=None, strict=True, gt=0)
+
+
 @router.post("/api/space-invites/{secret}/accept")
-def accept_space_invite(secret: str, request: Request, p: Principal = Depends(require_user)):
+def accept_space_invite(secret: str, request: Request, body: AcceptSpaceInviteIn | None = None,
+                        p: Principal = Depends(require_user)):
     assert p.user_id is not None
+    # Old clients send no body or {}. A supplied target is an assertion only.
+    if request.query_params or (body and "space_id" in body.model_fields_set and body.space_id is None):
+        raise HTTPException(status_code=400, detail="请核对邀请中的项目空间 / Invalid invitation target")
     try:
-        return space_svc.accept_invite(secret, p.user_id, settings=settings_of(request))
+        return space_svc.accept_invite(secret, p.user_id, settings=settings_of(request),
+                                       expected_space_id=body.space_id if body else None)
     except (space_svc.SpaceFull, space_svc.SpaceInviteGone, space_svc.SpacePermissionDenied) as e:
         raise _translate_space_error(e) from None
 

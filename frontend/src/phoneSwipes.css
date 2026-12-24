@@ -1,0 +1,203 @@
+/* Keep the same breakpoint as PHONE_QUERY in layout.ts. */
+.swipe-quote-cue { display: none; }
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  /* A row of references stays one line high even with the keyboard open.
+     Only the row scrolls. The first quote remains the primary reply. */
+  .composer .quote-bar { padding: 3px 6px; gap: 2px; border-radius: 16px; }
+  .quote-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    min-width: 0;
+  }
+  .quote-chip:only-child,
+  .quote-chip-jump { flex: 1 1 auto; min-width: 0; }
+  .quote-chip-jump > .mono { flex: none; white-space: nowrap; }
+  .quote-chip-jump > .icon { flex: none; color: var(--accent); }
+  .quote-chip-who { max-width: 4em; }
+  .quote-chip:only-child .quote-chip-who { max-width: 3.5em; }
+  .quote-chip .quote-chip-text { min-width: 0; text-align: start; }
+  .quote-chip:only-child .quote-chip-text { flex: 1; max-width: none; }
+  .quote-chip-jump,
+  .quote-chip button.primary-source,
+  .quote-bar-head button.quote-bar-title,
+  .scroll-bottom-btn.return-draft { min-height: 44px; }
+  .quote-chip .quote-chip-rm { width: 44px; min-height: 44px; }
+  .quote-chip:not(:only-child) {
+    flex: none;
+    max-width: 94%;
+  }
+  .quote-chip:has(.primary-source) .quote-material { max-width: 27%; }
+  .quote-chip:has(.quote-material) .quote-chip-jump { min-width: 4.5em; }
+  .quote-chip:focus-within { border-color: var(--accent); }
+  .quote-chip :focus-visible { outline-offset: -3px; }
+
+  /* The iPhone bridge also handles gestures that start on links and images. */
+  .quote-chip:is([data-quote-feedback], [data-cv-quoted]) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+  }
+  .quote-chip:is([data-quote-feedback="repeat"], [data-cv-quoted="repeat"]) .quote-chip-jump {
+    position: relative;
+  }
+  .quote-chip:is([data-quote-feedback="repeat"], [data-cv-quoted="repeat"]) .quote-chip-jump::after {
+    content: "Already quoted";
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+    color: var(--accent);
+    pointer-events: none;
+  }
+  html:lang(zh) .quote-chip:is([data-quote-feedback="repeat"], [data-cv-quoted="repeat"]) .quote-chip-jump::after {
+    content: "已引用";
+  }
+
+  .phone-row {
+    position: relative;
+    overflow: clip;
+    touch-action: pan-y pinch-zoom;
+    --reveal: 0px;
+  }
+  .phone-row[data-open] { --reveal: -128px; }
+  /* Keep the start of the title visible, even when all the actions are open. */
+  .phone-row-front {
+    display: flex;
+    width: calc(100% + var(--reveal) + var(--drag, 0px));
+    transition: width 180ms ease-out;
+  }
+  .phone-row:is([data-drag], [data-open]) :is(.conv-time, .conv-work-pill) { display: none; }
+  .phone-row:is([data-drag], [data-open]) .conv-top { grid-column: 1 / -1; }
+  .phone-row-front > .conv-item { flex: 1; min-width: 0; }
+  .phone-row-toggle {
+    display: grid;
+    place-items: center;
+    min-height: 44px;
+    flex: 0 0 44px;
+    color: var(--muted);
+    background: transparent;
+    border: none;
+  }
+  .phone-row-tools {
+    display: flex;
+    translate: calc(var(--reveal) + var(--drag, 0px)) 0;
+    transition: translate 180ms ease-out;
+    position: absolute;
+    inset: 2px auto 2px 100%;
+    width: 128px;
+    gap: 4px;
+  }
+  .phone-row-tools[aria-hidden="true"] { pointer-events: none; }
+  .phone-row-tools a {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    border-radius: 12px;
+    background: var(--fill-2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 500;
+    text-decoration: none;
+  }
+  .phone-row-tools a:last-child { background: var(--cta-bg); color: var(--cta-fg); }
+  .phone-row-tools a:active, .phone-row-toggle:active { opacity: .65; }
+  .phone-row :focus-visible { outline-offset: -3px; }
+
+  .stream:has(.msg[data-drag]) { overflow-x: hidden; }
+  .msg[data-quote-swipe] > .bubble:not(.forward-bubble, .req-brief-bubble, :has(pre, code, table, video, audio, canvas, img)),
+  .viewer-pane[data-swipe-image] img { touch-action: pan-y pinch-zoom; }
+  .viewer-bar .viewer-step, .viewer-bar .icon-btn {
+    width: 44px;
+    height: 44px;
+    flex: none;
+  }
+  .msg[data-quote-swipe], .side-panel[data-pull-close], .viewer-pane[data-swipe-image] img {
+    transition: translate 160ms ease-out;
+  }
+  .msg[data-drag], .viewer-pane[data-drag] img { translate: var(--drag) 0; }
+  .msg[data-drag] .msg-actions { visibility: hidden; }
+  .msg[data-drag] > .swipe-quote-cue {
+    position: absolute;
+    top: clamp(16px, var(--drag-y), 100% - 16px);
+    translate: 0 -50%;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--fill-2);
+    color: var(--muted);
+    pointer-events: none;
+  }
+  .incoming > .swipe-quote-cue { right: calc(100% + 8px); }
+  .outgoing > .swipe-quote-cue { left: calc(100% + 8px); }
+  .msg[data-drag="ready"] > .swipe-quote-cue { background: var(--cta-bg); color: var(--cta-fg); }
+
+  .menu-sheet .menu-grip {
+    display: grid;
+    flex: 0 0 100%;
+    /* Leave room for actions on short screens and above the keyboard. */
+    height: clamp(0px, var(--viewport-height, 100dvh) - 510px, 24px);
+    overflow: hidden;
+    place-items: center;
+    touch-action: pan-x pinch-zoom;
+  }
+  .menu-grip::before {
+    content: "";
+    width: 38px;
+    height: 4px;
+    background: var(--fill-2);
+    border-radius: 4px;
+  }
+  .menu-sheet[data-drag] > :is(.menu, .menu-cancel) { translate: 0 var(--drag); }
+  .menu-sheet[data-drag="ready"] .menu-grip::before { background: var(--muted); }
+
+  .side-panel[data-pull-close]:not(:has(form)) .panel-head { touch-action: pan-x pinch-zoom; }
+  .side-panel[data-pull-close]:not(:has(form)) .panel-head::before {
+    content: "";
+    position: absolute;
+    top: 4px;
+    left: 50%;
+    translate: -50% 0;
+    width: 38px;
+    height: 4px;
+    border-radius: 4px;
+    background: var(--fill-2);
+  }
+  .side-panel[data-drag] {
+    translate: 0 var(--drag);
+    border-radius: 18px 18px 0 0;
+    box-shadow: var(--pop);
+  }
+  .side-panel[data-drag="ready"] .panel-head::before { background: var(--muted); }
+  .phone-row[data-drag] > div, .msg[data-drag], .side-panel[data-drag],
+  .viewer-pane[data-drag] img { transition: none; }
+}
+
+/* Keep filenames readable next to the navigation and close controls. */
+@media (max-width: 520px) {
+  .viewer-bar:has(.viewer-zoom) {
+    flex-wrap: wrap;
+    height: auto;
+    padding-block: 4px;
+  }
+  .viewer-bar .viewer-zoom {
+    order: 1;
+    flex: 0 0 100%;
+    justify-content: center;
+  }
+  .viewer-bar .viewer-zoom .btn { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Even the global 0.01ms transition can leave Chromium measuring a single chip's flex layout. */
+  .quote-chip, .quote-chip * { transition: none; }
+  .phone-row-front, .phone-row-tools, .msg[data-quote-swipe],
+  .side-panel[data-pull-close], .viewer-pane[data-swipe-image] img { transition: none; }
+}

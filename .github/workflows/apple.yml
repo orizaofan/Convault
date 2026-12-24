@@ -1,0 +1,33 @@
+name: Apple clients
+
+on:
+  push:
+    branches: [main, master]
+    paths: &paths
+      - 'ios/**'
+      - 'macos/**'
+      - 'scripts/build-macos.sh'
+      - '.github/workflows/apple.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: macOS typecheck and unit tests
+        run: bash macos/check.sh
+      - name: Check project, test shared code and build simulator and unsigned device apps
+        env:
+          REQUIRE_IOS_BUILD: "1"
+        run: bash ios/check.sh

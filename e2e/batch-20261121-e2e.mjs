@@ -253,7 +253,7 @@ try {
   await page.goto(`${BASE}/#/share?title=${encodeURIComponent("分享标题")}&text=${encodeURIComponent(`系统分享正文 ${STAMP}`)}&url=${encodeURIComponent("https://example.com/shared")}`);
   await page.getByLabel("目标会话").selectOption(convId);
   await shot(page, "04-share-target");
-  await page.getByRole("button", { name: "存入会话" }).click();
+  await page.locator(".share-target-body button[type=submit]").click();
   await page.waitForURL(new RegExp(`#/c/${convId}$`));
   await page.getByText(`系统分享正文 ${STAMP}`).waitFor();
 

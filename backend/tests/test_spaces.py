@@ -285,7 +285,7 @@ def test_copy_selection(client):
     assert client.get("/api/attachments/"+a["id"]+"/content").content==b"original"
 
 
-def test_project_transfer_archive_and_member_receipts(app, client, settings):
+def test_project_transfer_archive_and_member_receipts(app, client, settings, monkeypatch):
     from app.db import space_session
     from app.models import WorkItem
     from app.services.recorder import web_url
@@ -311,7 +311,16 @@ def test_project_transfer_archive_and_member_receipts(app, client, settings):
         assert r.status_code == 200, r.text
         return r.json()["phase"]["new_result"]
 
-    assert not unread(client, mid)
+    from app.services import work
+    events = []
+    with monkeypatch.context() as patch:
+        patch.setattr(work, "publish_event", lambda *args, **kwargs: events.append(kwargs))
+        assert unread(client, "stale")
+        assert not unread(client, mid)
+        assert not unread(client, mid)
+    assert len(events) == 1
+    assert events[0]["action"] == "seen" and events[0]["space_id"] == sid
+    assert events[0]["user_id"] == client.get("/api/auth/me").json()["user_id"]
     with _login_user(app, "reader") as reader:
         assert unread(reader, "stale")
         assert not unread(reader, mid)
@@ -473,3 +482,94 @@ def test_copy_into_existing_conversation(client):
     assert client.post(path, json={**payload, 'request_id':'copy-invalid-request', 'target_conversation_id':personal}).status_code == 404
     client.patch(f'/api/conversations/{cid}', headers=h, json={'archived':True})
     assert client.post(path, json={**payload, 'request_id':'copy-archived-request'}).status_code == 409
+
+
+def test_one_project_link_five_signups_explicit_join_and_revocation(app, client, anon):
+    space = client.post("/api/spaces", json={"name": "One link"}).json()
+    path = f"/api/spaces/{space['id']}/invites"
+    link = client.post(path, json={"max_uses": 6, "include_signup": True}).json()
+    secret = link["secret"]
+    preview = f"/api/space-invites/{secret}"
+    assert anon.get(preview).json()["include_signup"]
+    for i in range(5):
+        with TestClient(app) as new:
+            result = new.post("/api/auth/register", json={
+                "invite": secret, "username": f"guest{i}", "password": "new-member-password",
+            })
+            assert result.status_code == 201, result.text
+            new.headers["X-CSRF-Token"] = new.cookies.get("cv_csrf")
+            assert not new.get("/api/spaces").json()["items"]
+            assert new.get(preview).json()["uses_left"] == 6 - i
+            assert new.post(preview + "/accept").json()["space"]["role"] == "member"
+            assert new.post(preview + "/accept").json()["already_member"]
+    assert anon.get(preview).json()["uses_left"] == 1
+    assert client.delete(path + "/" + link["invite"]["id"]).is_success
+    assert anon.get(preview).status_code == 410
+    assert anon.get("/api/auth/signup-invites/" + secret).json()["state"] == "revoked"
+    assert client.get(f"/api/spaces/{space['id']}").json()["member_count"] == 6
+
+
+def test_only_system_admin_can_attach_signup_and_only_for_project_members(app, client, settings, anon):
+    provision_user(settings.database_url, "projectowner", "member-pass-1234")
+    owner = _login_user(app, "projectowner")
+    sid = owner.post("/api/spaces", json={"name": "Private"}).json()["id"]
+    path = f"/api/spaces/{sid}/invites"
+    assert owner.post(path, json={"include_signup": True}).status_code == 403
+    assert not owner.get(f"/api/spaces/{sid}").json()["invites"]
+    plain = owner.post(path, json={}).json()["secret"]
+    assert anon.post("/api/auth/register", json={
+        "invite": plain, "username": "stranger", "password": "new-member-password",
+    }).status_code == 410
+    sid = client.post("/api/spaces", json={"name": "Small", "max_members": 2}).json()["id"]
+    path = f"/api/spaces/{sid}/invites"
+    assert client.post(path, json={"include_signup": True, "role": "admin"}).status_code == 403
+    assert client.post(path, json={"include_signup": True, "max_uses": 2}).status_code == 409
+    link = client.post(path, json={"include_signup": True, "role": "viewer"}).json()
+    assert owner.post(f"/api/space-invites/{link['secret']}/accept").json()["space"]["role"] == "viewer"
+    assert anon.post("/api/auth/register", json={
+        "invite": link["secret"], "username": "late", "password": "new-member-password",
+    }).status_code == 410
+
+
+def test_combined_signup_google_and_independent_revocation(client, anon, settings):
+    from app.services.google_oauth import authenticate_or_register_google
+
+    sid = client.post("/api/spaces", json={"name": "Mixed registration"}).json()["id"]
+    path = f"/api/spaces/{sid}"
+    link = client.post(path + "/invites", json={"include_signup": True, "max_uses": 2}).json()
+    secret = link["secret"]
+    assert client.get(path).json()["invites"][0]["include_signup"]
+    _, _, status = authenticate_or_register_google(settings, claims={
+        "sub": "combined-google", "email": "combined@example.invalid", "email_verified": True,
+    }, invite_secret=secret)
+    assert status == "active"
+    signup = client.get("/api/admin/signup-invites").json()["items"][0]
+    assert signup["use_count"] == 1
+    assert client.delete("/api/admin/signup-invites/" + signup["id"]).is_success
+    preview = anon.get("/api/space-invites/" + secret).json()
+    assert not preview["include_signup"] and preview["uses_left"] == 2
+    assert anon.post("/api/auth/register", json={
+        "invite": secret, "username": "newbie", "password": "new-member-password",
+    }).status_code == 410
+
+
+def test_accept_checks_preview_before_any_membership_or_seat_change(app, client, settings):
+    provision_user(settings.database_url, "targetcheck", "member-pass-1234")
+    source, other = [client.post("/api/spaces", json={"name": n}).json()["id"] for n in ("Source", "Other")]
+    invite = client.post(f"/api/spaces/{source}/invites", json={"role": "viewer", "max_uses": 2}).json()
+    preview = f"/api/space-invites/{invite['secret']}"
+    url = preview + "/accept"
+    with _login_user(app, "targetcheck") as guest:
+        assert guest.post(url, json={"space_id": other}).status_code == 400
+        assert guest.post(url, params={"space_id": other}).status_code == 400
+        assert guest.post(url, json={"space_id": None}).status_code == 400
+        for bad in ({"space_id": True}, {"space_id": str(source)}, {"role": "admin"}, {"target": other}):
+            assert guest.post(url, json=bad).status_code == 422
+        assert guest.get("/api/spaces").json()["items"] == []
+        assert guest.get(preview).json()["uses_left"] == 2
+        joined = guest.post(url, json={"space_id": source}).json()
+        assert (joined["space"]["id"], joined["space"]["role"]) == (source, "viewer")
+        assert guest.post(url, json={"space_id": other}).status_code == 400
+        assert guest.post(url, json={}).json()["already_member"]
+        assert guest.post(url).json()["already_member"]
+        assert guest.get(preview).json()["uses_left"] == 1

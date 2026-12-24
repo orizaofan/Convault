@@ -1,5 +1,7 @@
+import { EvidenceChanges } from "./EvidenceChanges";
+import { confirmResult } from "../confirmResult";
 import { useEffect, useRef, useState } from "react";
-import { api, type Message, type WorkSummary } from "../api";
+import { api, receiptUnknown, type Message, type WorkSummary } from "../api";
 import { matchesSynthesis, type CollaborationView } from "../collaboration";
 import { tr } from "../i18n";
 import { useSingleAction } from "../useActionCooldown";
@@ -48,7 +50,10 @@ export function useCurrentResult(item: WorkSummary | undefined, revision: number
     const request = ++epoch.current;
     api<CollaborationView>("GET", path + "/collaboration")
       .then(v => { if (request === epoch.current) setView(v); })
-      .catch(() => { if (request === epoch.current) setView(undefined); });
+      .catch(error => {
+        if (request !== epoch.current) return;
+        setView(old => receiptUnknown(error) && old?.state === "confirmed" ? old : undefined);
+      });
     return () => { ++epoch.current; };
   }, [path, item?.updated_at, item?.latest_result_message_id, item?.status, item?.outstanding_inputs, revision, busy]);
   const current = item && view && matchesSynthesis(item, view) ? view : undefined;
@@ -58,9 +63,7 @@ export function useCurrentResult(item: WorkSummary | undefined, revision: number
     setBusy(true);
     setError("");
     try {
-      const result = await api<CollaborationView>("POST", path + "/confirmation", {
-        result_message_id: item.latest_result_message_id, evidence_token: current.evidence,
-      });
+      const result = await confirmResult(current);
       setView(result);
       onChanged();
     } catch (e) {
@@ -71,7 +74,8 @@ export function useCurrentResult(item: WorkSummary | undefined, revision: number
   return { current, busy, error, confirm, readOnly };
 }
 
-export function CollaborationResult({ item, onOpen, result }: {
+export function CollaborationResult({ item, onOpen, onLocate, result }: {
+  onLocate: (seq: number) => void;
   item: WorkSummary; onOpen: (id: string, opener: HTMLElement) => void; result: ReturnType<typeof useCurrentResult>;
 }) {
   const { current, busy, error, confirm, readOnly } = result;
@@ -80,13 +84,17 @@ export function CollaborationResult({ item, onOpen, result }: {
   return <section className="synthesis-info" aria-label={tr("协作与成果确认")}>
     {current && <>
       <strong role="status" className={current.state === "needs_refresh" ? "error-text" : ""}>
-        {current.state === "confirmed" ? tr("成果已确认采用") :
+        {current.revision_request && current.summary.status === "pending" ? tr("等待修订与汇总") :
+          current.state === "confirmed" ? tr("成果已确认采用") :
           current.state === "needs_refresh" ? tr("成果依据已变化，需要更新汇总") :
           current.state === "pending_confirmation" ? tr("最终成果待确认") : tr("协作进行中")}
       </strong>
-      <span>{tr("分工交付 {done}/{total}", { done, total: retained.length })}</span>
+      <EvidenceChanges view={current} locate={onLocate} />
+      <span>{current.omissions.length
+        ? tr("共 {all} 项分工 · 纳入汇总的分工已交付 {done}/{total}", { all: current.branches.length, done, total: retained.length })
+        : tr("分工交付 {done}/{total}", { done, total: retained.length })}</span>
       <span>{tr("确认人：{name}", { name: current.reviewer_name })}</span>
-      {current.omissions.length > 0 && <span className="tag warn">{tr("部分分支未采用")}</span>}
+      {current.omissions.length > 0 && <span className="tag warn">{tr("{n} 项未采用", { n: current.branches.length - retained.length })}</span>}
     </>}
     <button type="button" className="link-btn" onClick={e => onOpen(item.work_item_id, e.currentTarget)}>{tr("查看汇总任务")}</button>
     {!readOnly && current?.can_confirm && current.state === "pending_confirmation" &&

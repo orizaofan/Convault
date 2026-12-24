@@ -1,0 +1,513 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0CF88FB8659E834A1E61A4EA /* RelayPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE5A51615280D5EC14E310F3 /* RelayPairing.swift */; };
+		456FDAAB0000000000000001 /* Notices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDAAB0000000000000002 /* Notices.swift */; };
+		456FDDAC0000000000000001 /* PhoneNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAC0000000000000002 /* PhoneNavigation.swift */; };
+		456FDDAD0000000000000001 /* PhoneSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAD0000000000000002 /* PhoneSettings.swift */; };
+		456FDDAE0000000000000001 /* RecentConversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAE0000000000000002 /* RecentConversations.swift */; };
+		0D80682FAC7E585CC36E37B3 /* TransferCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1C4AF629779FFE2C9D2D1CF /* TransferCenter.swift */; };
+		1471376B35A9327DDD219C4A /* ConvaultShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = 9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		1DB2E473C1508C1132C570BB /* BackgroundChunks.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DFD76B8AB6598F6A62A1878 /* BackgroundChunks.swift */; };
+		22979F292FE565EE28DB8425 /* CaptureModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AFED06270B1B5AC88082EC /* CaptureModel.swift */; };
+		2D1004E9F97A65E00D70BDE5 /* Workspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = 149C6F6BC102ECE3E091542F /* Workspace.swift */; };
+		2F62B949EB1E992CBC36F1DE /* BatchCaptureAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */; };
+		35269F25B7A9BB281956C1EA /* TransferStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEA426CE8FA682AE2E15F4FE /* TransferStore.swift */; };
+		37048F205B36D20ABC0ECBF8 /* CaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24CE3297FCE876CCC454233A /* CaptureView.swift */; };
+		37098C2CE8EECF3EE7CEE97F /* TransferView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E3C3A309341C58C58E29278 /* TransferView.swift */; };
+		393E5EAD9AB2B9C3321AC979 /* Incoming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DBB22B7559C7A6B40098AB8 /* Incoming.swift */; };
+		3AAA97488DE5331A49B0DE92 /* CaptureModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AFED06270B1B5AC88082EC /* CaptureModel.swift */; };
+		4133E763660C50833A5CC11D /* CaptureAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD99BD53AA35052C8EF1F764 /* CaptureAccess.swift */; };
+		51124F505BDF52AE1595F13C /* ServerLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B52CA3324301FD4E304107 /* ServerLocation.swift */; };
+		58AF2F583E8C5FD10358B778 /* DesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82BC745EC273ED343843E2D7 /* DesktopSession.swift */; };
+		5CB325C5A2B5204CE04A48B7 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3055A54FF1FA07BFAC97E137 /* ShareViewController.swift */; };
+		618C4D7A5B61C6D879B2F012 /* BatchCaptureAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */; };
+		61E210A924292FFBD70FE4EE /* TransferDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16003BAF271B4A00E2230F90 /* TransferDelivery.swift */; };
+		63640F6A48544F6078A03D95 /* ConvaultApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBEB031F65FD1021D1878D1D /* ConvaultApp.swift */; };
+		63ACB878305B0921B1533390 /* TransferStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = DEA426CE8FA682AE2E15F4FE /* TransferStore.swift */; };
+		79C0D186695EA753AD4892B9 /* Relay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF35B91060E956A6DDC757F /* Relay.swift */; };
+		9600B51F35D15486402038CC /* RelayPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE5A51615280D5EC14E310F3 /* RelayPairing.swift */; };
+		B0405FB9C4569EFA50B5B55E /* TransferDelivery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16003BAF271B4A00E2230F90 /* TransferDelivery.swift */; };
+		B380A13FBCC0ADE6446AB37C /* Incoming.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5DBB22B7559C7A6B40098AB8 /* Incoming.swift */; };
+		BABDB1814685A20FDF685271 /* ServerLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B52CA3324301FD4E304107 /* ServerLocation.swift */; };
+		C61F6FF20C7174E3A11D904E /* CaptureView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24CE3297FCE876CCC454233A /* CaptureView.swift */; };
+		D5E2381C681CA36678EE98E3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 28AAD1477D5182D66D4B03B3 /* Assets.xcassets */; };
+		B620A4DA0000000000000000 /* PhoneNavigation.js in Resources */ = {isa = PBXBuildFile; fileRef = B620A4DB0000000000000000 /* PhoneNavigation.js */; };
+		B620A4DA0000000000000001 /* PhoneNavigation.css in Resources */ = {isa = PBXBuildFile; fileRef = B620A4DB0000000000000001 /* PhoneNavigation.css */; };
+		D9E3F05C79293321C371B9DA /* Relay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5FF35B91060E956A6DDC757F /* Relay.swift */; };
+		DCF13FC95FF476EF61E47E2F /* DesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82BC745EC273ED343843E2D7 /* DesktopSession.swift */; };
+		E6CDBD7CD3B9C9E700C7F6AD /* CaptureAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD99BD53AA35052C8EF1F764 /* CaptureAccess.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		A4FCD894460AD7456CE4B003 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F6F4DA8D93E88A08220E03B7 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 579904745AE3AB1F5B6B4B92;
+			remoteInfo = ConvaultShare;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		5401F5104BFB92E5B4C82E07 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				1471376B35A9327DDD219C4A /* ConvaultShare.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		B10F0D3D654D45F89C553F71 /* Signing.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Signing.xcconfig; sourceTree = "<group>"; };
+		149C6F6BC102ECE3E091542F /* Workspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Workspace.swift; sourceTree = "<group>"; };
+		16003BAF271B4A00E2230F90 /* TransferDelivery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferDelivery.swift; sourceTree = "<group>"; };
+		24CE3297FCE876CCC454233A /* CaptureView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureView.swift; sourceTree = "<group>"; };
+		25E3B4EBF0C6B75A817DBD18 /* Convault.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Convault.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		28AAD1477D5182D66D4B03B3 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B620A4DB0000000000000000 /* PhoneNavigation.js */ = {isa = PBXFileReference; lastKnownFileType = text; path = PhoneNavigation.js; sourceTree = "<group>"; };
+		B620A4DB0000000000000001 /* PhoneNavigation.css */ = {isa = PBXFileReference; lastKnownFileType = text; path = PhoneNavigation.css; sourceTree = "<group>"; };
+		2DFD76B8AB6598F6A62A1878 /* BackgroundChunks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackgroundChunks.swift; sourceTree = "<group>"; };
+		3055A54FF1FA07BFAC97E137 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		3E3C3A309341C58C58E29278 /* TransferView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferView.swift; sourceTree = "<group>"; };
+		5DBB22B7559C7A6B40098AB8 /* Incoming.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Incoming.swift; sourceTree = "<group>"; };
+		5FF35B91060E956A6DDC757F /* Relay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Relay.swift; sourceTree = "<group>"; };
+		68AFED06270B1B5AC88082EC /* CaptureModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModel.swift; sourceTree = "<group>"; };
+		82BC745EC273ED343843E2D7 /* DesktopSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DesktopSession.swift; sourceTree = "<group>"; };
+		870C37D7DFFD5DBD984391BF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ConvaultShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		96B52CA3324301FD4E304107 /* ServerLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerLocation.swift; sourceTree = "<group>"; };
+		456FDAAB0000000000000002 /* Notices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notices.swift; sourceTree = "<group>"; };
+		456FDDAC0000000000000002 /* PhoneNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNavigation.swift; sourceTree = "<group>"; };
+		456FDDAD0000000000000002 /* PhoneSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSettings.swift; sourceTree = "<group>"; };
+		456FDDAE0000000000000002 /* RecentConversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentConversations.swift; sourceTree = "<group>"; };
+		B1C4AF629779FFE2C9D2D1CF /* TransferCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferCenter.swift; sourceTree = "<group>"; };
+		BCFC3CB7DE131B9528608F79 /* Capture.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Capture.entitlements; sourceTree = "<group>"; };
+		C1E2655BB118FBDD0B7E4CEF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		CD99BD53AA35052C8EF1F764 /* CaptureAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureAccess.swift; sourceTree = "<group>"; };
+		CE5A51615280D5EC14E310F3 /* RelayPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayPairing.swift; sourceTree = "<group>"; };
+		DEA426CE8FA682AE2E15F4FE /* TransferStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransferStore.swift; sourceTree = "<group>"; };
+		EBEB031F65FD1021D1878D1D /* ConvaultApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConvaultApp.swift; sourceTree = "<group>"; };
+		FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BatchCaptureAPI.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		00DC461DC7C083BA53A82783 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BB0BB46B0584A1CD1FBD9062 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		62BCE9422FF2D14F69AB80A1 = {
+			isa = PBXGroup;
+			children = (
+				BE43E6CB923D920F641C164C /* App */,
+				B08B4A86851EA49C73B6A209 /* Share */,
+				B10F0D3D654D45F89C553F71 /* Signing.xcconfig */,
+				936A1F8B65CB53DFB88FD3F9 /* Shared */,
+				A75D7B6242B7FEDFF1DED16F /* Mac client */,
+				FE0A091FDBFB3E9C31B7A1BD /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		936A1F8B65CB53DFB88FD3F9 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				5DBB22B7559C7A6B40098AB8 /* Incoming.swift */,
+				CD99BD53AA35052C8EF1F764 /* CaptureAccess.swift */,
+				68AFED06270B1B5AC88082EC /* CaptureModel.swift */,
+				24CE3297FCE876CCC454233A /* CaptureView.swift */,
+				16003BAF271B4A00E2230F90 /* TransferDelivery.swift */,
+				DEA426CE8FA682AE2E15F4FE /* TransferStore.swift */,
+				CE5A51615280D5EC14E310F3 /* RelayPairing.swift */,
+				5FF35B91060E956A6DDC757F /* Relay.swift */,
+				BCFC3CB7DE131B9528608F79 /* Capture.entitlements */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		A75D7B6242B7FEDFF1DED16F /* Mac client */ = {
+			isa = PBXGroup;
+			children = (
+				FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */,
+				82BC745EC273ED343843E2D7 /* DesktopSession.swift */,
+				96B52CA3324301FD4E304107 /* ServerLocation.swift */,
+			);
+			name = "Mac client";
+			path = ../macos/Sources;
+			sourceTree = "<group>";
+		};
+		B08B4A86851EA49C73B6A209 /* Share */ = {
+			isa = PBXGroup;
+			children = (
+				3055A54FF1FA07BFAC97E137 /* ShareViewController.swift */,
+				870C37D7DFFD5DBD984391BF /* Info.plist */,
+			);
+			path = Share;
+			sourceTree = "<group>";
+		};
+		BE43E6CB923D920F641C164C /* App */ = {
+			isa = PBXGroup;
+			children = (
+				EBEB031F65FD1021D1878D1D /* ConvaultApp.swift */,
+				149C6F6BC102ECE3E091542F /* Workspace.swift */,
+				3E3C3A309341C58C58E29278 /* TransferView.swift */,
+				2DFD76B8AB6598F6A62A1878 /* BackgroundChunks.swift */,
+				456FDAAB0000000000000002 /* Notices.swift */,
+				456FDDAC0000000000000002 /* PhoneNavigation.swift */,
+				456FDDAD0000000000000002 /* PhoneSettings.swift */,
+				456FDDAE0000000000000002 /* RecentConversations.swift */,
+				B1C4AF629779FFE2C9D2D1CF /* TransferCenter.swift */,
+				C1E2655BB118FBDD0B7E4CEF /* Info.plist */,
+				28AAD1477D5182D66D4B03B3 /* Assets.xcassets */,
+				B620A4DB0000000000000000 /* PhoneNavigation.js */,
+				B620A4DB0000000000000001 /* PhoneNavigation.css */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		FE0A091FDBFB3E9C31B7A1BD /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */,
+				25E3B4EBF0C6B75A817DBD18 /* Convault.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		510DA4EC9D4F75B34C040DAB /* Convault */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 887FBF169C7694EDD0A0ED1E /* Build configuration list for PBXNativeTarget "Convault" */;
+			buildPhases = (
+				6C209B85EFFB47856FCE45FA /* Sources */,
+				BB0BB46B0584A1CD1FBD9062 /* Frameworks */,
+				C357615888E46B471A110963 /* Resources */,
+				5401F5104BFB92E5B4C82E07 /* Embed App Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D44C609C7E9A5C1906D0C04C /* PBXTargetDependency */,
+			);
+			name = Convault;
+			productName = Convault;
+			productReference = 25E3B4EBF0C6B75A817DBD18 /* Convault.app */;
+			productType = "com.apple.product-type.application";
+		};
+		579904745AE3AB1F5B6B4B92 /* ConvaultShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 93E77E34D992BC3EA983B702 /* Build configuration list for PBXNativeTarget "ConvaultShare" */;
+			buildPhases = (
+				C67DB807E2A6DD1BB3EE2FDD /* Sources */,
+				00DC461DC7C083BA53A82783 /* Frameworks */,
+				B6CF3856372DB7E187685902 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ConvaultShare;
+			productName = ConvaultShare;
+			productReference = 9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F6F4DA8D93E88A08220E03B7 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					510DA4EC9D4F75B34C040DAB = {
+						CreatedOnToolsVersion = 16.0;
+						SystemCapabilities = {
+							com.apple.Keychain = {
+								enabled = 1;
+							};
+						};
+					};
+					579904745AE3AB1F5B6B4B92 = {
+						CreatedOnToolsVersion = 16.0;
+						SystemCapabilities = {
+							com.apple.Keychain = {
+								enabled = 1;
+							};
+						};
+					};
+				};
+			};
+			buildConfigurationList = A5AEC40FDB04131DB0D4D024 /* Build configuration list for PBXProject "Convault" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = 62BCE9422FF2D14F69AB80A1;
+			productRefGroup = FE0A091FDBFB3E9C31B7A1BD /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				510DA4EC9D4F75B34C040DAB /* Convault */,
+				579904745AE3AB1F5B6B4B92 /* ConvaultShare */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B6CF3856372DB7E187685902 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C357615888E46B471A110963 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D5E2381C681CA36678EE98E3 /* Assets.xcassets in Resources */,
+				B620A4DA0000000000000000 /* PhoneNavigation.js in Resources */,
+				B620A4DA0000000000000001 /* PhoneNavigation.css in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		6C209B85EFFB47856FCE45FA /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				63640F6A48544F6078A03D95 /* ConvaultApp.swift in Sources */,
+				2D1004E9F97A65E00D70BDE5 /* Workspace.swift in Sources */,
+				B380A13FBCC0ADE6446AB37C /* Incoming.swift in Sources */,
+				4133E763660C50833A5CC11D /* CaptureAccess.swift in Sources */,
+				3AAA97488DE5331A49B0DE92 /* CaptureModel.swift in Sources */,
+				C61F6FF20C7174E3A11D904E /* CaptureView.swift in Sources */,
+				37098C2CE8EECF3EE7CEE97F /* TransferView.swift in Sources */,
+				1DB2E473C1508C1132C570BB /* BackgroundChunks.swift in Sources */,
+				456FDAAB0000000000000001 /* Notices.swift in Sources */,
+				456FDDAC0000000000000001 /* PhoneNavigation.swift in Sources */,
+				456FDDAD0000000000000001 /* PhoneSettings.swift in Sources */,
+				456FDDAE0000000000000001 /* RecentConversations.swift in Sources */,
+				0D80682FAC7E585CC36E37B3 /* TransferCenter.swift in Sources */,
+				B0405FB9C4569EFA50B5B55E /* TransferDelivery.swift in Sources */,
+				63ACB878305B0921B1533390 /* TransferStore.swift in Sources */,
+				0CF88FB8659E834A1E61A4EA /* RelayPairing.swift in Sources */,
+				79C0D186695EA753AD4892B9 /* Relay.swift in Sources */,
+				2F62B949EB1E992CBC36F1DE /* BatchCaptureAPI.swift in Sources */,
+				DCF13FC95FF476EF61E47E2F /* DesktopSession.swift in Sources */,
+				51124F505BDF52AE1595F13C /* ServerLocation.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C67DB807E2A6DD1BB3EE2FDD /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5CB325C5A2B5204CE04A48B7 /* ShareViewController.swift in Sources */,
+				393E5EAD9AB2B9C3321AC979 /* Incoming.swift in Sources */,
+				E6CDBD7CD3B9C9E700C7F6AD /* CaptureAccess.swift in Sources */,
+				22979F292FE565EE28DB8425 /* CaptureModel.swift in Sources */,
+				37048F205B36D20ABC0ECBF8 /* CaptureView.swift in Sources */,
+				61E210A924292FFBD70FE4EE /* TransferDelivery.swift in Sources */,
+				35269F25B7A9BB281956C1EA /* TransferStore.swift in Sources */,
+				9600B51F35D15486402038CC /* RelayPairing.swift in Sources */,
+				D9E3F05C79293321C371B9DA /* Relay.swift in Sources */,
+				618C4D7A5B61C6D879B2F012 /* BatchCaptureAPI.swift in Sources */,
+				58AF2F583E8C5FD10358B778 /* DesktopSession.swift in Sources */,
+				BABDB1814685A20FDF685271 /* ServerLocation.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D44C609C7E9A5C1906D0C04C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 579904745AE3AB1F5B6B4B92 /* ConvaultShare */;
+			targetProxy = A4FCD894460AD7456CE4B003 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		0F5C2250F1A91AFD79CE774E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B10F0D3D654D45F89C553F71 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_ENTITLEMENTS = Shared/Capture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				CV_BUNDLE_ID = io.github.orizaofan.convault.mobile;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		31A9A7DD43C04866A9A6F5DF /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CV_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CONVAULT_SHARE";
+			};
+			name = Debug;
+		};
+		A4A1AB9792A2F237B2301E00 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(CV_APP_ENTITLEMENTS)";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CV_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		D6369CBF8FD14E44907180A2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = "$(CV_APP_ENTITLEMENTS)";
+				INFOPLIST_FILE = App/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CV_BUNDLE_ID)";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		D75803766A65472793522BE5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = B10F0D3D654D45F89C553F71 /* Signing.xcconfig */;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CODE_SIGN_ENTITLEMENTS = Shared/Capture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				CV_BUNDLE_ID = io.github.orizaofan.convault.mobile;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				GENERATE_INFOPLIST_FILE = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MARKETING_VERSION = 0.1.0;
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		F95FFEF7AB3DA0F97D643FF6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				INFOPLIST_FILE = Share/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(CV_BUNDLE_ID).share";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) CONVAULT_SHARE";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		887FBF169C7694EDD0A0ED1E /* Build configuration list for PBXNativeTarget "Convault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A4A1AB9792A2F237B2301E00 /* Debug */,
+				D6369CBF8FD14E44907180A2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		93E77E34D992BC3EA983B702 /* Build configuration list for PBXNativeTarget "ConvaultShare" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				31A9A7DD43C04866A9A6F5DF /* Debug */,
+				F95FFEF7AB3DA0F97D643FF6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A5AEC40FDB04131DB0D4D024 /* Build configuration list for PBXProject "Convault" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0F5C2250F1A91AFD79CE774E /* Debug */,
+				D75803766A65472793522BE5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = F6F4DA8D93E88A08220E03B7 /* Project object */;
+}

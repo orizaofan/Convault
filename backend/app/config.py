@@ -27,6 +27,19 @@ class Settings(BaseSettings):
     serve_frontend_dir: Path | None = None
     ui_asset_archive: Path | None = None
 
+    # Apple push is opt-in. The API and worker must use the same topic and key.
+    apns_environment: str = ""
+    apns_topic: str = ""
+    apns_team_id: str = ""
+    apns_key_id: str = ""
+    apns_key_file: Path | None = None
+
+    @property
+    def apns_enabled(self) -> bool:
+        return bool(self.apns_environment in ("development", "production") and self.apns_topic
+                    and self.apns_team_id and self.apns_key_id and self.apns_key_file
+                    and self.apns_key_file.is_file())
+
     # --- bootstrap admin (single-user V1) --------------------------------------
     admin_username: str = "admin"
     admin_password: SecretStr | None = None
@@ -115,6 +128,10 @@ class Settings(BaseSettings):
     # most plans) only has to exceed the chunk size.
     upload_chunk_bytes: int = 8 * 1024 * 1024  # recommended chunk size
     upload_max_chunk_bytes: int = 32 * 1024 * 1024  # largest accepted chunk request
+    # Private temporary bucket, separate from the archive. Explicit pilot users only.
+    gcs_upload_bucket: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9_-]{1,61}[a-z0-9])?$")
+    gcs_upload_user_ids: str = ""
+
     upload_session_ttl_seconds: int = 24 * 3600
     upload_capability_ttl_seconds: int = 1800  # short-lived per-upload capability (cvu_), renewable over MCP
     upload_max_open_sessions: int = 100  # per web user (Recorder tokens: recorder_max_open_uploads)
@@ -154,6 +171,7 @@ class Settings(BaseSettings):
     # --- content index (services/content_index.py; run by the `indexer` worker) ---
     # Each file is processed by its own child process with these bounds; anything beyond them
     # becomes a clear per-file status (partial / failed / unsupported), never a stuck worker.
+    task_reader_socket: Path | None = None
     index_max_file_bytes: int = 200 * 1024 * 1024  # PDF and DOCX
     index_max_text_bytes: int = 20 * 1024 * 1024  # TXT / Markdown
     index_max_image_bytes: int = 50 * 1024 * 1024
@@ -258,6 +276,10 @@ class Settings(BaseSettings):
         if self.cookie_secure == "auto":
             return self.public_base_url.startswith("https://")
         return self.cookie_secure.lower() in ("1", "true", "yes")
+
+    def gcs_upload_allowed(self, user_id: int | None) -> bool:
+        return bool(self.gcs_upload_bucket and user_id and
+                    str(user_id) in {v.strip() for v in self.gcs_upload_user_ids.split(",")})
 
     @property
     def google_oauth_enabled(self) -> bool:

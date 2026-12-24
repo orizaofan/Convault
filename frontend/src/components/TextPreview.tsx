@@ -3,13 +3,15 @@ import { ApiError, url } from "../api";
 import { formatBytes } from "../format";
 import { tr } from "../i18n";
 import { renderMarkdown } from "../markdown";
-import { buildSandboxedHtmlDoc, parseDelimited, prettyJson } from "../tabular";
+import HtmlPreview from "./HtmlPreview";
+import CostSheet, { costItems } from "./CostSheet";
+import { parseDelimited, prettyJson } from "../tabular";
 import Icon from "./Icon";
 
 // A file shown as text, read-only (2026-11-14). The server sends the first bytes of the original as they
 // are (GET /api/attachments/{id}/text: bounded, refused for binary content); they are decoded here with
-// the encoding the user picks, so nothing is converted on the way. Everything is rendered as text nodes:
-// HTML, Markdown, scripts and code are shown, never run.
+// the encoding the user picks, so nothing is converted on the way. HTML starts inert. Only a complete standalone file
+// can opt in to isolated execution. The source view always uses text nodes.
 
 const MAX_BYTES = 512 * 1024;
 const MAX_LINES = 10_000;
@@ -65,7 +67,7 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
   const [encoding, setEncoding] = useState("utf-8");
   const [guessed, setGuessed] = useState(false);
   const [wrap, setWrap] = useState(true);
-  const [mode, setMode] = useState<"rendered" | "source">(() => (hasRichDefault ? "rendered" : "source"));
+  const [mode, setMode] = useState<"rendered" | "source" | "calculate">(() => (hasRichDefault ? "rendered" : "source"));
   const [query, setQuery] = useState("");
   const [hit, setHit] = useState(0);
   const [copied, setCopied] = useState<"" | "ok" | "failed">("");
@@ -80,7 +82,7 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
     setLoad({ state: "loading" });
     setCopied("");
     (async () => {
-      const r = await fetch(url(`/api/attachments/${id}/text?max_bytes=${MAX_BYTES}`), { credentials: "same-origin", signal: abort.signal });
+      const r = await fetch(url(`/api/attachments/${id}/text?max_bytes=${isHtml ? 2 * 1024 * 1024 : MAX_BYTES}`), { credentials: "same-origin", signal: abort.signal });
       if (!r.ok) {
         let message = "";
         try {
@@ -101,7 +103,7 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
       setLoad({ state: "error", status: e instanceof ApiError ? e.status : 0, message: (e as Error).message });
     });
     return () => abort.abort();
-  }, [id, attempt]);
+  }, [id, attempt, isHtml]);
 
   const ready = load.state === "ready" ? load : null;
   const text = useMemo(() => {
@@ -114,7 +116,7 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
   }, [ready, encoding]);
   const allLines = useMemo(() => text.replace(/^﻿/, "").split(/\r\n|\n|\r/), [text]);
   const lines = allLines.length > MAX_LINES ? allLines.slice(0, MAX_LINES) : allLines;
-  const cut = !!ready && (ready.truncated || allLines.length > MAX_LINES);
+  const cut = !!ready && (ready.truncated || (allLines.length > MAX_LINES && (!isHtml || mode === "source")));
   const tableData = useMemo(
     () => (isCsv || isTsv ? parseDelimited(text.replace(/^\uFEFF/, ""), isTsv ? "\t" : ",") : null),
     [isCsv, isTsv, text],
@@ -129,11 +131,11 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
     isHtml ||
     ((isCsv || isTsv) && !!tableData && tableData.rows.length > 0) ||
     (isJson && !!formattedJsonLines);
-  const sandboxHtml = useMemo(
-    () => (isHtml && ready ? buildSandboxedHtmlDoc(text.replace(/^\uFEFF/, "")) : ""),
-    [isHtml, ready, text],
-  );
-  const effectiveMode: "rendered" | "source" = canRenderRich ? mode : "source";
+  const complete = !!ready && !ready.truncated && ready.bytes.length === ready.total && ready.total === size && !text.includes("�");
+  const items = useMemo(() => complete && tableData && !tableData.truncated
+    ? costItems(tableData.rows) : null, [tableData, complete]);
+  const effectiveMode = mode === "calculate" && !items ? "rendered" : canRenderRich ? mode : "source";
+  const htmlPage = isHtml && effectiveMode === "rendered";
   const term = query.toLocaleLowerCase();
   const hits = useMemo(() => (term ? lines.flatMap((l, i) => (l.toLocaleLowerCase().includes(term) ? [i] : [])) : []), [lines, term]);
   const undecodable = text.includes("�");
@@ -218,49 +220,53 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
             <button type="button" className={effectiveMode === "rendered" ? "active" : ""} aria-pressed={effectiveMode === "rendered"} onClick={() => setMode("rendered")}>
               {isMarkdown ? tr("排版") : isHtml ? tr("页面") : isJson ? tr("格式化") : tr("表格")}
             </button>
+            {items && <button className={effectiveMode === "calculate" ? "active" : ""} aria-pressed={effectiveMode === "calculate"}
+              onClick={() => setMode("calculate")}>{tr("试算")}</button>}
             <button type="button" className={effectiveMode === "source" ? "active" : ""} aria-pressed={effectiveMode === "source"} onClick={() => setMode("source")}>
               {tr("原文")}
             </button>
           </span>
         )}
-        <span className="text-find">
-          <Icon name="search" size={14} />
-          <input
-            type="search"
-            value={query}
+        {effectiveMode !== "calculate" && !htmlPage && <>
+          <span className="text-find">
+            <Icon name="search" size={14} />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => {
+                const nextQ = e.target.value;
+                setQuery(nextQ);
+                setHit(0);
+                if (nextQ && mode === "rendered") setMode("source");
+              }}
+              onKeyDown={onFindKey}
+              placeholder={tr("在文件中查找")}
+              aria-label={tr("在文件中查找")}
+            />
+            {query && (
+              <span className="muted small" aria-live="polite">
+                {hits.length ? tr("第 {i} 处，共 {n} 行", { i: Math.min(hit, hits.length - 1) + 1, n: hits.length }) : tr("没有匹配")}
+              </span>
+            )}
+          </span>
+          <select
+            className="text-encoding"
+            value={encoding}
             onChange={(e) => {
-              const nextQ = e.target.value;
-              setQuery(nextQ);
-              setHit(0);
-              if (nextQ && mode === "rendered") setMode("source");
+              setEncoding(e.target.value);
+              setGuessed(false);
             }}
-            onKeyDown={onFindKey}
-            placeholder={tr("在文件中查找")}
-            aria-label={tr("在文件中查找")}
-          />
-          {query && (
-            <span className="muted small" aria-live="polite">
-              {hits.length ? tr("第 {i} 处，共 {n} 行", { i: Math.min(hit, hits.length - 1) + 1, n: hits.length }) : tr("没有匹配")}
-            </span>
+            aria-label={tr("文字编码")}
+          >
+            {ENCODINGS.map(([v, label]) => (
+              <option key={v} value={v}>{label}</option>
+            ))}
+          </select>
+          {effectiveMode === "source" && (
+            <button className="btn small" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>{tr("自动换行")}</button>
           )}
-        </span>
-        <select
-          className="text-encoding"
-          value={encoding}
-          onChange={(e) => {
-            setEncoding(e.target.value);
-            setGuessed(false);
-          }}
-          aria-label={tr("文字编码")}
-        >
-          {ENCODINGS.map(([v, label]) => (
-            <option key={v} value={v}>{label}</option>
-          ))}
-        </select>
-        {effectiveMode === "source" && (
-          <button className="btn small" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>{tr("自动换行")}</button>
-        )}
-        <button className="btn small" onClick={copy}>{copied === "ok" ? tr("已复制") : tr("复制")}</button>
+          <button className="btn small" onClick={copy}>{copied === "ok" ? tr("已复制") : tr("复制")}</button>
+        </>}
       </div>
       {copied === "failed" && <div className="text-preview-note error-text" role="alert">{tr("无法复制，请选择文字后手动复制。")}</div>}
       {(guessed || undecodable) && (
@@ -268,20 +274,12 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
           {guessed ? tr("内容不是有效的 UTF-8，已按 GB18030 显示；如有乱码，请换一种编码。") : tr("部分字符无法用 {v} 识别，可尝试其他编码。", { v: ENCODINGS.find(([v]) => v === encoding)?.[1] ?? encoding })}
         </div>
       )}
-      <div className={`text-preview-scroll${wrap ? " wrap" : ""}${effectiveMode === "rendered" && (isMarkdown || isCsv || isTsv || isHtml) ? " rendered" : ""}`} ref={scroller} tabIndex={0} role="document" aria-label={isMarkdown && effectiveMode === "rendered" ? tr("Markdown 排版预览（只读）") : tr("文件原文（只读）")}>
-        {isMarkdown && effectiveMode === "rendered" ? (
+      <div className={`text-preview-scroll${wrap ? " wrap" : ""}${effectiveMode === "rendered" && (isMarkdown || isCsv || isTsv || isHtml) ? " rendered" : ""}`} ref={scroller} tabIndex={0} role="document" aria-label={effectiveMode === "calculate" ? tr("试算") : isHtml && effectiveMode === "rendered" ? name : isMarkdown && effectiveMode === "rendered" ? tr("Markdown 排版预览（只读）") : tr("文件原文（只读）")}>
+        {items && <div hidden={effectiveMode !== "calculate"}><CostSheet key={encoding} original={items} /></div>}
+        {effectiveMode === "calculate" ? null : isMarkdown && effectiveMode === "rendered" ? (
           renderMarkdown(lines)
         ) : isHtml && effectiveMode === "rendered" ? (
-          <div className="sandbox-wrap">
-            <div className="archive-trunc-note muted small">{tr("安全沙箱静态预览（已禁用脚本、Cookie 与外链请求）")}</div>
-            <iframe
-              className="sandbox-frame"
-              sandbox=""
-              referrerPolicy="no-referrer"
-              srcDoc={sandboxHtml}
-              title={name}
-            />
-          </div>
+          <HtmlPreview key={encoding} text={text} name={name} complete={complete} />
         ) : (isCsv || isTsv) && effectiveMode === "rendered" && tableData && tableData.rows.length > 0 ? (
           <div className="office-table-wrap">
             <table className="data-table">
@@ -325,16 +323,16 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
           </ol>
         )}
       </div>
-      <footer className="text-preview-note">
+      {effectiveMode !== "calculate" && (!htmlPage || load.truncated) && <footer className="text-preview-note">
         <span>
           {tr("只读预览")} · {tr("{n} 行", { n: lines.length })} · {formatBytes(size)}
         </span>
         {cut && (
           <span className="text-preview-cut">
-            {tr("只显示了前 {v}（最多 {n} 行），完整内容请下载原文件。", { v: formatBytes(Math.min(load.bytes.length, MAX_BYTES)), n: MAX_LINES })} {download}
+            {tr("只显示了前 {v}（最多 {n} 行），完整内容请下载原文件。", { v: formatBytes(Math.min(load.bytes.length, isHtml ? 2 * 1024 * 1024 : MAX_BYTES)), n: MAX_LINES })} {download}
           </span>
         )}
-      </footer>
+      </footer>}
     </section>
   );
 }

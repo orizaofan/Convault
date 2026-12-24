@@ -2,8 +2,12 @@
 // Icons are decorative: the control that holds one always carries a text label or an aria-label.
 
 const PATHS = {
+  undoBoard: "M4 4v7h7M4 11l5-5a7 7 0 1 1 0 12",
+  redoBoard: "M20 4v7h-7M20 11l-5-5a7 7 0 1 0 0 12",
+  board: "M3 4.5h18v13H3zM12 17.5V21M8 21h8M6.5 13l4-5 3 4 3-3",
   search: "M10.5 4.5a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM15 15l4.5 4.5",
   plus: "M12 5.5v13M5.5 12h13",
+  video: "M4 5.5h10a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM16 10l5.5-3v10L16 14",
   lock: "M7 10.5V8a5 5 0 0 1 10 0v2.5M6.5 10.5h11a1.5 1.5 0 0 1 1.5 1.5v6.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 18.5V12a1.5 1.5 0 0 1 1.5-1.5z",
   logout: "M14 4.5h3.5a1.5 1.5 0 0 1 1.5 1.5v12a1.5 1.5 0 0 1-1.5 1.5H14M9.5 16 13.5 12l-4-4M13.5 12H4.5",
   compose: "M11 4.5H6.5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V13M17.6 4.4a1.9 1.9 0 0 1 2.7 2.7L12.5 15l-3.5.9.9-3.5z",

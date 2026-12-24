@@ -36,7 +36,7 @@ function inviteStateLabel(state: SpaceInviteItem["state"]): string {
   return tr("已过期");
 }
 
-export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSpacesChanged, onExitSpace }: Props) {
+export default function SpaceSettings({ spaceId, systemRole, showInvite, currentUserId, onSpacesChanged, onExitSpace }: Props) {
   const [detail, setDetail] = useState<SpaceDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -55,7 +55,8 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
 
   // Create invite form
   const [invRole, setInvRole] = useState<SpaceInviteItem["role"] | "">("");
-  const [invMaxUses, setInvMaxUses] = useState(1);
+  const [uses, setInvMaxUses] = useState<number | null>(null);
+  const [signup, setSignup] = useState(false);
   const [invHours, setInvHours] = useState(168);
   const [creatingInvite, setCreatingInvite] = useState(false);
   const [latest, setLatest] = useState<{ url: string; secret: string; invite: SpaceInviteItem } | null>(null);
@@ -107,6 +108,10 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
   const external = chosenRole === "external";
   const canManage = detail.can_manage;
   const isFull = detail.member_count >= detail.max_members;
+  const ordinary = !group && !privateRoom && (chosenRole === "member" || chosenRole === "viewer");
+  const seats = Math.max(1, detail.max_members - detail.member_count);
+  const invMaxUses = ordinary ? Math.min(uses ?? seats, seats) : uses ?? 1;
+  const canOfferSignup = ordinary && systemRole === "admin";
 
   async function saveInfo(e: FormEvent) {
     e.preventDefault();
@@ -209,6 +214,7 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
         `/api/spaces/${spaceId}/invites`,
         {
           role: chosenRole,
+          ...(canOfferSignup && signup ? { include_signup: true } : {}),
           offer_my_agents: external && offer,
           require_agents: external && offer,
           max_uses: invMaxUses,
@@ -375,7 +381,7 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
             {isOwner && !privateRoom && (
               <label className="field">
                 <span>{tr("协作模式")}</span>
-                <select value={kind} onChange={(e) => { setKind(e.target.value as SpaceKind); setInvRole(""); setLatest(null); }}>
+                <select value={kind} onChange={(e) => { setKind(e.target.value as SpaceKind); setInvRole(""); setSignup(false); setInvMaxUses(null); setLatest(null); }}>
                   <option value="project">{tr("标准共享项目空间（Bot 默认长期有效）")}</option>
                   <option value="external_group">{tr("外部协作组（Bot 限时共享 + 支持续期 Key 延时）")}</option>
                 </select>
@@ -487,7 +493,7 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
       {canManage && (
         <section className="card space-card">
           <h4>{external ? tr("外部成员入组码") : tr("邀请链接")}</h4>
-          <p className="muted small">{external ? tr("请将入组码发给已注册的外部成员。创建者和组内成员不能用原账号领取独立工作区。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。")}</p>
+          <p className="muted small">{ordinary ? tr("同事可共用一个邀请链接。加入后可查看项目全部历史会话、附件与任务。") : external ? tr("请将入组码发给已注册的外部成员。创建者和组内成员不能用原账号领取独立工作区。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。")}</p>
           {!detail.archived && (
             <form ref={invitationForm} className="space-invite-form" onSubmit={e => { e.preventDefault(); if (!external) void createInvite(false); }}>
               <select
@@ -495,6 +501,8 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
                 value={chosenRole}
                 onChange={(e) => {
                   setInvRole(e.target.value as SpaceInviteItem["role"]);
+                  setSignup(false);
+                  setInvMaxUses(null);
                   setLatest(null);
                 }}
                 aria-label={tr("邀请角色")}
@@ -505,7 +513,7 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
                 {isOwner && !privateRoom && <option value="admin">{tr("管理员")}</option>}
               </select>
               <select disabled={creatingInvite} value={invMaxUses} onChange={(e) => { setInvMaxUses(Number(e.target.value)); setLatest(null); }} aria-label={tr("可用人数")}>
-                {[1, 2, 3, 5, 7].map((n) => (
+                {(ordinary ? Array.from({ length: seats }, (_, i) => i + 1) : [1, 2, 3, 5, 7]).map((n) => (
                   <option key={n} value={n}>{tr("{n} 人可用", { n })}</option>
                 ))}
               </select>
@@ -522,6 +530,11 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
                   <option value={168}>{tr("7 天")}</option>
                   <option value={720}>{tr("30 天")}</option>
                 </select>
+                {canOfferSignup && <label className="small">
+                  <input type="checkbox" disabled={creatingInvite || isFull} checked={signup}
+                    onChange={e => { setSignup(e.target.checked); setLatest(null); }} />
+                  {tr("允许新同事用此链接注册（最多 {n} 个新账号）", { n: invMaxUses })}
+                </label>}
                 <button type="submit" className="btn primary small" disabled={creatingInvite || isFull}>
                   {creatingInvite ? tr("生成中…") : tr("生成邀请链接")}
                 </button>
@@ -564,6 +577,7 @@ export default function SpaceSettings({ spaceId, showInvite, currentUserId, onSp
                   <div className="space-invite-meta">
                     <span className={`tag ${inv.state === "open" ? "ok" : ""}`}>{inviteStateLabel(inv.state)}</span>
                     <span className="tag">{roleLabel(inv.role)}</span>
+                    {inv.include_signup && <span className="tag">{tr("含注册邀请")}</span>}
                     {inv.role === "external" && inv.offered_agent_count != null &&
                       <span className="small">{offerSummary(inv.offered_agent_count)}</span>}
                     {!!inv.pending_agent_count && <span className="small">{tr("{n} 项待接入", { n: inv.pending_agent_count })}</span>}

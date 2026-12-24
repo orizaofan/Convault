@@ -1,11 +1,11 @@
 import http from 'node:http';
-import { assignedEndpoint } from './agy-work.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { Store, decodeSecret, verifyWebhook } from './legacy.mjs';
 
+import { assignedEndpoint } from './agy-work.mjs';
 import { runAgyAcp } from './agy-acp.mjs';
 
 export { runAgyAcp as runAgy };

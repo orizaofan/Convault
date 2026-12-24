@@ -1,10 +1,9 @@
-import { useEffect, useState } from "react";
+import { TaskPages, useContinueTasks } from "./ContinueTasks";
 import { FirstSteps } from "./FirstSteps";
-import { api, ContinueSection, getActiveSpaceId, spaceHash } from "../api";
+import { getActiveSpaceId, spaceHash } from "../api";
 import { WelcomeAvatar } from "./Agent";
 import Icon from "./Icon";
 import { SECTION_LABEL, TaskRow } from "./Sidebar";
-import { subscribeEvents } from "../events";
 import { tr } from "../i18n";
 
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
@@ -29,50 +28,12 @@ function ShortcutHint() {
 
 /** The main area with no conversation open: what to pick up again (需要你回答 / 新结果 / 补充待处理 /
  *  进行中与等待), the same groups as the sidebar's 任务 tab. With nothing open, the welcome page. */
-export default function ReturnView({ version, readOnly, onClip }: { version: number; readOnly?: boolean; onClip: () => void }) {
-  const [sections, setSections] = useState<ContinueSection[] | null>(null);
-
-  const [retry, setRetry] = useState(0);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let live = true;
-    let serial = 0;
-    const load = async () => {
-      const request = ++serial;
-      try {
-        const r = await api<{ sections: ContinueSection[] }>("GET", "/api/work-items/continue");
-        if (live && request === serial) {
-          setSections(r.sections);
-          setFailed(false);
-        }
-      } catch {
-        if (live && request === serial) setFailed(true);
-      }
-    };
-    load();
-    const t = setInterval(() => !document.hidden && load(), 15000);
-    const onVisible = () => !document.hidden && load();
-    let sseTimer: number | undefined;
-    const unsub = subscribeEvents((ev) => {
-      if (ev.kind === "work") {
-        clearTimeout(sseTimer);
-        sseTimer = window.setTimeout(() => load(), 150);
-      }
-    });
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      live = false;
-      clearInterval(t);
-      clearTimeout(sseTimer);
-      unsub();
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [version, retry]);
-
+export default function ReturnView({ readOnly, onClip }: { readOnly?: boolean; onClip: () => void }) {
+  const { sections, failed, refresh } = useContinueTasks();
   const open = sections?.filter((x) => x.key !== "recent" && x.items.length > 0) ?? [];
   const warning = failed && <p role="alert" className="small">
     {tr("暂时无法更新任务列表。")}{" "}
-    <button className="link-btn" onClick={() => { setFailed(false); setRetry(v => v + 1); }}>{tr("重试")}</button>
+    <button className="link-btn" onClick={refresh}>{tr("重试")}</button>
   </p>;
   if (sections === null && !failed) return <div className="empty-main" role="status" aria-busy="true">{tr("加载中…")}</div>;
   if (open.length === 0) return <Welcome readOnly={readOnly} onClip={onClip} warning={warning} />;
@@ -96,13 +57,14 @@ export default function ReturnView({ version, readOnly, onClip }: { version: num
         <section key={x.key} className="return-section" aria-label={SECTION_LABEL[x.key]}>
           <h3>
             {SECTION_LABEL[x.key]}
-            <span className="muted"> {x.items.length}</span>
+            <span className="muted"> {x.total ?? x.items.length}</span>
           </h3>
           <div className="return-list">
             {x.items.map((w) => (
               <TaskRow key={w.work_item_id} w={w} active={false} />
             ))}
           </div>
+          <TaskPages section={x} />
         </section>
       ))}
       <ShortcutHint />

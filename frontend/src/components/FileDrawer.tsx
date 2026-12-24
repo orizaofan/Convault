@@ -426,7 +426,7 @@ export default function FileDrawer({ conversationId, version, readOnly = false, 
   }, [onClose, previewOpen, routeVisible]);
 
   return (
-    <ConversationPanel className="file-drawer" label={tr("会话文件")} notice={locateAlert}>
+    <ConversationPanel onSwipeClose={previewOpen ? undefined : onClose} className="file-drawer" label={tr("会话文件")} notice={locateAlert}>
       <div className="panel-head">
         <h3>{tr("文件")}</h3>
         <button className="icon-btn" onClick={onClose} aria-label={tr("关闭文件列表")} title={tr("关闭（Esc）")}>

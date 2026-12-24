@@ -51,6 +51,7 @@ def test_lightweight_executor_is_not_offered_heavy_work(client, anon):
     work = tool(anon, tiny, "list_my_work")
     assert [i["work_item_id"] for i in work["items"]] == [light]
     assert [i["work_item_id"] for i in work["waiting"]] == [heavy] and "video processing" in work["waiting"][0]["not_offered"]
+    assert "claim_work_item_args" not in work["waiting"][0]
     refused = claim(anon, tiny, heavy)
     assert "needs video processing" in refused["error"] and "2048 MB of memory, 600 MB usable" in refused["error"]
     ov = tool(anon, intake, "get_work_item", work_item_id=heavy)
@@ -126,7 +127,9 @@ def test_one_active_task_per_executor_and_steward_counts(client, anon):
         res = list(pool.map(lambda w: claim(anon, ex, w), [w1, w2]))
     ok = [r for r in res if r.get("claimed")]
     assert len(ok) == 1 and any("limit is 1" in r.get("error", "") for r in res), res
-    assert "Do not claim more now" in tool(anon, ex, "list_my_work")["capacity"]
+    poll = tool(anon, ex, "list_my_work")
+    assert "Do not claim more now" in poll["capacity"]
+    assert not any("claim_work_item_args" in item for item in poll["items"])
     # A Steward pass for the same executor waits for the slot too.
     aid = configure(client, ex, [cid])["assignment_id"]
     st = tool(anon, ex, "claim_steward_run", assignment_id=aid, idempotency_key=next(KEY))
@@ -156,6 +159,18 @@ def test_executors_sharing_a_host_share_its_slots(client, anon):
     c = make_token(client, "AGY", [], permissions=EXECUTOR)
     tool(anon, c, "report_executor_status", status=status(["text"], host="cd" * 16))
     assert claim(anon, c, task(anon, intake, cid, "丙", "AGY"))["claimed"]
+
+
+def test_revoked_host_report_does_not_limit_a_replacement(client, anon):
+    intake = make_token(client, "Intake", [], permissions=INTAKE)
+    cid = tool(anon, intake, "create_conversation", title="换机", idempotency_key=next(KEY))["conversation_id"]
+    old = make_token(client, "Old", [], permissions=EXECUTOR)
+    new = make_token(client, "New", [], permissions=EXECUTOR)
+    for ex, slots in [(old, 1), (new, 2)]:
+        tool(anon, ex, "report_executor_status", status=status(["text"], max_concurrent=2, host_slots=slots))
+    assert client.delete(f"/api/tokens/{old['id']}").is_success
+    for title in ("甲", "乙"):
+        assert claim(anon, new, task(anon, intake, cid, title, "New"))["claimed"]
 
 
 def test_helper_measures_and_enforces(client, anon, tmp_path):

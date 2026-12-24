@@ -23,7 +23,7 @@ def test_external_rooms_only_by_invitation(app, client, settings, anon, monkeypa
     bot = make_token(client, "Helper", [private["id"]],
                      permissions=["read", "append_messages", "upload_attachments", "execute_work"])
     aid = ok(client.post("/api/agents", json={"token_id": bot["id"]}), 201)["id"]
-    ok(client.post(base + "/participants", json={"agent_id": aid}), 201)
+    ok(client.post(base + "/participants", json={"agent_id": aid, "policy": {"workspace_role": "group-only"}}), 201)
     invite = ok(client.post(base + "/invites", json={"role": "external", "max_uses": 2, "offer_my_agents": True}), 201)
     key = invite["secret"]
     assert f"/#/space-join/{key}" in invite["url"]
@@ -67,12 +67,15 @@ def test_external_rooms_only_by_invitation(app, client, settings, anon, monkeypa
     assert ok(alice.get(room + "/external-agents"))["items"][0]["agent_id"] == aid
     assert bob.post(room + "/external-agents/" + aid).status_code == 404
     grant = ok(alice.post(room + "/external-agents/" + aid), 201)
+    assert "group-only" not in str(ok(alice.get(room + "/participants")))
+    ok(client.patch(base + "/participants/" + aid, json={"policy": {"workspace_role": "group-only-v2"}}))
     assert alice.post(room + "/external-agents/" + aid).status_code == 400
     job = ok(alice.post(f"/api/conversations/{cid}/work-items", headers=ha, json={
         "title": "Review", "instructions": "Review this file", "executor_token_id": grant["token_id"]}), 201)
     claim = tool(anon, bot, "claim_work_item", work_item_id=job["work_item"]["work_item_id"],
                  idempotency_key="external-agent-claim")
     assert claim.get("claimed") is True, claim
+    assert claim["context"]["focus"]["workspace_role"] is None
     assert "error" not in tool(anon, bot, "get_conversation", conversation_id=cid)
     assert not ok(bob.get(f"/api/spaces/{b['id']}/participants"))["items"]
     assert client.get(room).status_code == 404

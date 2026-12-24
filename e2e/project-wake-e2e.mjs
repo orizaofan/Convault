@@ -26,6 +26,7 @@ for (const [engine,width] of [[webkit,402],[chromium,1280]]) {
       });
       await page.goto(base + '/#/w/7/c/' + conversation.id + '/w/wi_wake');
       await page.locator('.work-title-row').getByText(task.title,{exact:true}).waitFor();
+      await page.locator('.progress-trigger').click();
       const next = await page.locator('.work-next').innerText();
       assert.match(next, /是否接单由持有者决定/);
       assert.doesNotMatch(next, /连接后开始|已通过 Webhook 唤醒|下次轮询时开始/);

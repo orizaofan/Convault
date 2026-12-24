@@ -70,6 +70,11 @@ anonymous and with an MCP token.
   internal network only, no credentials besides its database role and read-only MinIO identity, CPU/memory/pids limits) and,
   per file, in a child process without database credentials and with resource limits. Content
   results use the same scope and deletion conditions as every other search result.
+- On-demand task reads use the same limited decoder. Compose connects the app to the indexer
+  over a private Unix socket, with no TCP listener. Recreate both services when upgrading.
+  The app verifies the lease and source twice. The indexer checks the file digest and returns
+  the selection in memory. An unavailable socket fails closed. Standalone installations without
+  `TASK_READER_SOCKET` run the child locally and lack the separate container boundary.
 - 授权给智能体 (docs/handoff.md) adds or removes exactly one (token, conversation) row under a row
   lock on the token; web session + CSRF only. It refuses revoked, expired, legacy and non-read/export
   tokens with an explanation, and never changes permissions or expiry. Since 2026-11-10 it also grants

@@ -216,14 +216,14 @@ try {
   });
   const cl1 = await codex.call("claim_work_item", { work_item_id: wid, idempotency_key: `cl1-${STAMP}-0001` });
   assert(cl1.claimed === true, "codex claim 1 failed");
-  // Live running animation: chat-stream working bubble, sidebar pulsing dot, orbit avatar, WorkPanel live badge
-  const liveBubble = page.locator(".live-work-bubble", { hasText: `codex-e2e-${STAMP}` });
+  // Check the running ring in the chat, sidebar and inspector.
+  const liveBubble = page.locator(".live-work-stack").getByRole("button", { name: new RegExp(`codex-e2e-${STAMP}`) });
   await liveBubble.waitFor({ timeout: 5000 });
   await liveBubble.locator('svg.character[data-state="orbit"]').waitFor({ timeout: 4000 });
-  await page.locator(`.sidebar a[href="#/c/${convId}"] .conv-work-pill.running .live-dot`).waitFor({ timeout: 5000 });
+  await page.locator(`.sidebar a[href="#/c/${convId}"] .conv-work-pill.running .task-progress[data-symbol=dot] .task-orbit circle:last-child`).waitFor({ timeout: 5000 });
   await liveBubble.click();
-  await page.locator(".work-title-row .work-status.in_progress.is-live .live-dot").waitFor({ timeout: 4000 });
-  await page.locator('.work-sub svg.character[data-state="orbit"]').waitFor({ timeout: 4000 });
+  await page.locator(".work-title-row .work-status.in_progress[data-symbol=dot] .task-orbit circle:last-child").waitFor({ timeout: 4000 });
+  await page.locator('.work-title-row svg.character[data-state="orbit"]').waitFor({ timeout: 4000 });
   await page.getByRole("button", { name: "关闭任务面板", exact: true }).click();
   const sync1 = await codex.call("sync_conversation", { conversation_id: convId, since_seq: 0 });
   assert(sync1.new_messages.length >= 2, `codex sync_conversation missing messages: ${JSON.stringify(sync1)}`);
@@ -233,7 +233,7 @@ try {
   await qMsg.waitFor({ timeout: 4000 });
   await liveBubble.waitFor({ state: "detached", timeout: 4000 });
   await qMsg.getByRole("button", { name: "回复这个问题" }).waitFor();
-  ok("Codex claimed task (live orbit bubble & pulsing running badges seen via SSE), synced incrementally, and asked question");
+  ok("Codex claimed task (running rings updated via SSE), synced incrementally, and asked question");
 
   // 3. Admin answers directly in browser UI -> Codex resumes, writes handoff, submits v1
   await qMsg.getByRole("button", { name: "回复这个问题" }).click();

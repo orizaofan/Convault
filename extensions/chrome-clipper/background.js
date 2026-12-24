@@ -38,3 +38,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   );
   return true;
 });
+
+// Discard the temporary post snapshot when its transfer tab is closed.
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const tabKey = "video-tab-" + tabId;
+  const key = (await chrome.storage.session.get(tabKey))[tabKey];
+  if (key?.startsWith("video-")) await chrome.storage.session.remove([key, tabKey]);
+});

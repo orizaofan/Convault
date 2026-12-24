@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工作坊 · 时间分配</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #f3f6f4; color: #183930; font: 15px/1.55 system-ui,sans-serif }
+main { margin: 0 auto; max-width: 480px; padding: clamp(18px, 6vw, 36px) }
+h1 { margin: 0 0 20px; font-size: 22px; letter-spacing: .02em }
+article { background: #fff; box-shadow: 0 2px 14px #18393009; border-radius: 20px; padding: 22px }
+strong, output { font-variant-numeric: tabular-nums }
+strong { display: block; font-size: 42px; letter-spacing: -.04em }
+label { display: flex; justify-content: space-between; gap: 8px; margin-top: 20px }
+input { margin: 10px 0; width: 100%; accent-color: #146854 }
+small { color: #517166; font-size: 13px }
+#bar { margin: 20px 0 10px; height: 12px; overflow: hidden; border-radius: 8px; display: flex }
+#talk { background: #146854; width: 80% }
+#buffer { background: #dab56a; flex: 1 }
+button { background: transparent; border: 1px solid #cadad3; color: inherit; font: inherit; padding: 8px 16px; border-radius: 20px; margin-top: 20px }
+</style>
+</head>
+<body>
+<main>
+<h1>工作坊 · 时间分配</h1>
+<article>
+<small>每位发言时间</small><strong id="slot" aria-live="polite">6 分钟</strong>
+<div id="bar" aria-hidden="true"><div id="talk"></div><div id="buffer"></div></div>
+<small id="split">发言 48 分钟　讨论 12 分钟</small>
+<form>
+<label for="duration">总时长 <output id="minutes">60 分钟</output></label>
+<input type="range" id="duration" min="30" max="120" step="5" value="60">
+<label for="people">发言人数 <output id="count">8 人</output></label>
+<input type="range" id="people" min="2" max="24" value="8">
+<label for="reserve">留给讨论 <output id="discussion">12 分钟</output></label>
+<input type="range" id="reserve" min="0" max="25" value="12">
+<button type="button" id="reset">恢复初始安排</button>
+</form>
+</article>
+</main>
+<script>
+const get = id => document.getElementById(id);
+function update() {
+  const total = Number(get('duration').value);
+  const reserved = Number(get('reserve').value);
+  const people = Number(get('people').value);
+  const seconds = Math.floor((total - reserved) * 60 / people);
+  get('slot').textContent = (seconds >= 60 ? Math.floor(seconds / 60) + ' 分钟' : '') +
+    (seconds % 60 ? ' ' + seconds % 60 + ' 秒' : '');
+  get('talk').style.width = (total - reserved) / total * 100 + '%';
+  get('split').textContent = '发言 ' + (total - reserved) + ' 分钟　讨论 ' + reserved + ' 分钟';
+  get('minutes').textContent = total + ' 分钟';
+  get('count').textContent = people + ' 人';
+  get('discussion').textContent = reserved + ' 分钟';
+}
+document.querySelector('form').addEventListener('input', update);
+get('reset').onclick = () => { document.querySelector('form').reset(); update(); };
+update();
+</script>
+</body>
+</html>

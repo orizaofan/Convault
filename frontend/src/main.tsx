@@ -5,6 +5,8 @@ import { installFileDropGuard } from "./dnd";
 import { registerPwa } from "./pwa";
 import { trackVisualViewport } from "./layout";
 import "./styles.css";
+import "./phoneSwipes.css";
+import "./iosWorkspace.css";
 
 installFileDropGuard();
 registerPwa();

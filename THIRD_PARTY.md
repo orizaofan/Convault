@@ -1,6 +1,6 @@
 # 第三方组件与素材 · Third-party notices
 
-Convault 自身代码采用 [Apache License 2.0](LICENSE)。此仓库提供可自行构建的源码，包括 Web、后端、执行端、Bridge、Mac 客户端和剪藏扩展。构建时下载的组件保留各自的许可证。仓库没有预制镜像、模型权重或打包后的客户端。
+Convault 自身代码采用 [Apache License 2.0](LICENSE)。此仓库提供可自行构建的源码，包括 Web、后端、执行端、Bridge、Mac 和 iOS 客户端和剪藏扩展。构建时下载的组件保留各自的许可证。仓库没有预制镜像、模型权重或打包后的客户端。
 
 ## 仓库内的文件
 
@@ -13,6 +13,7 @@ Convault 自身代码采用 [Apache License 2.0](LICENSE)。此仓库提供可�
 
 ## 构建时取得的依赖
 
+- **会话白板**。构建时加载 [Excalidraw 0.18.1](https://github.com/excalidraw/excalidraw/tree/v0.18.1)，保留其 [MIT 许可声明](frontend/public/excalidraw-license.txt)。白板字体随依赖安装，构建时从该包的 `dist/prod/fonts` 目录复制到 `board/fonts`。
 - **Web 与测试**。完整版本及许可标记见 [Web lockfile](frontend/package-lock.json) 和 [E2E lockfile](e2e/package-lock.json)。React、React DOM 和 Scheduler 采用 MIT。构建工具依赖包括 [caniuse-lite](https://github.com/browserslist/caniuse-lite) 的 CC BY 4.0 数据，浏览器测试使用 Apache-2.0 的 Playwright。
 - **Python**。依赖见 [pyproject.toml](backend/pyproject.toml) 和[锁定版本](backend/requirements.txt)。其中包括 [Psycopg](https://github.com/psycopg/psycopg)（LGPL-3.0）、[certifi](https://github.com/certifi/python-certifi)（MPL-2.0）和 [resvg-py](https://github.com/baseplate-admin/resvg-py)（MIT）。分发运行环境时也要核对 PDFium、OpenCV、ONNX Runtime、RapidOCR 的原生库、模型及其随附声明。
 - **对象存储**。[存储构建文件](scripts/minio.Dockerfile) 在构建时分别下载并编译 [MinIO 服务端](https://github.com/minio/minio/blob/RELEASE.2025-10-15T17-29-55Z/LICENSE) 和 [mc 客户端](https://github.com/minio/mc/blob/RELEASE.2025-08-13T08-35-41Z/LICENSE)，两者均采用 GNU AGPL v3。使用[本地磁盘模式](docs/deployment.md#first-start)无需构建这两个组件。

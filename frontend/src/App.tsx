@@ -1,5 +1,7 @@
+import { CollectionProvider } from "./components/Collection";
 import { lazy, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { api, ApiError, AppConfig, Conversation, Me, SpaceSummary, UserRole, WorkCache, WorkRead, DESIGN_PREVIEW, onPageOutdated, pageOutdated, isSessionExpired, setActiveSpaceId, setUnauthorizedHandler, spaceHash } from "./api";
+import ProjectInvite from "./components/ProjectInvite";
+import { api, ApiError, AppConfig, Conversation, Me, SpaceSummary, UserRole, WorkCache, WorkRead, WorkSummary, DESIGN_PREVIEW, onPageOutdated, pageOutdated, isSessionExpired, setActiveSpaceId, setUnauthorizedHandler, spaceHash } from "./api";
 import HelpDrawer from "./components/HelpDrawer";
 import CommandPalette from "./components/CommandPalette";
 import RouteContent from "./components/RouteContent";
@@ -10,6 +12,7 @@ import OrgJoinView from "./components/OrgJoinView";
 import SpaceJoinView from "./components/SpaceJoinView";
 import { FeatureHelpHost } from "./components/FeatureHelp";
 import WebClipModal from "./components/WebClipModal";
+import { ContinueTasks } from "./components/ContinueTasks";
 import Sidebar from "./components/Sidebar";
 import { Resizer, usePaneWidth } from "./components/Resizer";
 import ConversationView, { forgetUnsentWork, hasUnsavedWork } from "./components/ConversationView";
@@ -62,6 +65,7 @@ function safeDecode(s: string): string {
 // #/c/<id>/description         … with the 会话说明 opened
 // #/c/<id>/w/<wi_id>           … with that work item open
 // #/c/<id>/dag                 … switched to the machine & task DAG view
+// #/c/<id>/boards              … whiteboards shared in this conversation
 // #/search?q=…&c=…             search (its state lives in the query string)
 // #/share                      Web Share Target landing page
 // #/new?title=…                新建会话 (the name optional)
@@ -76,7 +80,11 @@ function parseHash(hash = window.location.hash): Route {
       ? next : undefined;
     return { view: "join", secret: "", spaceId: null, nextHash };
   }
-  if (h.startsWith("join/")) return { view: "join", secret: safeDecode(h.slice(5).split("?")[0] || ""), spaceId: null };
+  if (h.startsWith("join/")) {
+    const secret = safeDecode(h.slice(5).split("?")[0] || "");
+    const nextHash = secret.startsWith("cvp_") ? "/#/space-join/" + encodeURIComponent(secret) : undefined;
+    return { view: "join", secret, spaceId: null, nextHash };
+  }
   if (h.startsWith("org-join/")) return { view: "org-join", secret: safeDecode(h.slice(9).split("?")[0] || ""), spaceId: null };
   if (h.startsWith("space-join/")) {
     const [secPart, qs] = h.slice(11).split("?");
@@ -112,8 +120,10 @@ function parseHash(hash = window.location.hash): Route {
   if (h.startsWith("c/")) {
     const [id, kind, value, sub, att] = h.slice(2).split("/");
     if (kind === "m" && /^\d+$/.test(value ?? "")) return { view: "chat", id, target: { seq: Number(value), attachmentId: sub === "a" ? att : undefined }, spaceId };
+    if (kind === "files") return { view: "chat", id, target: { files: true }, spaceId };
     if (kind === "description") return { view: "chat", id, target: { description: true }, spaceId };
     if (kind === "dag" || kind === "topology") return { view: "chat", id, target: { topology: true }, spaceId };
+    if (kind === "boards") return { view: "chat", id, target: { boards: true }, spaceId };
     if (kind === "w" && value?.startsWith("wi_")) return { view: "chat", id, target: { work: value }, spaceId };
     return { view: "chat", id, spaceId };
   }
@@ -144,6 +154,7 @@ export default function App() {
   const [sessionAttempt, setSessionAttempt] = useState(0);
   const [userId, setUserId] = useState<number | null>(null);
   const [username, setUsername] = useState("");
+  const [inviteSpace, setInviteSpace] = useState<number | null>(null);
   const [userRole, setUserRole] = useState<UserRole>("user");
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [configLoading, setConfigLoading] = useState(true);
@@ -154,6 +165,20 @@ export default function App() {
     setStorageSpaceId(initial.spaceId);
     return initial;
   });
+  // Reply is a single user gesture. Never put the question or a replayable action in the URL.
+  const pendingAnswer = useRef<{ hash: string; target: LocateTarget } | null>(null);
+  const answerRequest = useRef(0);
+  function answerTask(w: WorkSummary) {
+    if (w.excerpt?.kind !== "question" || !w.excerpt.message_id || readOnly) return;
+    const hash = spaceHash(`#/c/${w.conversation_id}`);
+    const target = { answer: { workId: w.work_item_id, questionId: w.excerpt.message_id, request: ++answerRequest.current } };
+    if (window.location.hash === hash) {
+      setRoute({ view: "chat", id: w.conversation_id, spaceId: activeSpaceId, target });
+    } else {
+      pendingAnswer.current = { hash, target };
+      window.location.hash = hash;
+    }
+  }
   const [spaces, setSpaces] = useState<SpaceSummary[]>([]);
   const [spacesChecked, setSpacesChecked] = useState(false);
   const spaceRequest = useRef(0);
@@ -198,6 +223,7 @@ export default function App() {
   const [loadedWorkConversations, setLoadedWorkConversations] = useState<ReadonlySet<string>>(new Set());
   const [motionGestures, setMotionGestures] = useState<Record<string, MotionGesture>>({});
   const [listVersion, setListVersion] = useState(0);
+  const [messageVersion, setMessageVersion] = useState(0);
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
   const [outdated, setOutdated] = useState(pageOutdated);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -240,6 +266,7 @@ export default function App() {
     setStorageUserId(null);
     userIdRef.current = null;
     authedRef.current = false;
+    pendingAnswer.current = null;
     returnTrail.current = [];
     setHelpSource(null);
     sourceHash.current = null;
@@ -249,6 +276,7 @@ export default function App() {
     closeHelp();
     setCmdOpen(false);
     setAuthed(false);
+    setInviteSpace(null);
     setUserId(null);
     setUsername("");
     setUserRole("user");
@@ -344,12 +372,12 @@ export default function App() {
   }, []);
 
   // Lists and details observe the same tasks. A slower older read cannot replace a newer read.
-  const receiveWork = useCallback<WorkRead>((items, requestedAt, source) => {
+  const receiveWork = useCallback<WorkRead>((items, requestedAt, source, membership) => {
     if (!authedRef.current) return;
     setWorkCache((cur) => {
       const next = { ...cur };
       if (source === "continue") {
-        const listed = new Set(items.map((w) => w.work_item_id));
+        const listed = new Set(membership ?? items.map((w) => w.work_item_id));
         // The continue list owns membership for inactive conversations. A task omitted from its
         // next snapshot must not leave an old "running"/"needs answer" avatar behind.
         for (const [id, entry] of Object.entries(next)) {
@@ -393,7 +421,9 @@ export default function App() {
   useEffect(() => {
     let active = true;
     const epoch = sessionEpochRef.current;
-    api<Me>("GET", "/api/auth/me").then(me => {
+    // All sidebar reads wait for this initial account check. A stalled
+    // connection must eventually reveal the existing retry screen.
+    api<Me>("GET", "/api/auth/me", undefined, { timeoutMs: 25000 }).then(me => {
       if (active && epoch === sessionEpochRef.current) {
         if (!validSessionUser(me)) { setAuthed(false); return; }
         applySignedIn({ user_id: me.user_id, username: me.username, role: me.role ?? "user", avatar_url: me.avatar_url, onboarding_pending: me.onboarding_pending, bot_risk_ack: me.bot_risk_ack }, { broadcast: false });
@@ -459,7 +489,12 @@ export default function App() {
       // A page from before a deployment picks up the new version when the user moves on, unless
       // that would lose a draft or an upload; then the notice below offers the refresh.
       const next = parseHash(to);
+      if (next.view === "chat" && pendingAnswer.current?.hash === to) next.target = pendingAnswer.current.target;
+      pendingAnswer.current = null;
       const previous = parseHash(from);
+      if (previous.view === "library" && next.view === "search" && previous.spaceId === next.spaceId) {
+        history.replaceState({ ...history.state, cvFromLibrary: true }, "");
+      }
       setActiveSpaceId(next.spaceId);
       setStorageSpaceId(next.spaceId);
       if (next.view === "help" && previous.view !== "help") {
@@ -683,13 +718,14 @@ export default function App() {
   const active = convs.find((c) => c.id === activeId) ?? null;
 
   return (
-    <div data-motion={motion} className={`layout ${hasMain ? "has-main" : ""} ${fullMain ? "full-main" : ""}`} key={`${userId ?? "anon"}-${spaceKey}`}
+    <div data-motion={motion} data-phone-layout="1" data-phone-main={hasMain ? "detail" : "list"} className={`layout ${hasMain ? "has-main" : ""} ${fullMain ? "full-main" : ""}`} key={`${userId ?? "anon"}-${spaceKey}`}
       onFocusCapture={event => {
         const target = event.target;
         if (route.view !== "help" && !target.closest(".cmd-palette, .feature-help, .help-drawer, .menu-layer")) {
           sourceFocus.current = target;
         }
       }}>
+      <ContinueTasks onLoaded={receiveWork} answer={readOnly ? undefined : answerTask}>
       <DialogHost />
       <OnboardingModal
         open={onboardingOpen && activeSpace?.kind !== "external_room"}
@@ -725,7 +761,10 @@ export default function App() {
           }}
         />
       )}
+      {activeSpace && canManageSpace && !activeSpace.archived && (activeSpace.kind ?? "project") === "project" &&
+        <ProjectInvite space={activeSpace} admin={userRole === "admin"} open={inviteSpace === activeSpace.id} close={() => setInviteSpace(null)} />}
       <Sidebar
+        onInviteProject={setInviteSpace}
         onClip={readOnly || hasMain ? undefined : openClip}
         activeId={activeId}
         activeSpace={activeSpace}
@@ -737,6 +776,7 @@ export default function App() {
         onWorkLoaded={receiveWork}
         onGesturesChanged={setMotionGestures}
         version={listVersion}
+        messageVersion={messageVersion}
         deleted={deleted}
         onLoaded={(items) => {
           if (authedRef.current) setConvs(items);
@@ -750,6 +790,7 @@ export default function App() {
       <Resizer pane={sidebar} label={tr("调整会话列表宽度")} edge="right" />
       <RouteVisible.Provider value={route.view !== "help"}>
         <main className="main" hidden={route.view === "help"}>
+          <CollectionProvider enabled={activeSpaceId == null && userId != null} searching={page?.view === "search"} onChanged={refreshList}>
           {page && <RouteContent key={`${spaceKey}-${activeId ?? page.view}`} home={page.view === "chat" && !activeId}>
             {page.view === "library" ? (
               <Library readOnly={readOnly} />
@@ -801,6 +842,7 @@ export default function App() {
                 config={config}
                 role={userRole}
                 onChanged={refreshList}
+                onMessagePosted={() => setMessageVersion(v => v + 1)}
                 onDeleted={(id) => {
                   // Open the neighbour in the sidebar order, or the empty state if none is left.
                   const i = convs.findIndex((c) => c.id === id);
@@ -813,11 +855,13 @@ export default function App() {
                 }}
               />
             ) : (
-              <ReturnView readOnly={readOnly} version={listVersion} onClip={openClip} />
+              <ReturnView readOnly={readOnly} onClip={openClip} />
             )}
           </RouteContent>}
+          </CollectionProvider>
         </main>
       </RouteVisible.Provider>
+      </ContinueTasks>
       {route.view === "help" && (
         <main className="main" ref={helpMain} tabIndex={-1}>
           <RouteContent key="help" home={false}>

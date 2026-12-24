@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from ..db import session_scope
 from ..security.auth import Principal, require_user
@@ -13,6 +13,30 @@ from ..services.recorder import IdempotencyConflict
 from .common import settings_of
 
 router = APIRouter()
+
+
+class IOSRegistration(BaseModel):
+    model_config = {"extra": "forbid"}
+    token: SecretStr
+    binding: str
+    environment: str
+    topic: str
+
+
+@router.put("/api/ios/device")
+def register_ios(request: Request, body: IOSRegistration, p: Principal = Depends(require_user)):
+    from ..messaging.apple_push import register
+    with session_scope() as db:
+        register(db, settings_of(request), p, body.token.get_secret_value(), body.binding, body.environment, body.topic)
+    return {"registered": True}
+
+
+@router.delete("/api/ios/device")
+def unregister_ios(p: Principal = Depends(require_user)):
+    from ..messaging.apple_push import unregister
+    with session_scope() as db:
+        unregister(db, p)
+    return {"registered": False}
 
 
 class LinkIn(BaseModel):
@@ -36,6 +60,7 @@ def unlink_work(work_item_id: str, link_id: str, p: Principal = Depends(require_
 
 
 class WorkIn(BaseModel):
+    grant_access: bool = True
     client_message_id: str | None = Field(default=None, min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=200)
     instructions: str = Field(min_length=1, max_length=100_000)
@@ -48,6 +73,7 @@ class WorkIn(BaseModel):
 
 
 class ParallelIn(BaseModel):
+    grant_token_ids: list[str] | None = Field(default=None, max_length=5)
     model_config = {"extra": "forbid"}
     client_message_id: str = Field(min_length=1, max_length=100, pattern=r"\S")
     title: str = Field(min_length=1, max_length=200)
@@ -77,6 +103,7 @@ class InputIn(BaseModel):
 
 
 class ContinueIn(BaseModel):
+    grant_access: bool = True
     client_message_id: str | None = Field(default=None, min_length=1, max_length=100)
     text: str | None = Field(default=None, max_length=100_000)
     material_ids: list[str] = Field(default_factory=list, max_length=work_svc.MAX_MATERIALS)
@@ -91,22 +118,31 @@ class CancelIn(BaseModel):
 
 
 class HandoffRequestIn(BaseModel):
+    grant_access: bool = True
     executor_token_id: str = Field(min_length=1, max_length=40)
     grace_seconds: int = Field(default=120, ge=60, le=600)
     grant_private: bool = False
 
 
 @router.get("/api/work-items")
-def recent_work(status: str | None = None, q: str | None = None, limit: int = 30, p: Principal = Depends(require_user)):
+def recent_work(status: str | None = None, q: str | None = None, limit: int = 30,
+                page: int | None = Query(None, ge=1), p: Principal = Depends(require_user)):
     with session_scope() as db:
-        return work_svc.find(db, p, query=q, status=status, limit=limit)
+        # Global task surfaces follow the active conversation list. Archived details stay readable.
+        return work_svc.find(db, p, query=q, status=status, limit=limit, include_archived=False, page=page)
 
 
 @router.get("/api/work-items/continue")
-def continue_view(p: Principal = Depends(require_user)):
+def continue_view(p: Principal = Depends(require_user),
+                  needs_you: int = Query(1, ge=1), approvals: int = Query(1, ge=1),
+                  reviews: int = Query(1, ge=1), additions: int = Query(1, ge=1), new_results: int = Query(1, ge=1),
+                  in_motion: int = Query(1, ge=1)):
     """The 任务 view: grouped by what the user can do next (services/work.py continue_list)."""
     with session_scope() as db:
-        return work_svc.continue_list(db, p)
+        return work_svc.continue_list(db, p, pages={
+            "needs_you": needs_you, "approvals": approvals, "reviews": reviews, "additions": additions,
+            "new_results": new_results, "in_motion": in_motion,
+        })
 
 
 class SeenIn(BaseModel):
@@ -146,7 +182,7 @@ async def create_work(conversation_id: str, body: WorkIn, request: Request, p: P
                                        title=body.title, instructions=body.instructions, objective=body.objective,
                                        material_ids=body.material_ids, attachment_ids=body.attachment_ids,
                                        executor=body.executor_token_id, client_message_id=body.client_message_id,
-                                       grant_private=body.grant_private, requirement_evidence=body.requirement_evidence)
+                                       grant_private=body.grant_private, grant_access=body.grant_access, requirement_evidence=body.requirement_evidence)
     except IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -181,7 +217,7 @@ async def continue_work(work_item_id: str, body: ContinueIn, request: Request, p
         return await run_in_threadpool(work_svc.continue_item, settings_of(request), p, work_item_id=work_item_id,
                                        text=body.text, material_ids=body.material_ids,
                                        attachment_ids=body.attachment_ids, executor=body.executor_token_id,
-                                       client_message_id=body.client_message_id, grant_private=body.grant_private,
+                                       client_message_id=body.client_message_id, grant_private=body.grant_private, grant_access=body.grant_access,
                                        requirement_evidence=body.requirement_evidence)
     except IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -198,7 +234,7 @@ async def request_work_handoff(
         work_item_id=work_item_id,
         executor=body.executor_token_id,
         grace_seconds=body.grace_seconds,
-        grant_private=body.grant_private,
+        grant_private=body.grant_private, grant_access=body.grant_access,
     )
 
 

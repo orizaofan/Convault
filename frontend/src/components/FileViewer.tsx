@@ -1,13 +1,16 @@
+import { useMobileBack } from "./useMobileBack";
 import { useCallback, useContext, Component, lazy, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, RevisionFamily, RevisionVersion, url } from "../api";
 import { formatBytes, formatDateTime } from "../format";
 import FileBadge from "./FileBadge";
 import Clamp from "./Clamp";
 import Icon from "./Icon";
+import { usePhoneSwipe } from "../usePhoneSwipe";
 import { RouteVisible, usePhone } from "../layout";
 import { tr } from "../i18n";
 import { canSystemShareFiles, localOfficeOpenLabel, openAttachmentViaSystemShare, useLocalAttachment } from "../localFileCache";
 import { notify } from "./Dialog";
+import ReturnRevision from "./ReturnRevision";
 
 type Available = Extract<RevisionVersion, { available: true }>;
 
@@ -212,37 +215,34 @@ function Picture({
 
 export default function FileViewer({ target, readOnly = false, canModerate = true, currentUserId, onClose, onLocate, onDelete, deleting, conversationId, conversationTitle, sourceForAttachment }: Props) {
   const routeVisible = useContext(RouteVisible);
-  const [id, setId] = useState(target.id);
+  // Switching sides uses the loaded family. All actions follow the visible version.
+  const [requestedId, setRequestedId] = useState(target.id);
+  const [pair, setPair] = useState<{ active: string; other: string } | null>(null);
+  const id = pair?.active ?? requestedId;
   const listAttachment = useRef(target.id);
   const [fam, setFam] = useState<RevisionFamily | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<{ message: string; retry: boolean } | null>(null);
-  const [compare, setCompare] = useState(false);
-  const [otherId, setOtherId] = useState<string | null>(null);
-  const [side, setSide] = useState<"a" | "b">("b"); // narrow compare: which version is shown
   const [zoom, setZoom] = useState<"fit" | number>("fit");
   const [playing, setPlaying] = useState(!!target.play);
   const first = useRef(true);
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [sizes, setSizes] = useState<Record<string, { w: number; h: number }>>({});
-  const [linking, setLinking] = useState(false);
   const stage = useRef<HTMLDivElement>(null);
   const box = useBox(stage);
   const narrow = usePhone();
+  const openedOnPhone = useRef(narrow);
+  useMobileBack(openedOnPhone.current, onClose);
 
   useEffect(() => {
     let current = true;
     setError(null);
     async function load() {
       try {
-        const f = await api<RevisionFamily>("GET", `/api/attachments/${id}/revisions`);
+        const f = await api<RevisionFamily>("GET", `/api/attachments/${requestedId}/revisions`);
         if (!current) return; // the reader has switched files or closed the preview
         setFam(f);
         setError(null);
-        const avail = f.versions.filter((x): x is Available => x.available);
-        const me = avail.find((x) => x.attachment_id === id);
-        const prev = me ? [...avail].reverse().find((x) => x.version < me.version) : undefined;
-        setOtherId(prev?.attachment_id ?? avail.find((x) => x.attachment_id !== id)?.attachment_id ?? null);
       } catch (e) {
         if (!current) return;
         const status = e instanceof ApiError ? e.status : 0;
@@ -251,7 +251,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
     }
     load();
     return () => { current = false; };
-  }, [id, attempt]);
+  }, [requestedId, attempt]);
   useEffect(() => {
     if (!first.current) setPlaying(false); // the GIF the viewer was opened to play keeps playing
     first.current = false;
@@ -269,38 +269,40 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
 
   const versions = fam?.versions ?? [];
   const avail = versions.filter((x): x is Available => x.available);
-  const cur = avail.find((x) => x.attachment_id === id);
-  // While the next family loads, keep the displayed version and its source together.
-  const lastCurRef = useRef<{ file: Available; listId: string } | undefined>(undefined);
-  if (cur) lastCurRef.current = { file: cur, listId: listAttachment.current };
-  const infoCur = lastCurRef.current?.file;
-  const source = sourceForAttachment?.(lastCurRef.current?.listId ?? target.id);
+  const cur = error ? undefined : avail.find(x => x.attachment_id === id);
+  const source = sourceForAttachment?.(listAttachment.current);
   const [openingOffice, setOpeningOffice] = useState(false);
-  const curLocal = useLocalAttachment(
-    infoCur
-      ? {
-          attachmentId: infoCur.attachment_id,
-          sha256: infoCur.sha256,
-          originalName: infoCur.original_name,
-          mime: infoCur.mime,
-          preview: infoCur.preview,
-          sizeBytes: infoCur.size_bytes,
-          conversationId: source?.conversation_id ?? conversationId ?? null,
-          conversationTitle: source?.conversation_title ?? conversationTitle ?? null,
-          messageSeq: infoCur.seq,
-        }
-      : null,
-  );
+  // Preview, cache and system share must all refer to the selected revision.
+  const fileMeta = cur ? {
+    attachmentId: cur.attachment_id,
+    sha256: cur.sha256,
+    originalName: cur.original_name,
+    mime: cur.mime,
+    preview: cur.preview,
+    sizeBytes: cur.size_bytes,
+    conversationId: source?.conversation_id ?? conversationId ?? null,
+    conversationTitle: source?.conversation_title ?? conversationTitle ?? null,
+    messageSeq: cur.seq,
+  } : null;
+  const curLocal = useLocalAttachment(fileMeta);
   useEffect(() => {
     if (cur) curLocal.autoCacheOnOpenOrPlay();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cur?.attachment_id]);
-  const other = avail.find((x) => x.attachment_id === otherId);
   const nav = target.nav && target.nav.length > 1 ? target.nav : null;
-  const isRasterImage = (x?: Available) => !!x?.preview && x.preview !== "video" && x.preview !== "audio" && x.preview !== "pdf" && x.preview !== "archive" && x.preview !== "office";
-  const comparable = (x?: Available) => isRasterImage(x);
-  const canCompare = avail.filter(comparable).length > 1 && comparable(cur);
-  const [a, b] = other && cur ? (other.version < cur.version ? [other, cur] : [cur, other]) : [cur, cur];
+  const isImage = (x?: Available) => x?.preview === "image" || x?.preview === "svg" || x?.preview === "gif";
+  const candidates = isImage(cur) ? avail.filter((x) => x.attachment_id !== id && isImage(x)) : [];
+  // Versions can branch. Prefer the declared base, then name an available alternative explicitly.
+  const base = candidates.find((x) => x.attachment_id === cur?.revises_attachment_id);
+  const suggested = base ?? [...candidates].reverse().find((x) => cur && x.version < cur.version) ?? candidates[0];
+  const other = candidates.find((x) => x.attachment_id === pair?.other);
+  const compare = !!other;
+  const panes = [cur, other].filter((v): v is Available => !!v).sort((a, b) => a.version - b.version);
+
+  function selectFile(next: string) {
+    setPair(null);
+    setRequestedId(next);
+  }
 
   function step(dir: 1 | -1) {
     if (nav) {
@@ -309,12 +311,12 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
       const next = i >= 0 ? nav[i + dir] : undefined;
       if (next) {
         listAttachment.current = next;
-        setId(next);
+        selectFile(next);
       }
     } else if (avail.length > 1 && cur) {
       const i = avail.indexOf(cur);
       const next = avail[i + dir];
-      if (next) setId(next.attachment_id);
+      if (next) selectFile(next.attachment_id);
     }
   }
 
@@ -322,7 +324,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
     if (!routeVisible) return;
     const k = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
-      if (e.defaultPrevented || e.isComposing) return;
+      if (e.defaultPrevented || e.isComposing || document.querySelector(".dialog-confirm")) return;
       if (e.key === "Escape") {
         e.preventDefault();
         onClose();
@@ -354,13 +356,11 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
   const natural = (v?: Available) => (v ? sizes[v.attachment_id] ?? (v.image_width && v.image_height ? { w: v.image_width, h: v.image_height } : null) : null);
   const paneW = compare && !narrow ? (box.w - 24) / 2 : box.w;
   const paneH = box.h - (compare ? 30 : 0);
-  const shown = compare ? (narrow ? [side === "a" ? a : b] : [a, b]) : [cur];
-  const fit = Math.min(
-    ...(compare ? [a, b] : [cur]).map((v) => {
-      const n = natural(v);
-      return n ? Math.min(paneW / n.w, paneH / n.h, 1) : 1;
-    }),
-  );
+  const shown = narrow && cur ? [cur] : panes;
+  const fit = Math.min(1, ...panes.map((v) => {
+    const n = natural(v);
+    return n ? Math.min(paneW / n.w, paneH / n.h) : 1;
+  }));
   const scale = zoom === "fit" ? fit : zoom;
   const widthOf = (v?: Available) => {
     const n = natural(v);
@@ -369,6 +369,13 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
   const markFailed = useCallback((vid: string) => setFailed((s) => new Set(s).add(vid)), []);
   const setSize = (vid: string, w: number, h: number) => setSizes((s) => (s[vid]?.w === w && s[vid]?.h === h ? s : { ...s, [vid]: { w, h } }));
 
+  const swipeImage = usePhoneSwipe(id, narrow && routeVisible && !compare && zoom === "fit" &&
+    isImage(cur) && (nav || avail.length > 1) ? {
+      direction: "horizontal", threshold: 56, travel: 82,
+      accept: el => el.matches("img") && !el.closest("a, button") &&
+        !document.querySelector(".menu-layer, [aria-modal=true]:not(.viewer, .side-panel)"),
+      commit: sign => step(sign < 0 ? 1 : -1),
+    } : null);
   const steps = (nav || avail.length > 1) && (
     <>
       <button className="viewer-step prev" onClick={() => step(-1)} aria-label={tr("上一个")}>
@@ -388,7 +395,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
           {avail.length > 1 && cur && <span className="viewer-ver"> {tr("· 第 {version} 版，共 {n} 版", { version: cur.version, n: versions.length })}</span>}
         </span>
         {narrow && steps}
-        {isRasterImage(cur) && !compare && (
+        {isImage(cur) && !compare && (
           <span className="viewer-zoom" role="group" aria-label={tr("缩放")}>
             <button className="icon-btn" onClick={() => setZoom((z) => Math.max(0.1, (z === "fit" ? fit : z) / 1.25))} aria-label={tr("缩小")}>
               −
@@ -420,16 +427,21 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
               )}
             </div>
           )}
-          {compare && narrow && a && b && (
+          {compare && narrow && (
             <div className="seg viewer-switch" role="group" aria-label={tr("切换版本")}>
-              {[a, b].map((v, i) => (
-                <button key={v.attachment_id} className={(i === 0 ? "a" : "b") === side ? "active" : ""} aria-pressed={(i === 0 ? "a" : "b") === side} onClick={() => setSide(i === 0 ? "a" : "b")}>{tr("第 {version} 版", { version: v.version })}</button>
+              {panes.map((v) => (
+                <button
+                  key={v.attachment_id}
+                  className={v === cur ? "active" : ""}
+                  aria-pressed={v === cur}
+                  onClick={() => { if (v !== cur) setPair({ active: v.attachment_id, other: id }); }}
+                >{tr("第 {version} 版", { version: v.version })}</button>
               ))}
             </div>
           )}
           {shown.map((v) =>
-            !v ? null : (
-              <figure key={v.attachment_id} className="viewer-pane">
+            (
+              <figure key={v.attachment_id} className="viewer-pane" onTouchStart={swipeImage} data-swipe-image={swipeImage ? "true" : undefined}>
                 {compare && (
                   <figcaption>{tr("第 {version} 版{v} {v2} · {v3} · {v4}", { version: v.version, v: v.version === 1 && v.role === "original" ? tr("（原稿）") : "", v2: v.attachment_id === id ? tr("（当前选择）") : "", v3: who(v), v4: formatDateTime(v.created_at) })}</figcaption>
                 )}
@@ -510,30 +522,30 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
           )}
         </div>
 
-        {infoCur && (
-          <aside className="viewer-info" aria-label={tr("文件信息")} aria-busy={!cur} style={!cur ? { opacity: 0.7 } : undefined}>
-            <div className="viewer-name">{infoCur.original_name}</div>
+        {cur && fileMeta && (
+          <aside className="viewer-info" aria-label={tr("文件信息")}>
+            <div className="viewer-name">{cur.original_name}</div>
             <div className="muted small">
-              {formatBytes(infoCur.size_bytes)} · {who(infoCur)} · {formatDateTime(infoCur.created_at)}
-              {infoCur.role === "generated" && <span className="tag generated"> {tr("生成")}</span>}
+              {formatBytes(cur.size_bytes)} · {who(cur)} · {formatDateTime(cur.created_at)}
+              {cur.role === "generated" && <span className="tag generated"> {tr("生成")}</span>}
             </div>
-            {infoCur.change_note ? (
-              <p className="viewer-note">{infoCur.change_note}</p>
+            {cur.change_note ? (
+              <p className="viewer-note">{cur.change_note}</p>
             ) : (
-              infoCur.message_text && <Clamp className="viewer-note" text={infoCur.message_text} lines={5} />
+              cur.message_text && <Clamp className="viewer-note" text={cur.message_text} lines={5} />
             )}
-            {infoCur.round && (
+            {cur.round && (
               <div className="viewer-round">
-                <div className="small muted">{tr("任务第 {number} 轮的成果{v}", { number: infoCur.round.number, v: infoCur.round.files.length > 1 ? tr("（本轮共 {n} 个文件）", { n: infoCur.round.files.length }) : "" })}</div>
-                {infoCur.round.files.length > 1 && (
+                <div className="small muted">{tr("任务第 {number} 轮的成果{v}", { number: cur.round.number, v: cur.round.files.length > 1 ? tr("（本轮共 {n} 个文件）", { n: cur.round.files.length }) : "" })}</div>
+                {cur.round.files.length > 1 && (
                   <div className="viewer-round-files" role="group" aria-label={tr("同一轮的文件")}>
-                    {infoCur.round.files.map((f) => (
+                    {cur.round.files.map((f) => (
                       <button
                         key={f.attachment_id}
                         className={`chip${f.attachment_id === id ? " active" : ""}`}
                         aria-pressed={f.attachment_id === id}
                         title={f.original_name}
-                        onClick={() => setId(f.attachment_id)}
+                        onClick={() => selectFile(f.attachment_id)}
                       >
                         {f.original_name.length > 22 ? `${f.original_name.slice(0, 18)}…` : f.original_name}
                       </button>
@@ -542,26 +554,27 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                 )}
               </div>
             )}
-            {infoCur.revises_attachment_id && (
-              <div className="muted small">
-                {infoCur.based_on_version
-                  ? infoCur.based_on_older
-                    ? tr("基于第 {based_on_version} 版修改（当时已有更新的版本）", { based_on_version: infoCur.based_on_version })
-                    : tr("基于第 {based_on_version} 版修改", { based_on_version: infoCur.based_on_version })
+            {cur.revises_attachment_id && (
+              <div className="muted small viewer-base">
+                {cur.based_on_available !== false && cur.based_on_version
+                  ? cur.based_on_older
+                    ? tr("基于第 {based_on_version} 版修改（当时已有更新的版本）", { based_on_version: cur.based_on_version })
+                    : tr("基于第 {based_on_version} 版修改", { based_on_version: cur.based_on_version })
                   : tr("基于一个已删除的版本修改")}
               </div>
             )}
             <div className="row viewer-actions">
-              {canCompare && (
-                <button className="btn small" onClick={() => setCompare((c) => !c)} aria-pressed={compare}>
-                  {compare ? tr("退出对比") : tr("对比")}
+              {suggested && (
+                <button className="btn small" aria-pressed={compare}
+                  onClick={() => compare ? selectFile(id) : setPair({ active: id, other: suggested.attachment_id })}>
+                  {compare ? tr("退出对比") : tr("与第 {version} 版对比", { version: suggested.version })}
                 </button>
               )}
               {curLocal.officeApp && (
                 <button
                   type="button"
                   className="btn small primary"
-                  disabled={!cur || openingOffice}
+                  disabled={openingOffice}
                   onClick={() => {
                     setOpeningOffice(true);
                     void curLocal
@@ -573,23 +586,18 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                   {localOfficeOpenLabel(curLocal.officeApp.appName)}
                 </button>
               )}
+              {!readOnly && fam?.conversation_id && cur.message_id && !compare && (
+                <ReturnRevision key={cur.attachment_id} conversationId={fam.conversation_id}
+                  title={source?.conversation_title || conversationTitle} name={cur.original_name}
+                  base={cur.attachment_id} version={cur.version} older={cur.attachment_id !== fam.latest_attachment_id}
+                  onReturned={selectFile} />
+              )}
               {(!curLocal.officeApp || !(window as Window & { __convaultNativeOffice?: boolean }).__convaultNativeOffice) && canSystemShareFiles() && (
                 <button
                   type="button"
                   className="btn small"
-                  disabled={!cur}
                   onClick={() =>
-                    void openAttachmentViaSystemShare({
-                      attachmentId: infoCur.attachment_id,
-                      sha256: infoCur.sha256,
-                      originalName: infoCur.original_name,
-                      mime: infoCur.mime,
-                      preview: infoCur.preview,
-                      sizeBytes: infoCur.size_bytes,
-                      conversationId: source?.conversation_id ?? conversationId ?? null,
-                      conversationTitle: source?.conversation_title ?? conversationTitle ?? null,
-                      messageSeq: infoCur.seq,
-                    }).catch((err) =>
+                    void openAttachmentViaSystemShare(fileMeta).catch((err) =>
                       notify(tr("无法唤起本地应用：{message}", { message: (err as Error).message })),
                     )
                   }
@@ -599,8 +607,8 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
               )}
               <a
                 className="btn small"
-                href={curLocal.localBlobUrl ?? url(`/api/attachments/${infoCur.attachment_id}/content`)}
-                download={infoCur.original_name}
+                href={curLocal.localBlobUrl ?? url(`/api/attachments/${cur.attachment_id}/content`)}
+                download={cur.original_name}
                 onClick={(e) => {
                   if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
                     e.preventDefault();
@@ -638,19 +646,17 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                     : tr("缓存到本地")}
                 </button>
               )}
-              {onLocate && infoCur.seq != null && (
-                <button className="btn small" onClick={() => { onClose(); onLocate(infoCur.seq!, infoCur.attachment_id, lastCurRef.current?.listId ?? target.id); }}>{tr("在会话中定位")}</button>
+              {onLocate && cur.seq != null && (
+                <button className="btn small viewer-locate" onClick={() => { onClose(); onLocate(cur.seq!, cur.attachment_id, listAttachment.current); }}>{tr("在会话中定位")}</button>
               )}
             </div>
             {compare && (
               <label className="field small">
                 <span>{tr("与哪个版本对比")}</span>
-                <select value={otherId ?? ""} onChange={(e) => setOtherId(e.target.value)}>
-                  {avail
-                    .filter((x) => x.attachment_id !== id && isRasterImage(x))
-                    .map((x) => (
-                      <option key={x.attachment_id} value={x.attachment_id}>{tr("第 {version} 版 · {original_name}", { version: x.version, original_name: x.original_name })}</option>
-                    ))}
+                <select value={other.attachment_id} onChange={(e) => setPair({ active: id, other: e.target.value })}>
+                  {candidates.map((x) => (
+                    <option key={x.attachment_id} value={x.attachment_id}>{tr("第 {version} 版 · {original_name}", { version: x.version, original_name: x.original_name })}</option>
+                  ))}
                 </select>
               </label>
             )}
@@ -659,8 +665,8 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                 <div className="small muted">{tr("版本")}</div>
                 {[...versions].reverse().map((v) =>
                   v.available ? (
-                    <button key={v.attachment_id} role="listitem" className={`viewer-version${v.attachment_id === id ? " active" : ""}`} aria-current={v.attachment_id === id} onClick={() => setId(v.attachment_id)}>
-                      {isRasterImage(v) ? <img src={still(v.attachment_id)} alt="" /> : <FileBadge name={v.original_name} mime={v.mime} />}
+                    <button key={v.attachment_id} role="listitem" className={`viewer-version${v.attachment_id === id ? " active" : ""}`} aria-current={v.attachment_id === id} onClick={() => selectFile(v.attachment_id)}>
+                      {isImage(v) ? <img src={still(v.attachment_id)} alt="" /> : <FileBadge name={v.original_name} mime={v.mime} />}
                       <span>
                         <span className="vv-title">{tr("第 {version} 版{v} {v2}", { version: v.version, v: v.version === 1 && v.role === "original" ? tr(" · 原稿") : "", v2: v.attachment_id === fam?.latest_attachment_id ? tr(" · 最新") : "" })}</span>
                         <span className="vv-note">
@@ -676,20 +682,20 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
             )}
             <details className="viewer-tech">
               <summary>{tr("详细信息")}</summary>
-              <div className="small mono">SHA-256 {infoCur.sha256}</div>
-              <div className="small mono">{infoCur.attachment_id}</div>
-              {infoCur.work_item_id && <div className="small mono">{tr("任务 {work_item_id}", { work_item_id: infoCur.work_item_id })}</div>}
+              <div className="small mono">SHA-256 {cur.sha256}</div>
+              <div className="small mono">{cur.attachment_id}</div>
+              {cur.work_item_id && <div className="small mono">{tr("任务 {work_item_id}", { work_item_id: cur.work_item_id })}</div>}
             </details>
             {!readOnly && (
-              <LinkEditor cur={infoCur} linked={!!infoCur.revises_attachment_id} open={linking} onToggle={setLinking} onChanged={() => setAttempt(n => n + 1)} />
+              <LinkEditor key={cur.attachment_id} cur={cur} onChanged={() => { selectFile(id); setAttempt(n => n + 1); }} />
             )}
-            {!readOnly && onDelete && (canModerate || (currentUserId != null && infoCur.author_user_id === currentUserId)) && (
+            {!readOnly && onDelete && (canModerate || (currentUserId != null && cur.author_user_id === currentUserId)) && (
               <button
                 className="link-btn danger small"
-                onClick={() => onDelete({ id: infoCur.attachment_id, original_name: infoCur.original_name, size_bytes: infoCur.size_bytes })}
-                disabled={!cur || deleting?.has(infoCur.attachment_id)}
+                onClick={() => onDelete({ id: cur.attachment_id, original_name: cur.original_name, size_bytes: cur.size_bytes })}
+                disabled={deleting?.has(cur.attachment_id)}
               >
-                {deleting?.has(infoCur.attachment_id) ? tr("删除中…") : versions.length > 1 ? tr("删除这个版本") : tr("删除这个文件")}
+                {deleting?.has(cur.attachment_id) ? tr("删除中…") : versions.length > 1 ? tr("删除这个版本") : tr("删除这个文件")}
               </button>
             )}
           </aside>
@@ -700,7 +706,8 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
 }
 
 /** Administrator action for older files: declare which earlier file this one revises. Never automatic. */
-function LinkEditor({ cur, linked, open, onToggle, onChanged }: { cur: Available; linked: boolean; open: boolean; onToggle: (o: boolean) => void; onChanged: () => void }) {
+function LinkEditor({ cur, onChanged }: { cur: Available; onChanged: () => void }) {
+  const [open, setOpen] = useState(false);
   const [files, setFiles] = useState<{ id: string; original_name: string; created_at: string }[] | null>(null);
   const [pick, setPick] = useState("");
   const [note, setNote] = useState("");
@@ -716,18 +723,18 @@ function LinkEditor({ cur, linked, open, onToggle, onChanged }: { cur: Available
     setError("");
     try {
       await api("PUT", `/api/attachments/${cur.attachment_id}/revision`, { revises_attachment_id: base, note: note || null });
-      onToggle(false);
+      setOpen(false);
       onChanged();
     } catch (e) {
       setError((e as Error).message);
     }
   }
-  if (linked)
+  if (cur.revises_attachment_id)
     return (
       <button className="link-btn small" onClick={() => save(null)}>{tr("取消与上一版的关联")}</button>
     );
   return (
-    <details className="viewer-tech" open={open} onToggle={(e) => onToggle((e.target as HTMLDetailsElement).open)}>
+    <details className="viewer-tech" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
       <summary>{tr("标记为更早文件的新版本…")}</summary>
       <p className="muted small">{tr("只在你确认这是同一份作品的修改版时使用。不会自动关联任何文件。")}</p>
       <select value={pick} onChange={(e) => setPick(e.target.value)} aria-label={tr("更早的文件")}>

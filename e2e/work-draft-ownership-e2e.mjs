@@ -230,7 +230,7 @@ async function mergeEdits(browser) {
       page.setDefaultTimeout(4500);
       await mock(page, { id: 1 });
       await page.route('**' + prefix + '/executors', route => route.fulfill({ json: { executors: [
-        { token_id: 't_owner', name: 'Test executor', permissions: [], presence: 'polling', has_access: true },
+        { token_id: 't_owner', name: 'Test executor', permissions: ['read', 'execute_work'], presence: 'polling', has_access: true },
       ] } }));
       await page.goto(chat);
     }

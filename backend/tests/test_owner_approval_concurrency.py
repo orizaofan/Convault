@@ -1,6 +1,7 @@
 """Owner approval remains authoritative through task state changes and concurrent writes."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
+from unittest.mock import Mock
 import pytest
 from fastapi.testclient import TestClient
 from app.services import work, schedules
@@ -19,6 +20,29 @@ def shared_policy(client, app, settings, mode='confirm_others'):
     r=client.patch(f'/api/spaces/{sid}/participants/{aid}',json={'policy':{'dispatch_mode':mode}})
     assert r.status_code==200,r.text
     return token,aid,sid,cid,headers,grant,other
+
+
+def test_shared_approval_is_not_a_personal_notification(client, app, settings, anon, monkeypatch):
+    from app.messaging import apple_push
+    from app.services import webhooks
+
+    token, _, _, cid, headers, grant, other = shared_policy(client, app, settings)
+    queue = Mock(wraps=apple_push.queue)
+    wake = Mock(wraps=webhooks.enqueue_wake)
+    monkeypatch.setattr(apple_push, "queue", queue)
+    monkeypatch.setattr(webhooks, "enqueue_wake", wake)
+    wid = task(other, cid, grant["token_id"], headers)
+    path = f"/api/work-items/{wid}"
+    assert client.get(path, headers=headers).json()["work_item"]["phase"]["code"] == "awaiting_agent_owner"
+    assert other.post(path + "/owner-approve", headers=headers).status_code == 403
+    assert "error" in tool(anon, token, "claim_work_item", work_item_id=wid, idempotency_key="before-approval")
+    wake.assert_not_called()
+    queue.assert_not_called()
+    assert client.post(path + "/owner-approve", headers=headers).is_success
+    wake.assert_called_once()
+    assert wake.call_args.kwargs["work_item_id"] == wid
+    assert tool(anon, token, "claim_work_item", work_item_id=wid, idempotency_key="after-approval")["claimed"]
+    queue.assert_not_called()
 
 
 @pytest.mark.parametrize("mode,held", [("confirm_others", True), ("confirm_high_risk", True), ("open", False)])

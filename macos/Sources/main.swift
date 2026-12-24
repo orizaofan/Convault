@@ -10,10 +10,12 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
     private let webProcessPool = WKProcessPool()
     private var desktopAccess: DesktopAccess?
     private var quickSearch: QuickSearchPanel?
+    private lazy var relay = MacRelay { [weak self] id in self?.openDestination(.conversation(id)) }
     private var collections: [UUID: BatchCaptureWindow] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenus()
+        relay.start(server)
         NSApp.servicesProvider = self
         WKWebsiteDataStore.default().httpCookieStore.add(self)
         desktopAccess = DesktopAccess(
@@ -30,10 +32,12 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         NSApp.activate(ignoringOtherApps: true)
     }
     func applicationWillTerminate(_ notification: Notification) {
+        relay.stop()
         desktopAccess?.invalidate()
         WKWebsiteDataStore.default().httpCookieStore.remove(self)
     }
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+        relay.reset()
         desktopAccess?.resetTasks()
         for collection in collections.values { collection.sessionCookiesDidChange() }
     }
@@ -82,6 +86,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
     @objc func forward() { current?.goForward() }
     @objc func reload() { current?.reloadPage() }
     @objc func home() { current?.home() }
+    @objc private func relayFromMenu() { relay.present() }
     @objc private func searchFromMenu() { presentSearch() }
     @objc private func captureFromMenu() { openDestination(.capture("")) }
     @objc private func togglePin() {
@@ -210,7 +215,9 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
                 for collection in Array(self.collections.values) { collection.close() }
                 self.quickSearch?.close()
                 self.quickSearch = nil
+                self.relay.stop()
                 self.server = next
+                self.relay.start(next)
                 self.desktopAccess?.resetTasks()
                 UserDefaults.standard.set(next.url.absoluteString, forKey: ServerLocation.defaultsKey)
                 // Old windows have a different origin policy and history.
@@ -264,6 +271,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         let file = menu("文件")
         item(file, "新建窗口", #selector(newDocument), "n", [.command], self)
         item(file, "快速收集…", #selector(captureFromMenu), "", [], self)
+        item(file, "iCloud 接力…", #selector(relayFromMenu), "", [], self)
         item(file, "关闭窗口", #selector(NSWindow.performClose(_:)), "w")
         let edit = menu("编辑")
         for (title, selector, key, modifiers) in [

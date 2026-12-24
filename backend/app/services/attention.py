@@ -92,7 +92,13 @@ def observe(db, kind, cid, extra):
         if action in ("completed", "continued", "cancelled", "failed"):
             for dependent in db.scalars(select(WorkItem).join(WorkLink, WorkLink.work_item_id == WorkItem.id)
                                         .where(WorkLink.source_work_item_id == w.id).distinct()):
-                notify(db, dependent.executor_token_id, dependent.conversation_id, "dependency", dependent.id, w.latest_result_message_id)
+                # Pending synthesis gets work_assigned when its last dependency delivers.
+                # Keep the inbox entry but don't start a model for each partial result.
+                pending_summary = (dependent.status == "pending"
+                                   and w.id in (dependent.collaboration or {}).get("branch_ids", []))
+                defer = pending_summary and (action == "completed" or extra.get("returned_by") == dependent.id)
+                notify(db, dependent.executor_token_id, dependent.conversation_id, "dependency",
+                       dependent.id, w.latest_result_message_id, wake=not defer)
 
 
 def mention(db, cid, message_id, token_ids, *, author=None):

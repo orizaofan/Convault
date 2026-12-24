@@ -70,13 +70,24 @@ const SANDBOX_CSP_META =
   '<meta name="referrer" content="no-referrer">' +
   '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; img-src data:; font-src data:;">';
 
-/** Wrap raw HTML for display inside `<iframe sandbox="">` with external requests blocked. */
-export function buildSandboxedHtmlDoc(rawHtml: string): string {
-  const headRe = /<head\b[^>]*>/i;
-  if (headRe.test(rawHtml)) {
-    return rawHtml.replace(headRe, (m) => `${m}${SANDBOX_CSP_META}`);
-  }
-  return `<!doctype html><html><head>${SANDBOX_CSP_META}</head><body>${rawHtml}</body></html>`;
+// The outer document owns the frame navigation policy. Never insert a policy
+// into a user-supplied <head> or serve the attachment as a same-origin page.
+export function buildSandboxedHtmlDoc(rawHtml: string, run = false): string {
+  const header = (frames: string) => {
+    const policy = [
+      "default-src 'none'", "base-uri 'none'", "form-action 'none'", "object-src 'none'",
+      "connect-src 'none'", "worker-src 'none'", "manifest-src 'none'", "frame-src " + frames,
+      "style-src 'unsafe-inline'", "img-src data: blob:", "font-src data:", "media-src data: blob:",
+      "script-src " + (run ? "'unsafe-inline'" : "'none'"),
+    ].join("; ");
+    return `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}">` +
+      '<meta name="referrer" content="no-referrer"><meta http-equiv="x-dns-prefetch-control" content="off">';
+  };
+  if (run) return header("'none'") + rawHtml;
+  const child = (header("'none'") + rawHtml).replace(/&/g, "&amp;").replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return header("about:") + '<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>' +
+    `<iframe title="HTML" sandbox="" referrerpolicy="no-referrer" srcdoc="${child}"></iframe>`;
 }
 
 /** Wrap raw SVG markup for safe vector display inside `<iframe sandbox="">` (zero scripts / external fetches). */

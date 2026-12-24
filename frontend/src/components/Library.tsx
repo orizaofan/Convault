@@ -1,3 +1,4 @@
+import { getStorageUserId } from "../storageScope";
 import { useEffect, useRef, useState } from "react";
 import { api, FileItem, getActiveSpaceId, spaceHash, url } from "../api";
 import { formatBytes, formatDateTime } from "../format";
@@ -26,10 +27,18 @@ const FILTERS: [FilterKey, string][] = [
 // 全部文件 / All files: every conversation's files in one place (GET /api/files).
 // Supports type/role filtering, newest/largest sorting, and list/gallery grid views.
 export default function Library({ readOnly = false }: { readOnly?: boolean } = {}) {
-  const [q, setQ] = useState("");
-  const [filter, setFilter] = useState<FilterKey>("all");
-  const [sort, setSort] = useState<SortKey>("newest");
-  const [viewMode, setViewMode] = useState<ViewMode>("list");
+  const container = useRef<HTMLDivElement>(null);
+  const [saved] = useState<{
+    q: string; filter: FilterKey; sort: SortKey; viewMode: ViewMode; count: number; top: number;
+  } | null>(() => {
+    const state = history.state?.cvLibrary;
+    return state && state.user === getStorageUserId() && state.space === getActiveSpaceId() ? state : null;
+  });
+  const restore = useRef(saved);
+  const [q, setQ] = useState<string>(saved?.q ?? "");
+  const [filter, setFilter] = useState<FilterKey>(saved?.filter ?? "all");
+  const [sort, setSort] = useState<SortKey>(saved?.sort ?? "newest");
+  const [viewMode, setViewMode] = useState<ViewMode>(saved?.viewMode ?? "list");
   const [items, setItems] = useState<FileItem[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
@@ -51,7 +60,7 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
       if (cursor) p.set("cursor", cursor);
       const r = await api<{ items: FileItem[]; next_cursor: string | null; total: number }>("GET", `/api/files?${p}`);
       if (n !== req.current) return;
-      if (cursor) paging.beforeAppend();
+      if (cursor && !restore.current) paging.beforeAppend();
       setItems((cur) => (cursor ? [...cur, ...r.items] : r.items));
       setNext(r.next_cursor);
       setTotal(r.total);
@@ -68,6 +77,22 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
     return () => clearTimeout(t);
   }, [q, filter, sort]);
 
+  useEffect(() => {
+    const target = restore.current;
+    if (!target) return;
+    if (q !== target.q || filter !== target.filter || sort !== target.sort || viewMode !== target.viewMode) {
+      restore.current = null;
+      return;
+    }
+    if (status !== "done") return;
+    if (next && items.length < target.count) {
+      void load(q, filter, sort, next);
+      return;
+    }
+    if (container.current) container.current.scrollTop = target.top;
+    restore.current = null;
+  }, [q, filter, sort, viewMode, status, next, items.length]);
+
   const viewable = (f: FileItem) =>
     f.text_preview ||
     f.previewable_image ||
@@ -78,7 +103,7 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
     f.preview === "office";
 
   return (
-    <div className="library-view">
+    <div className="library-view" ref={container}>
       <div className="library-inner">
         <header className="library-head">
           <div className="library-heading">
@@ -133,7 +158,11 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
               {tr("画廊")}
             </button>
           </span>
-          <a className="btn small ghost" href={spaceHash("#/search")}>
+          <a className="btn small ghost" href={spaceHash("#/search?" + new URLSearchParams({ q: q.trim(), types: "content" }))}
+            onClick={() => history.replaceState({ ...history.state, cvLibrary: {
+              user: getStorageUserId(), space: getActiveSpaceId(), q, filter, sort, viewMode,
+              count: items.length, top: container.current?.scrollTop ?? 0,
+            } }, "")}>
             {tr("搜索文件内容")}
           </a>
           {!getActiveSpaceId() && (

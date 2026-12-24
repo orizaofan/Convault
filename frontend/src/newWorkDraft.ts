@@ -1,17 +1,19 @@
 import { coordinatorFor, type CollaborationDraft } from "./collaboration";
-import { api, type WorkOverview } from "./api";
+import { api, ApiError, receiptUnknown, type WorkOverview } from "./api";
 import { readDraft, writeDraft } from "./drafts";
 import { getStorageSpaceId, getStorageUserId, onStorageUserChange, scopedPrefix } from "./storageScope";
 
 export interface WorkDraft {
   revision?: string;
   // Only @ → Team up copies the message editor. Never infer ownership from matching text.
-  composerSource?: { revision: string | null; quotes: string[]; executor?: string };
+  composerSource?: { revision: string | null; quotes: string[]; executor?: string; notifyIds?: string[] };
   title: string;
   instructions: string;
   executor: string;
   executors?: string[];
   suggestTeam?: boolean;
+  uploadKeys?: string[];
+  awaitingReceipt?: boolean;
   grantTokenIds?: string[];
   collaboration?: CollaborationDraft;
   grantPrivate?: boolean;
@@ -20,11 +22,12 @@ export interface WorkDraft {
 
 export const emptyWorkDraft = (): WorkDraft => ({ title: "", instructions: "", executor: "", materials: [] });
 export const workDraftKey = (conversationId: string) => `new-work:${conversationId}`;
-export const hasWorkDraft = (draft: WorkDraft | null) => !!draft && !!(draft.title || draft.instructions || draft.executor || draft.executors || draft.materials.length);
+export const hasWorkDraft = (draft: WorkDraft | null) => !!draft && !!(draft.title || draft.instructions || draft.executor || draft.executors || draft.materials.length || draft.uploadKeys?.length);
 
 export interface WorkSubmission {
+  revision?: string;
   user: number | null;
-  result: Promise<{ id: string } | { error: string } | null>;
+  result: Promise<{ id: string } | { error: string; unknown: boolean } | null>;
 }
 
 // The drawer and even the conversation may unmount while the POST is in flight.
@@ -33,7 +36,7 @@ onStorageUserChange(() => pending.clear());
 const pendingKey = (conversationId: string, spaceId = getStorageSpaceId()) => `${spaceId ?? "personal"}:${conversationId}`;
 export const pendingWork = (conversationId: string) => pending.get(pendingKey(conversationId)) ?? null;
 
-export function submitWorkDraft(conversationId: string, draft: WorkDraft, savedRevision: string | undefined): WorkSubmission {
+export function submitWorkDraft(conversationId: string, draft: WorkDraft, savedRevision: string | undefined, attachmentIds: string[] = []): WorkSubmission {
   const spaceId = getStorageSpaceId();
   const pKey = pendingKey(conversationId, spaceId);
   const previous = pending.get(pKey);
@@ -49,10 +52,13 @@ export function submitWorkDraft(conversationId: string, draft: WorkDraft, savedR
     ...(draft.materials.some(m => m.requirementEvidence) ? {
       requirement_evidence: Object.fromEntries(draft.materials.filter(m => m.requirementEvidence).map(m => [m.id, m.requirementEvidence])),
     } : {}),
-    ...(draft.grantPrivate !== false && !(draft.collaboration?.automatic && draft.grantTokenIds?.length === 0)
+    ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
+    ...(draft.executors ? { grant_token_ids: draft.grantTokenIds ?? [] }
+      : { grant_access: !!draft.executor && !!draft.grantTokenIds?.includes(draft.executor) }),
+    ...(!spaceId && draft.grantPrivate === true
       ? { grant_private: true } : {}),
     ...(draft.executors && draft.collaboration?.automatic ? {
-      grant_token_ids: draft.grantTokenIds,
+      allow_rework: draft.collaboration.allowRework === true,
       executor_token_ids: draft.executors, coordinator_token_id: coordinatorFor(draft.executors, draft.collaboration),
       reviewer_user_id: draft.collaboration.reviewer,
     } : draft.executors && draft.collaboration ? {
@@ -63,16 +69,22 @@ export function submitWorkDraft(conversationId: string, draft: WorkDraft, savedR
   }, { spaceId }).then(created => {
     if (getStorageUserId() !== user || pending.get(pKey)?.result !== result) return null;
     // Another tab may have saved a newer draft, even with identical text; clear against the originating space prefix.
+    if (!created?.work_item?.work_item_id) throw new ApiError(200, "");
     if (savedRevision && readDraft<WorkDraft>(key, originDraftPrefix)?.revision === savedRevision) {
       writeDraft(key, null, undefined, originDraftPrefix);
     }
     return { id: created.work_item.work_item_id };
   }).catch((e: Error) => {
-    return pending.get(pKey)?.result === result ? { error: e.message } : null;
+    if (pending.get(pKey)?.result !== result || getStorageUserId() !== user) return null;
+    const unknown = receiptUnknown(e);
+    if (savedRevision && savedRevision === draft.revision && readDraft<WorkDraft>(key, originDraftPrefix)?.revision === savedRevision) {
+      writeDraft(key, { ...draft, awaitingReceipt: unknown }, undefined, originDraftPrefix);
+    }
+    return { error: e.message, unknown };
   }).finally(() => {
     if (pending.get(pKey)?.result === result) pending.delete(pKey);
   });
-  const submission = { user, result };
+  const submission = { user, result, revision: draft.revision };
   pending.set(pKey, submission);
   return submission;
 }

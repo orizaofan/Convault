@@ -12,25 +12,14 @@
       <img src="icons/icon32.png" alt="" width="20" height="20" />
       <span>Convault 剪藏</span>
     </div>
-    <button id="btn-settings" type="button" class="icon-btn" title="服务器设置">⚙</button>
+    <button id="btn-settings" type="button" class="icon-btn" title="剪藏设置" aria-label="剪藏设置">⚙</button>
   </header>
 
   <main id="view-setup" class="view hidden">
     <div class="card">
-      <label class="field">
-        <span>Convault 服务器地址</span>
-        <input id="cfg-url" type="url" placeholder="https://convault.example.com" />
-      </label>
-      <label class="field">
-        <span>访问令牌（API Token）</span>
-        <input id="cfg-token" type="password" placeholder="粘贴在「设置 › 智能体访问令牌」创建的令牌" />
-      </label>
-      <p class="hint">建议创建专用令牌，勾选「读取」「追加消息」「上传附件」（如需自动建会话再勾选「创建会话」）。</p>
-      <div id="setup-msg" class="msg hidden"></div>
-      <div class="actions">
-        <button id="btn-test" type="button" class="btn">测试连接</button>
-        <button id="btn-save-cfg" type="button" class="btn primary">保存并返回</button>
-      </div>
+      <strong>先连接 Convault</strong>
+      <p class="hint">连接后，回到网页再次点击剪藏。</p>
+      <button id="open-settings" class="btn primary" type="button">打开设置 ↗</button>
     </div>
   </main>
 
@@ -40,15 +29,41 @@
       <div id="clip-meta" class="meta">正在提取当前页面…</div>
     </div>
 
-    <div class="seg" role="group" aria-label="剪藏模式">
+    <div id="clip-modes" class="seg" role="group" aria-label="剪藏模式">
       <button type="button" data-mode="article" class="active">整页正文</button>
       <button type="button" data-mode="selection">选中内容</button>
+      <button type="button" data-mode="screenshot" disabled>网页截图</button>
       <button type="button" data-mode="bookmark">仅存链接</button>
     </div>
+
+    <section id="shot-panel" class="card hidden" aria-label="网页截图预览">
+      <div class="shot-tools">
+        <button type="button" id="shot-visible" aria-pressed="true">当前可见</button>
+        <button type="button" id="shot-full" aria-pressed="false">整页长图</button>
+        <button type="button" id="shot-retry" title="重新截图" aria-label="重新截图">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/>
+          </svg>
+        </button>
+        <button type="button" id="shot-copy" class="hidden">复制图片</button>
+        <a id="shot-download" class="hidden" download="screenshot.png">下载 PNG</a>
+      </div>
+      <div id="shot-preview" class="hidden" tabindex="0" aria-label="截图预览，可滚动查看">
+        <img id="shot-image" alt="待保存的网页截图" />
+      </div>
+      <div id="shot-info" class="hint" role="status"></div>
+    </section>
 
     <section id="x-panel" class="card hidden">
       <div id="x-warning" role="status" class="hint hidden"></div>
       <div id="x-preview"></div>
+      <label class="toggle-row hidden" id="x-video-row">
+        <span>
+          <strong>视频存到 Google Drive</strong>
+          <small id="x-video-info"></small>
+        </span>
+        <input type="checkbox" id="x-video" />
+      </label>
       <details id="x-thread" class="hidden">
         <summary id="x-thread-label"></summary>
         <p class="hint">仅列出详情页中已加载、相邻的同作者帖子。请核对后勾选，可能包含作者的其他回复。</p>
@@ -66,16 +81,15 @@
         <span>新会话名称</span>
         <input id="new-conv-title" type="text" placeholder="留空默认使用页面标题" maxlength="300" />
       </label>
-      <label class="field">
-        <span>补充备注（可选）</span>
-        <textarea id="clip-note" rows="2" placeholder="记录收藏原因或待办提示…"></textarea>
-      </label>
-      <div id="x-prompts" class="hidden" aria-label="添加到备注">
-        <span class="hint">添加备注</span>
-        <button type="button">总结要点</button>
-        <button type="button">翻译成中文</button>
-        <button type="button">分析观点</button>
-      </div>
+      <details class="note-panel">
+        <summary>添加备注</summary>
+        <textarea id="clip-note" rows="2" aria-label="补充备注" placeholder="记录收藏原因或待办提示…"></textarea>
+        <div id="x-prompts" class="hidden" aria-label="添加到备注">
+          <button type="button">总结要点</button>
+          <button type="button">翻译成中文</button>
+          <button type="button">分析观点</button>
+        </div>
+      </details>
       <label class="toggle-row" id="img-toggle-row">
         <span>
           <strong>同时上传正文图片</strong>
@@ -97,6 +111,7 @@
     </footer>
   </main>
 
+  <script src="screenshot.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

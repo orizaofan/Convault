@@ -14,7 +14,7 @@ const detail = {
   work_item: task, instructions: [], questions: [], results: [], materials: [], next_actions: [],
   not_yet_incorporated_seqs: [], runs: [],
 };
-const target = { token_id: "tok_second", name: "新校对员", presence: "connected", has_access: true };
+const target = { token_id: "tok_second", name: "新校对员", presence: "connected", permissions: ["read", "execute_work"], has_access: true };
 const quoted = {
   ...message, attachments: [], text: "资料",
   work: { work_item_id: task.work_item_id, kind: "result", material_ids: [], run_id: null },
@@ -60,7 +60,7 @@ async function handoff(page, scenario) {
   await editor.fill("请新同事复核");
   await send.click();
   await page.locator(".dialog-confirm").click();
-  await page.getByText(scenario === "input" ? /派单失败/ : /补充已保存，交接未确认/).waitFor();
+  await page.getByText(scenario === "input" ? /尚未收到派单回执/ : /补充已保存，交接未确认/).waitFor();
   if (scenario === "retry") {
     await page.reload();
     await page.locator(".assign-bar").waitFor();

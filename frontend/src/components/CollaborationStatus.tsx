@@ -1,12 +1,15 @@
+import { EvidenceChanges, RequestRevision } from './EvidenceChanges';
+import { confirmResult } from '../confirmResult';
 import { useEffect, useRef, useState } from 'react';
-import { api, getActiveSpaceId, type WorkSummary } from '../api';
+import { api, ApiError, getActiveSpaceId, type WorkSummary } from '../api';
 import { matchesSynthesis, type CollaborationView } from '../collaboration';
 import { subscribeEvents } from '../events';
 import { tr } from '../i18n';
 import { formatDateTime } from '../format';
 import './Collaboration.css';
 
-export default function CollaborationStatus({ item, suspended, initial, renderPhase, readOnly, onChanged, onOpen, onRevise }: {
+export default function CollaborationStatus({ item, suspended, initial, renderPhase, readOnly, onChanged, onOpen, onRevise, onLocate }: {
+  onLocate: (seq: number) => void;
   renderPhase: (branch: CollaborationView["branches"][number]) => React.ReactNode;
   item: WorkSummary; suspended: boolean; initial: CollaborationView; readOnly?: boolean; onChanged: () => void;
   onOpen?: (id: string) => void; onRevise: () => void;
@@ -24,7 +27,7 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
   useEffect(() => { setOmitting(false); setExcluded([]); setReason(''); setReviewer(''); setError(''); }, [id]);
   useEffect(() => {
     let active = true;
-    setView(initial);
+    setView(old => old.summary_work_item_id === initial.summary_work_item_id ? old : initial);
     const sid = getActiveSpaceId();
     if (sid) api<{ members: { user_id: number; username: string; role: string; disabled: boolean }[] }>('GET', `/api/spaces/${sid}`)
       .then(r => { if (active) setMembers(r.members.filter(m => m.role !== 'viewer' && !m.disabled)); })
@@ -46,9 +49,10 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
     let timer: number | undefined;
     const unsubscribe = subscribeEvents(ev => {
       const peer = ev.work_item_id;
-      if (ev.kind !== 'work' || ev.action === 'trace' || !peer || peer === id) return;
       if (ev.conversation_id && ev.conversation_id !== current.summary.conversation_id) return;
-      if (peer !== current.summary_work_item_id && !current.branches.some(b => b.work_item_id === peer)) return;
+      const corrected = ev.kind === 'message' && (ev.action === 'edited' || ev.action === 'deleted');
+      if (!corrected && (ev.kind !== 'work' || ev.action === 'trace' || !peer || peer === id ||
+          (peer !== current.summary_work_item_id && !current.branches.some(b => b.work_item_id === peer)))) return;
       if (timer === undefined) timer = window.setTimeout(() => {
         timer = undefined;
         refresh();
@@ -56,31 +60,50 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
     });
     return () => { active = false; window.clearTimeout(timer); unsubscribe(); };
   }, [id, initial]);
-  async function action(path: string, body: unknown) {
-    if (busy) return;
+  async function action(path: string, body?: unknown) {
+    if (busy) return false;
     ++revision.current;
     setBusy(true); setError('');
     try {
-      const result = await api<CollaborationView>('POST', `/api/work-items/${view.summary_work_item_id}/${path}`, body);
+      const result = path === 'confirmation' ? await confirmResult(view) : await api<CollaborationView>('POST', `/api/work-items/${view.summary_work_item_id}/${path}`, body);
       ++revision.current;
       setView(result);
       setOmitting(false); setExcluded([]); setReason(''); onChanged();
-    } catch (e) { setError((e as Error).message); }
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      if (e instanceof ApiError && e.status === 400) onChanged();
+      return false;
+    }
     finally { setBusy(false); }
   }
   const final = id === view.summary_work_item_id;
   const summary = final ? item : view.summary;
   const state = suspended || (final && !matchesSynthesis(item, view)) ? 'in_progress' : view.state;
+  const canRevise = view.can_edit && !suspended && matchesSynthesis(item, view) &&
+    view.summary.status === 'completed' && view.summary.latest_result_message_id &&
+    !!view.summary.executor && !view.summary.outstanding_inputs;
   const retained = view.branches.filter(b => !view.omissions.some(o => o.work_item_id === b.work_item_id));
   const delivered = retained.filter(b => b.status === 'completed' && !b.outstanding_inputs).length;
   const selected = retained.filter(b => excluded.includes(b.work_item_id));
+  const approval = view.can_confirm && state === 'pending_confirmation' &&
+    <button className="btn primary small" disabled={busy} onClick={() => void action('confirmation')}>
+      {busy ? tr('保存中…') : tr('确认采用这版成果')}
+    </button>;
   return <section className="collaboration-status" aria-label={tr('协作与成果确认')}>
     <h5>{tr('协作与成果确认')}</h5>
     {!final && <button className="link-btn" onClick={() => onOpen?.(view.summary_work_item_id)}>{tr('查看汇总任务')}</button>}
     <p role="status">{summary.status === 'cancelled' ? tr('汇总任务已取消') :
       summary.status === 'failed' ? tr('汇总任务失败') :
+      view.revision_request && summary.status === 'pending' ? tr('等待修订与汇总') :
       summary.status === 'waiting_for_user' ? tr('等你回答') : view.planning ? (summary.status === 'in_progress' ? tr('协调智能体正在安排分工') : tr('等待协调智能体安排分工')) : state === 'confirmed' ? tr('成果已确认采用') : state === 'needs_refresh' ? tr('成果依据已变化，需要更新汇总')
       : state === 'pending_confirmation' ? tr('最终成果待确认') : tr('协作进行中')}</p>
+    <EvidenceChanges view={view} locate={onLocate} />
+    {view.revision_request && <p className="revision-note small">
+      <button type="button" className="link-btn" onClick={() => onLocate(view.revision_request!.seq)}>
+        {tr("修改原因")} #{view.revision_request.seq}
+      </button> {view.revision_request.reason}
+    </p>}
     <p className="muted small">{tr('确认人：{name}', { name: view.reviewer_name })}</p>
     {view.planning && <p className="muted small">{view.candidates?.map(c => c.name).join(' · ')}</p>}
     {retained.length > 0 && <strong className="small">{tr('分工交付 {done}/{total}', { done: delivered, total: retained.length })}</strong>}
@@ -93,10 +116,12 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
     {view.omissions.map(o => <p className="muted small" key={o.work_item_id}>{tr('未采用原因：{reason}', { reason: o.reason })}</p>)}
     {view.missing_branch_count > 0 && <p className="error-text">{tr('部分来源任务已不可用')}</p>}
     {final && !readOnly && <div className="row collaboration-actions">
-      {view.can_confirm && state === 'pending_confirmation' && <button className="btn primary small" disabled={busy} onClick={() => void action('confirmation', {
-        result_message_id: view.summary.latest_result_message_id, evidence_token: view.evidence,
-      })}>{busy ? tr('保存中…') : tr('确认采用这版成果')}</button>}
-      {view.summary.latest_result_message_id && <button className="btn small" disabled={busy} onClick={onRevise}>{tr('提出修改')}</button>}
+      {canRevise ? <RequestRevision key={id} view={view} busy={busy} submit={body => action('collaboration/revision', body)}>
+        {approval}
+      </RequestRevision> : <>
+        {approval}
+        {view.summary.latest_result_message_id && <button className="btn small" disabled={busy} onClick={onRevise}>{tr('提出修改')}</button>}
+      </>}
       {!view.planning && retained.length > 1 && view.can_edit && view.summary.status === 'pending' && <button className="btn small" onClick={() => setOmitting(v => !v)}>{tr('选择部分分支汇总')}</button>}
     </div>}
     {final && !readOnly && view.can_edit && members.length > 0 && <details><summary>{tr('更换成果确认人')}</summary>

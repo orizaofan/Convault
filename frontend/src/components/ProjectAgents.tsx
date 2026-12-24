@@ -3,7 +3,7 @@ import Icon from "./Icon";
 import { QrScannerModal } from "./QrCode";
 import { useActionCooldown, useSingleAction } from "../useActionCooldown";
 import { confirmStopGroup, SharingControls, useShareRefresh } from "./SharingControls";
-import { Profile } from "./AgentProfile";
+import { Profile, WorkspaceRole } from "./AgentProfile";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { AgentDispatchMode, AgentParticipationPolicy, api, ApiError, SpaceKind } from "../api";
 import { formatDateTime, uuid } from "../format";
@@ -333,6 +333,7 @@ export default function ProjectAgents({
                   : tr("有效期至 {time}", { time: formatDateTime(p.expires_at) })
                 : tr("长期有效")}</span>
               <Profile bio={p.profile} />
+              {p.policy?.workspace_role && <div className="small" dir="auto">{tr("此空间的职责")} · {p.policy.workspace_role}</div>}
             </div>
           </div>
           {writable && <div className="share-actions">
@@ -364,6 +365,8 @@ export default function ProjectAgents({
           {writable && (p.mine || role === "owner") && <details className="share-more">
             <summary>{tr("管理智能体")}</summary>
             {managing && <>
+              <WorkspaceRole key={spaceId} spaceId={spaceId} agentId={p.agent_id} role={p.policy?.workspace_role}
+                busy={busy} run={run} />
               <label className="field"><span>{tr("此空间参与和放行模式")}</span>
                 <select value={mode} disabled={busy} onChange={e => {
                   const dispatch_mode = e.target.value;

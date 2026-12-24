@@ -726,6 +726,10 @@ export function safeOsFileName(raw: string): string {
   return stem + ext;
 }
 
+export function officeCopyKey(attachmentId: string) {
+  return [getStorageUserId(), getStorageSpaceId() ?? 0, attachmentId].join("-");
+}
+
 /** Launch local desktop Word / Excel / PowerPoint (or WPS) directly via Office URI scheme without polluting Downloads. */
 export async function openInLocalOfficeApp(
   attachmentId: string,
@@ -757,7 +761,9 @@ export async function openInLocalOfficeApp(
   })();
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const streamUrl = origin ? `${origin}${basePath}/dl/${grantToken}/${filePart}` : `${res.url}/${filePart}`;
-  const protocolUri = `${office.scheme}:ofv|u|${streamUrl}`;
+  const native = (window as Window & { __convaultReturnCopy?: boolean }).__convaultReturnCopy;
+  const hint = native ? `#cv-copy=${officeCopyKey(attachmentId)}` : "";
+  const protocolUri = `${office.scheme}:ofv|u|${streamUrl}${hint}`;
   if (typeof document !== "undefined") {
     const a = document.createElement("a");
     a.href = protocolUri;

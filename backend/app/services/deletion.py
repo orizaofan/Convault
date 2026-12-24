@@ -177,13 +177,15 @@ def delete_message(
     m = db.get(Message, message_id)
     if m is None:
         raise NotFound(f"message {message_id} not found")
+    if not can_moderate and (actor_user_id is None or m.author_user_id != actor_user_id):
+        raise PermissionDenied("仅消息作者或空间管理员可删除此消息 / only the message author or space admin can delete this message")
+    from .review_sources import forget_message
+    forget_message(db, m)
     conv = get_conversation(db, m.conversation_id, lock=True)
     m = db.scalar(select(Message).where(Message.id == message_id).with_for_update()
                   .execution_options(populate_existing=True))
     if m is None:
         raise NotFound(f"message {message_id} not found")
-    if not can_moderate and (actor_user_id is None or m.author_user_id != actor_user_id):
-        raise PermissionDenied("仅消息作者或空间管理员可删除此消息 / only the message author or space admin can delete this message")
     now = clock.now()
     atts = list(db.scalars(select(Attachment).where(Attachment.message_id == m.id).with_for_update()))
     bound = [a for a in atts if a.status == "bound"]
@@ -203,6 +205,8 @@ def delete_message(
     seq = m.seq
     forget_sources(db, [m.id, *(a.id for a in atts)], conversation_id=conv.id)
     source_work_item_id = m.work_item_id
+    from .corrections import invalidate
+    invalidate(db, m)
     db.delete(m)
     db.flush()
     conv.last_message_at = db.scalar(select(func.max(Message.created_at)).where(Message.conversation_id == conv.id))

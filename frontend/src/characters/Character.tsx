@@ -36,7 +36,6 @@ export const MOTION_LABEL: Record<MotionState, string> = localized({
   alert: tk("需要处理"),
   burst: tk("完成"),
 });
-const FROZEN: Record<MotionState, number> = { idle: 0.8, eclipse: 1.2, scan: 0.65, thinking: 1.0, orbit: 0.9, comet: 0.75, tool_lock: 1.0, binary: 1.8, speaking: 0.9, wink: 0.45, notify: 0.8, doubt: 1.0, alert: 1.0, burst: 0.55 };
 
 // ---------------------------------------------------------------- preferences (this browser)
 
@@ -52,6 +51,7 @@ export interface Appearance {
   agentColors: Record<string, string>; // agent token id -> "p:<preset>" or "#rrggbb", over `color`
   motion: "full" | "reduced" | "off";
   theme: "system" | "light" | "dark";
+  rawMessages?: boolean;
   demo: boolean; // show 演示控制 › 预览动效 in the sidebar
 }
 const DEFAULTS: Appearance = { agents: {}, conversations: {}, color: "auto", agentColors: {}, motion: "full", theme: "system", demo: false };
@@ -186,7 +186,6 @@ function hslRgb([h, s, l]: RGB): RGB {
   return [r + m, g + m, b + m];
 }
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
-const css = (c: RGB) => `rgb(${c.map((v) => Math.round(clamp(v, 0, 1) * 255)).join(" ")})`;
 
 /** A setting value ("p:<preset>" or "#rrggbb") as a colour for this theme. A custom colour keeps its hue and
  *  saturation; only its lightness is kept in a range that reads on the theme's background. */
@@ -211,36 +210,6 @@ export function colorFor(kind: "agent" | "conversation", id: string, a: Appearan
   return themed(v, isDark());
 }
 export const presetColor = (name: string) => PALETTE[normalizePreset(name)][isDark() ? 1 : 0];
-
-// Each state is a shade of the identity's own colour: [lightness shift, saturation factor]. For the states in
-// CONTRAST the shift means towards (muted) or away from (emphasis) the background, so it flips in the dark
-// theme; for the others it is a lift, lighter in both themes. new message and done flash once, then settle.
-const TONE: Record<MotionState, [number, number]> = {
-  idle: [0, 1], speaking: [0.03, 1.05], wink: [0.03, 1.05],
-  eclipse: [0.06, 0.55], // waiting for pickup: muted
-  scan: [0.04, 1.15], thinking: [0.04, 1.2], orbit: [0.04, 1.2], comet: [0.04, 1.2], tool_lock: [0.04, 1.2], binary: [0.04, 1.2], // working: more vivid
-  doubt: [-0.06, 1.2], // a question: deeper
-  alert: [-0.11, 1.3], // needs attention: deepest
-  notify: [0.1, 1.15], burst: [0.13, 1.2], // flash, then settle (see tone())
-};
-const CONTRAST = new Set<MotionState>(["eclipse", "doubt", "alert"]);
-const FLASH: Partial<Record<MotionState, number>> = { notify: 0.9, burst: 1.1 }; // seconds to settle
-/** The body and accent colours of `base` in `state`, `t` seconds into it; `alive` adds the slow idle breath. */
-function tone(base: string, state: MotionState, t: number, alive: boolean): [RGB, RGB] {
-  const [h, s, l] = rgbHsl(hexRgb(base));
-  const dark = isDark();
-  let [dl, ds] = TONE[state];
-  const settle = FLASH[state];
-  if (settle !== undefined) {
-    const k = alive ? Math.max(0, 1 - t / settle) : 0; // a still frame shows the settled shade
-    dl *= k;
-    ds = 1 + (ds - 1) * k;
-  }
-  if (alive && state === "idle") dl += 0.022 * Math.sin((t * Math.PI * 2) / 7);
-  const body: RGB = [h, clamp(s * ds, 0, 1), clamp(l + (dark && CONTRAST.has(state) ? -dl : dl), 0.06, 0.94)];
-  const accent: RGB = [s < 0.05 ? h : (h + 18) % 360, clamp(s * ds * 1.1, 0, 1), clamp(body[2] + (dark ? 0.1 : -0.08), 0.1, 0.92)];
-  return [hslRgb(body), hslRgb(accent)];
-}
 
 // ---------------------------------------------------------------- demo preview (never task state)
 
@@ -282,18 +251,17 @@ const marks = [
 export function Character({ persona, state = "idle", size = 40, label, who, live }: BadgeProps) {
   const prefs = useAppearance();
   const base = colorFor(who?.kind ?? "conversation", who?.id ?? persona, prefs);
-  const [body, accent] = tone(base, state, FROZEN[state], false);
-  const ink = rgbHsl(body)[2] > 0.63 ? "#152234" : "white";
+  const ink = rgbHsl(hexRgb(base))[2] > 0.63 ? "#152234" : "white";
   const active = live && prefs.motion === "full" && state !== "idle";
   return (
     <svg className={`character persona-${persona}`} width={size} height={size} viewBox="0 0 24 24"
       role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
       focusable="false" data-state={state}>
-      <rect x="1" y="1" width="22" height="22" rx="7" fill={css(body)} />
+      <rect x="1" y="1" width="22" height="22" rx="7" fill={base} />
       <path d={marks[PERSONAS.indexOf(persona)]} stroke={ink} strokeWidth="2"
         strokeLinecap="round" strokeLinejoin="round" fill="none" />
       {state !== "idle" && <circle className={active ? "badge-active" : undefined}
-        cx="20" cy="20" r="3" stroke={ink} fill={css(accent)} />}
+        cx="20" cy="20" r="3" stroke={ink} fill={base} />}
     </svg>
   );
 }

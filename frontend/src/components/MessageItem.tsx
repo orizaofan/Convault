@@ -1,9 +1,11 @@
-import { CSSProperties, Fragment, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { collectionMenu, useCollection } from "./Collection";
+import { CSSProperties, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, Attachment, Message, url } from "../api";
 import { fileKind, formatBytes, formatDateTime, formatTime } from "../format";
 import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
 import Icon from "./Icon";
+import { usePhoneSwipe } from "../usePhoneSwipe";
 import Menu from "./Menu";
 import { ForwardCardView } from "./Forward";
 import { RequirementBriefCard } from "./RequirementBrief";
@@ -16,6 +18,11 @@ import { usePhone } from "../layout";
 import { tr } from "../i18n";
 import { useLocalAttachment } from "../localFileCache";
 import "./LocalCacheManager.css";
+import { chatFormat, renderMarkdown } from "../markdown";
+import { useAppearance } from "../characters/Character";
+import { boardMessage, WhiteboardCard } from "./Whiteboard";
+import "./ChatReading.css";
+import CorrectionCheck from "./CorrectionCheck";
 
 interface DeleteProps {
   onDelete: (a: Attachment) => void;
@@ -122,7 +129,7 @@ function ImageThumb({ a, single, onOpen, onDelete, deleting, canDelete = true, h
   return (
     <div className={`thumb-wrap${hl ? " att-highlight" : ""}`} id={`att-${a.id}`} style={style}>
       <button
-        className="thumb"
+        className="thumb" data-phone-part="thumbnail"
         onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpen(); }}
         title={`${a.original_name} · ${formatBytes(a.size_bytes)}`}
         aria-label={a.preview === "gif" ? tr("播放动图 {original_name}", { original_name: a.original_name }) : undefined}
@@ -353,26 +360,6 @@ function excerpt(text: string, n = 80): string {
   return t.length <= n ? t : t.slice(0, n - 1) + "…";
 }
 
-type TextPart = { kind: "text"; value: string } | { kind: "code"; lang: string; value: string };
-
-function splitCodeFences(text: string): TextPart[] | null {
-  if (!text.includes("```")) return null;
-  const re = /```([A-Za-z0-9_+#.-]*)[ \t]*\r?\n([\s\S]*?)```/g;
-  const parts: TextPart[] = [];
-  let last = 0;
-  let matched = false;
-  for (const m of text.matchAll(re)) {
-    matched = true;
-    const idx = m.index ?? 0;
-    if (idx > last) parts.push({ kind: "text", value: text.slice(last, idx) });
-    parts.push({ kind: "code", lang: (m[1] || "").trim(), value: m[2].replace(/\r?\n$/, "") });
-    last = idx + m[0].length;
-  }
-  if (!matched) return null;
-  if (last < text.length) parts.push({ kind: "text", value: text.slice(last) });
-  return parts;
-}
-
 function CodeBlock({ lang, code }: { lang: string; code: string }) {
   const [copied, setCopied] = useState(false);
   async function copyCode() {
@@ -381,14 +368,17 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1600);
     } catch {
-      /* ignore */
+      notify(tr("没能复制：浏览器不允许访问剪贴板。可以选中文字后手动复制。"));
     }
   }
+  const mermaid = lang.toLowerCase() === "mermaid";
   return (
     <div className="msg-code-block">
       <div className="msg-code-head">
         <span className="msg-code-lang mono">{lang || tr("代码")}</span>
-        <button type="button" className="msg-code-copy" data-copied={copied} onClick={copyCode} aria-label={tr("复制代码块")}>
+        {mermaid && <a className="mermaid-board" href="https://excalidraw.com/" target="_blank" rel="noopener noreferrer"
+          title={tr("复制代码后，在 Excalidraw 中粘贴")}>{tr("打开白板")} <Icon name="external" size={13} /></a>}
+        <button type="button" className="msg-code-copy" data-copied={copied} onClick={copyCode} aria-label={mermaid ? tr("复制 Mermaid 流程图") : tr("复制代码块")}>
           <Icon name={copied ? "check" : "copy"} size={13} />
           <span>{copied ? tr("已复制") : tr("复制")}</span>
         </button>
@@ -474,20 +464,29 @@ function linkifyText(text: string): ReactNode {
   return out.length === 1 ? out[0] : <>{out}</>;
 }
 
-function MessageText({ text }: { text: string }) {
-  const parts = splitCodeFences(text);
-  if (!parts) return <>{linkifyText(text)}</>;
-  return (
-    <>
-      {parts.map((p, i) =>
-        p.kind === "code" ? (
-          <CodeBlock key={i} lang={p.lang} code={p.value} />
-        ) : (
-          <Fragment key={i}>{linkifyText(p.value)}</Fragment>
-        ),
-      )}
-    </>
-  );
+const chatRenderer = {
+  linkify: linkifyText,
+  code: (lang: string, code: string) => <CodeBlock lang={lang} code={code} />,
+};
+
+function useMessageBody(text: string) {
+  const { rawMessages } = useAppearance();
+  const [override, setOverride] = useState<boolean | null>(null);
+  const board = useMemo(() => boardMessage(text), [text]);
+  const format = useMemo(() => board ? "board" : chatFormat(text), [text, board]);
+  const raw = override ?? (format !== "board" && !!rawMessages);
+  const content = useMemo(() => {
+    if (raw || format === "plain") return raw && format !== "plain" ? text : linkifyText(text);
+    if (board) return <WhiteboardCard board={board} />;
+    if (format === "large") return <><span className="msg-source-hint">{tr("内容较长，按原文显示")}</span>{text}</>;
+    return renderMarkdown(text.split(/\r\n?|\n/), chatRenderer);
+  }, [text, format, raw, board]);
+  const toggle = format === "markdown" || format === "board" ? {
+    phoneAction: raw ? "render" : "source",
+    label: raw ? (board ? tr("显示白板卡片") : tr("显示 Markdown 排版")) : tr("查看消息原文"),
+    onSelect: () => setOverride(!raw),
+  } : null;
+  return { content, toggle };
 }
 
 const FOLD_TRIGGER_PX = 420;
@@ -504,12 +503,14 @@ function findScrollParent(el: HTMLElement): HTMLElement {
 /** Height-based folding for long regular messages: preserves code blocks and links while folded,
  *  stays out of the way for normal-length messages, and keeps the reader's scroll position on collapse. */
 function FoldableMessageText({
+  content,
   text,
   forceOpen,
   summaryRequested,
   onRequestSummary,
   onCancelSummary,
 }: {
+  content: ReactNode;
   text: string;
   forceOpen: boolean;
   summaryRequested: boolean;
@@ -539,7 +540,7 @@ function FoldableMessageText({
       ro.observe(el);
       return () => ro.disconnect();
     }
-  }, [text]);
+  }, [text, content]);
 
   useLayoutEffect(() => {
     const a = anchor.current;
@@ -563,15 +564,16 @@ function FoldableMessageText({
     <div className="msg-fold-wrap">
       <div
         ref={bodyRef}
+        data-phone-preview="body"
         className={`msg-text msg-fold${closed ? " is-closed" : ""}`}
         style={closed ? ({ maxHeight: `${FOLD_MAX_PX}px` } as CSSProperties) : undefined}
       >
-        <MessageText text={text} />
+        {content}
       </div>
       {showBar && (
         <div className="msg-fold-bar">
           {overflows && (
-            <button ref={toggleRef} type="button" className="link-btn small msg-fold-toggle" onClick={toggle} aria-expanded={!closed}>
+            <button ref={toggleRef} type="button" data-phone-part="fold" className="link-btn small msg-fold-toggle" onClick={toggle} aria-expanded={!closed}>
               {closed ? tr("展开全文（{n} 字）", { n: text.length }) : tr("收起")}
             </button>
           )}
@@ -647,7 +649,7 @@ if (typeof document !== "undefined") {
       // A pointer event may target a text node. Check its full path rather than
       // treating non-Element targets as clicks outside the active message.
       if (e.composedPath().some(node => node instanceof Element &&
-        (node.getAttribute("data-msg-id") === activeTapMsgId || node.classList.contains("menu")))) return;
+        (node.getAttribute("data-msg-id") === activeTapMsgId || node.matches(".menu, .menu-sheet")))) return;
       setActiveTapMsg(null);
     },
     { passive: true },
@@ -688,15 +690,18 @@ export default function MessageItem({
   onAdopt,
   onRequestSummary,
   onClearSummary,
+  onConsult,
   onCreateWork,
   synthesis,
   workTitle,
   onOpenWork,
+  onOpenBoard,
   question,
   onReplyQuestion,
   onAddToWork,
   onQuote,
   onLocate,
+  onQuoteJump,
   onStartSelect,
   selecting = false,
   selected = false,
@@ -725,16 +730,19 @@ export default function MessageItem({
   onAdopt: (current: Message) => void; // show the version found in a conflict
   onRequestSummary?: (m: Message) => Promise<void>;
   onClearSummary?: (m: Message) => Promise<void>;
+  onConsult?: (m: Message) => void;
   onCreateWork?: (m: Message) => void; // 以此创建任务 (undefined: not offered, e.g. archived)
   synthesis?: boolean;
   workTitle?: string; // title of the work item this message belongs to
   onOpenWork?: (id: string) => void;
+  onOpenBoard?: (ids: string[]) => void;
   // An executor's question: whether it is the open one (then 回复这个问题 binds the main composer to it),
   // answered, or replaced by a newer question. From the records (ConversationView), never assumed.
   question?: "open" | "answered" | "superseded" | "expired";
   onReplyQuestion?: () => void;
   onAddToWork?: (m: Message) => void; // 添加到任务 (offered while a work item is open)
-  onQuote?: (m: Message) => void; // 引用消息进输入框（可多条引用并配合 @智能体 派单）
+  onQuote?: (m: Message, gesture?: "swipe") => void; // 引用消息进输入框（可多条引用并配合 @智能体 派单）
+  onQuoteJump?: (seq: number) => void;
   onLocate?: (seq: number) => void; // 点击引用卡片跳转回原消息
   onCopyProject?: (m: Message) => void;
   onDispatchBrief?: (m: Message) => void;
@@ -751,6 +759,7 @@ export default function MessageItem({
   continued?: boolean; // the previous message is from the same sender, shortly before: no sender line
   grouped?: boolean; // the next one is too: its time stands for both
 }) {
+  const collection = useCollection();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [base, setBase] = useState(0);
@@ -803,10 +812,61 @@ export default function MessageItem({
 
   const fromAgent = message.source.kind === "agent";
   const phone = usePhone(); // the same breakpoint as the 34px avatar slot in styles.css
+  const actionBar = useRef<HTMLSpanElement>(null);
+  const showActions = tapOpen || hoverHold || !!selText;
+  useLayoutEffect(() => {
+    const bar = actionBar.current;
+    const row = bar?.parentElement;
+    const stream = bar?.closest(".stream");
+    if (!showActions || !bar || !row || !stream || selecting) return;
+    const floating = phone || window.matchMedia("(hover: none)").matches;
+    // Keep short bubbles clear for a second tap. For a long article, only
+    // move the toolbar, never the reader's scroll position or the text.
+    const position = () => {
+      const bounds = stream.getBoundingClientRect();
+      const rect = row.getBoundingClientRect();
+      const height = bar.offsetHeight;
+      const above = rect.top - height - 4;
+      const below = rect.bottom + 4;
+      const useBelow = floating && above < bounds.top && below + height <= bounds.bottom;
+      bar.classList.toggle("below", useBelow);
+      const origin = floating ? (useBelow ? below : above) : rect.top + bar.offsetTop;
+      const top = Math.min(Math.max(origin, bounds.top + 4), bounds.bottom - height - 4, rect.bottom + 4);
+      bar.style.translate = `0 ${Math.round(top - origin)}px`;
+    };
+    // Only the active row observes geometry. A short message should scroll
+    // away with its buttons instead of leaving a toolbar over another row.
+    const onScroll = () => {
+      if (row.offsetHeight + 2 * (bar.offsetHeight + 4) > stream.clientHeight) position();
+    };
+    const resize = new ResizeObserver(position);
+    resize.observe(row);
+    resize.observe(stream);
+    resize.observe(bar);
+    stream.addEventListener("scroll", onScroll, { passive: true });
+    position();
+    return () => {
+      resize.disconnect();
+      stream.removeEventListener("scroll", onScroll);
+      bar.classList.remove("below");
+      bar.style.removeProperty("translate");
+    };
+  }, [showActions, phone, selecting]);
   const authorId = message.source.author_user_id ?? null;
   const authorName = message.source.author_name ?? null;
   const fromTeammate = !fromAgent && message.source.kind !== "im" && authorId != null && currentUserId != null && authorId !== currentUserId;
   const fromIm = message.source.kind === "im" || fromAgent || fromTeammate;
+  const quoteSwipe = usePhoneSwipe(message.id, phone && onQuote && !editing && !selecting && !selText && !readOnly ? {
+    direction: fromIm ? "right" : "left",
+    threshold: 52, travel: 64,
+    accept: el => !!el.closest(".bubble") &&
+      !el.closest("a, button, summary, input, textarea, select, [role=button], [contenteditable], audio, video, canvas, img, pre, code, table, .msg-code-block, .forward-bubble, .req-brief-bubble") &&
+      !document.querySelector('.menu-layer, [aria-modal=true]'),
+    commit: () => {
+      setActiveTapMsg(null);
+      onQuote(message, "swipe");
+    },
+  } : null);
   const canModifyMessage = !readOnly && (canManageSpace || (currentUserId != null && authorId === currentUserId));
   const images = message.attachments.filter((a) => a.previewable_image);
   const videos = message.attachments.filter((a) => a.preview === "video");
@@ -850,10 +910,15 @@ export default function MessageItem({
     setEditing(false);
     setError("");
     setConflict(null);
-    menuBtn.current?.focus();
+    if (phone || window.matchMedia("(hover: none)").matches) {
+      document.getElementById(`msg-${message.seq}`)?.focus({ preventScroll: true });
+    } else {
+      menuBtn.current?.focus();
+    }
   }
 
   function startEdit() {
+    setActiveTapMsg(null);
     setDraft(message.text);
     setBase(message.text_revision ?? 0);
     setError("");
@@ -920,12 +985,23 @@ export default function MessageItem({
 
   const quoted = message.quoted ?? (message.reply_to ? [message.reply_to] : []);
   const reqBrief = message.requirement_brief ?? null;
-  const showBubble = editing || !!reqBrief || !!message.text || quoted.length > 0 || (empty && removed > 0);
+  const warning = message.work?.collection_warning;
+  const draftPreview = warning || (!message.summary && message.work?.changes);
+  const showBody = !editing && !reqBrief && !message.forward && ((!message.summary && !draftPreview) || summaryExpanded);
+  const { content, toggle } = useMessageBody(showBody ? message.text : "");
+  const [showSources, setShowSources] = useState(false);
+  const foldSources = !message.work && quoted.length > (phone ? 1 : 4);
+  const showBubble = !!message.mentioned_members?.length || editing || !!reqBrief || !!message.text || quoted.length > 0 || (empty && removed > 0);
   return (
     <div
       className={`msg ${fromIm ? "incoming" : "outgoing"}${fromAgent ? " from-agent" : ""}${fromTeammate ? " from-member" : ""}${message.pinned ? " pinned" : ""}${highlighted ? " highlight" : ""}${continued ? " continued" : ""}${grouped ? " grouped" : ""}${selecting ? " selecting" : ""}${selected ? " selected" : ""}${tapOpen ? " actions-open" : ""}${hoverHold ? " hover-hold" : ""}${selText ? " has-selection" : ""}`}
       id={`msg-${message.seq}`}
       data-msg-id={message.id}
+      data-message-seq={message.seq}
+      data-message-editing={editing || undefined}
+      data-message-direction={fromIm ? "incoming" : "outgoing"}
+      onTouchStart={quoteSwipe}
+      data-quote-swipe={quoteSwipe ? "true" : undefined}
       tabIndex={-1}
       onPointerEnter={(e) => {
         if (e.pointerType === "mouse" || e.pointerType === "pen") setActiveHoverMsg(message.id);
@@ -936,7 +1012,7 @@ export default function MessageItem({
       onClick={
         !selecting
           ? (e) => {
-              if (!window.matchMedia("(hover: none), (max-width: 760px)").matches) return;
+              if (!phone && !window.matchMedia("(hover: none)").matches) return;
               const target = e.target as Element | null;
               if (target?.closest("a, button, input, textarea, select, summary, audio, video, .msg-actions, .menu")) return;
               setActiveTapMsg(activeTapMsgId === message.id ? null : message.id);
@@ -953,6 +1029,7 @@ export default function MessageItem({
           : undefined
       }
     >
+      {quoteSwipe && <span className="swipe-quote-cue" aria-hidden><Icon name="reply" size={18} /></span>}
       {selecting && (
         <input type="checkbox" className="msg-select" checked={selected} readOnly aria-label={tr("选择消息 #{seq}", { seq: message.seq })} />
       )}
@@ -991,7 +1068,7 @@ export default function MessageItem({
       {continued ? null : fromAgent ? (
         <div className="msg-sender">
           {/* The verified token name; what the client calls itself is in 来源. */}
-          <span className="sender-name">{message.source.sender?.token_name ?? message.source.sender?.label ?? tr("智能体")}</span>
+          <span className="sender-name" data-phone-preview="sender">{message.source.sender?.token_name ?? message.source.sender?.label ?? tr("智能体")}</span>
           <button className="link-btn source-toggle" onClick={() => setShowSource((v) => !v)} aria-expanded={showSource} aria-label={tr("消息 #{seq} 的来源详情", { seq: message.seq })}>{tr("来源")}</button>
           {showSource && (
             <dl className="source-details">
@@ -1034,17 +1111,18 @@ export default function MessageItem({
         </div>
       ) : fromTeammate ? (
         <div className="msg-sender">
-          <span className="sender-name">{authorName || tr("协作成员")}</span>
+          <span className="sender-name" data-phone-preview="sender">{authorName || tr("协作成员")}</span>
         </div>
       ) : (
         fromIm && (
           <div className="msg-sender">
-            <span className="sender-name">{sender ?? tr("未知发送者")}</span> <span className="tag">{message.source.provider}</span>
+            <span className="sender-name" data-phone-preview="sender">{sender ?? tr("未知发送者")}</span> <span className="tag">{message.source.provider}</span>
           </div>
         )
       )}
       {showBubble && (
         <div
+          data-phone-part={editing || reqBrief || message.forward || selecting ? undefined : "bubble"}
           className={`bubble${editing ? " editing" : ""}${message.forward ? " forward-bubble" : ""}${
             reqBrief
               ? ` req-brief-bubble${reqBrief.status === "locked" ? " is-locked" : reqBrief.status === "changes_requested" ? " is-changes" : ""}`
@@ -1067,8 +1145,8 @@ export default function MessageItem({
             );
           })()}
           {!editing && quoted.length > 0 && (
-            <div className="msg-quotes" aria-label={tr("引用的消息")}>
-              {quoted.map((q) =>
+            <div className="msg-quotes" data-phone-part="citations" aria-label={tr("引用的消息")}>
+              {(foldSources && !showSources ? quoted.slice(0, 1) : quoted).map((q) =>
                 q.deleted || q.seq == null ? (
                   <div key={q.message_id} className="msg-quote-item deleted">
                     <Icon name="reply" size={12} />
@@ -1079,12 +1157,13 @@ export default function MessageItem({
                     key={q.message_id}
                     type="button"
                     className="msg-quote-item"
-                    onClick={() => onLocate?.(q.seq!)}
+                    onClick={() => (onQuoteJump ?? onLocate)?.(q.seq!)}
                     title={tr("跳转到消息 #{seq}", { seq: q.seq })}
                   >
                     <Icon name="reply" size={12} />
                     <span className="msg-quote-seq mono">#{q.seq}</span>
                     {q.speaker && <span className="msg-quote-who">{q.speaker}</span>}
+                    {q.edited_at && <span className="msg-quote-seq">{tr("已编辑")}</span>}
                     <span className="msg-quote-text">
                       {q.excerpt
                         ? q.excerpt
@@ -1095,7 +1174,14 @@ export default function MessageItem({
                   </button>
                 ),
               )}
+              {foldSources && <button type="button" className="link-btn small more-sources" aria-expanded={showSources}
+                onClick={() => setShowSources(v => !v)}>
+                {showSources ? tr("收起依据") : tr("另 {n} 条依据", { n: quoted.length - 1 })}
+              </button>}
             </div>
+          )}
+          {!!message.mentioned_members?.length && (
+            <div className="message-addressees small">{message.mentioned_members.map(u => "@" + u.username).join(" ")}</div>
           )}
           {editing && !readOnly ? (
             <div className="msg-edit">
@@ -1158,8 +1244,16 @@ export default function MessageItem({
           ) : message.forward ? (
             <ForwardCardView f={message.forward} onOpenAttachment={(id) => onOpenImage(message.attachments.find((a) => a.id === id) ?? ({ id } as Attachment))} />
           ) : message.text ? (
-            message.summary ? (
-              !summaryExpanded ? (
+            draftPreview && !summaryExpanded ? (
+              <div className="msg-draft-preview">
+                <div className={warning ? "msg-draft-warning" : "msg-summary-text"}>{draftPreview}</div>
+                <button ref={summaryToggleRef} type="button" data-phone-part="fold" className="link-btn small msg-fold-toggle"
+                  onClick={() => setSummaryExpanded(true)} aria-expanded={false}>
+                  {warning ? tr("查看暂稿") : tr("查看完整稿")}
+                </button>
+              </div>
+            ) : draftPreview || message.summary ? (
+              !summaryExpanded && message.summary ? (
                 <div className="msg-summary-card">
                   <div className="msg-summary-head">
                     <span className="msg-summary-badge">
@@ -1170,7 +1264,7 @@ export default function MessageItem({
                   </div>
                   <div className="msg-summary-text">{linkifyText(message.summary.text)}</div>
                   <div className="msg-summary-foot">
-                    <button ref={summaryToggleRef} type="button" className="link-btn small msg-fold-toggle" onClick={() => setSummaryExpanded(true)} aria-expanded={false}>
+                    <button ref={summaryToggleRef} type="button" data-phone-part="fold" className="link-btn small msg-fold-toggle" onClick={() => setSummaryExpanded(true)} aria-expanded={false}>
                       {tr("展开原文（{n} 字）", { n: message.text.length })}
                     </button>
                     {message.summary_requested_at && (
@@ -1183,13 +1277,12 @@ export default function MessageItem({
                 </div>
               ) : (
                 <div className="msg-fold-wrap">
-                  <div className="msg-text">
-                    <MessageText text={message.text} />
+                  <div className="msg-text" data-phone-preview="body">
+                    {content}
                   </div>
                   <div className="msg-fold-bar">
-                    <button ref={summaryToggleRef} type="button" className="link-btn small msg-fold-toggle" onClick={collapseToSummary} aria-expanded={true}>
-                      <Icon name="sparkle" size={13} />
-                      <span>{tr("收起为摘要")}</span>
+                    <button ref={summaryToggleRef} type="button" data-phone-part="fold" className="link-btn small msg-fold-toggle" onClick={collapseToSummary} aria-expanded={true}>
+                      {draftPreview ? tr("收起") : <><Icon name="sparkle" size={13} /><span>{tr("收起为摘要")}</span></>}
                     </button>
                     {message.summary_requested_at && (
                       <span className="msg-summary-pending">
@@ -1202,13 +1295,9 @@ export default function MessageItem({
               )
             ) : message.work && message.text.length > 280 ? (
               <div className="msg-fold-wrap">
-                <Clamp
-                  className="msg-text"
-                  text={message.text}
-                  lines={6}
-                  renderClosed={() => linkifyText(message.text)}
-                  renderOpen={() => <MessageText text={message.text} />}
-                />
+                <Clamp phonePreview="body" className="msg-text msg-task-clamp" text={message.text} lines={6}>
+                  {content}
+                </Clamp>
                 {message.summary_requested_at && (
                   <div className="msg-fold-bar">
                     <span className="msg-summary-pending">
@@ -1225,6 +1314,7 @@ export default function MessageItem({
               </div>
             ) : (
               <FoldableMessageText
+                content={content}
                 text={message.text}
                 forceOpen={highlighted || question === "open"}
                 summaryRequested={!!message.summary_requested_at}
@@ -1232,10 +1322,16 @@ export default function MessageItem({
                 onCancelSummary={onClearSummary ? () => onClearSummary(message) : undefined}
               />
             )
-          ) : (
+          ) : empty && removed > 0 ? (
             <div className="msg-deleted">{tr("附件已删除")}</div>
-          )}
+          ) : null}
         </div>
+      )}
+      {message.previous_correction && !message.correction_check && (
+        <CorrectionCheck previous check={message.previous_correction} onLocate={onQuoteJump ?? onLocate} />
+      )}
+      {message.correction_check && (
+        <CorrectionCheck check={message.correction_check} onLocate={onQuoteJump ?? onLocate} />
       )}
       {message.work?.kind === "question" && question && (
         <div className={`question-state ${question}`}>
@@ -1262,7 +1358,7 @@ export default function MessageItem({
         </div>
       )}
       {images.length > 0 && (
-        <div className={`thumbs n${Math.min(images.length, 3)}`}>
+        <div data-phone-part={editing || selecting ? undefined : "thumbnails"} className={`thumbs n${Math.min(images.length, 3)}`}>
           {images.map((a) => (
             <ImageThumb
               key={a.id}
@@ -1277,6 +1373,14 @@ export default function MessageItem({
               conversationTitle={conversationTitle}
             />
           ))}
+        </div>
+      )}
+      {message.board_snapshot && images.length > 0 && onOpenBoard && !selecting && (
+        <div className="board-snapshot">
+          <span><Icon name="board" size={15} />{tr("白板快照")} · v{message.board_snapshot.version}</span>
+          <button type="button" className="link-btn" onClick={() => onOpenBoard(message.board_snapshot!.ids)}>
+            {tr("查看当前白板")}
+          </button>
         </div>
       )}
       {videos.length > 0 && (
@@ -1320,10 +1424,10 @@ export default function MessageItem({
           compact
         />
       )}
-      <span className="msg-actions">
+      <span className="msg-actions" ref={actionBar}>
         {onQuote && (
           <button
-            className="icon-btn quote-btn"
+            className="icon-btn quote-btn" data-phone-action="quote"
             onClick={() => {
             onQuote(message);
             setActiveTapMsg(null);
@@ -1369,35 +1473,40 @@ export default function MessageItem({
         <Menu
           label={tr("消息 #{seq} 的更多操作", { seq: message.seq })}
           triggerRef={menuBtn}
+          phoneMenu="message"
+          sheet={phone}
           align={fromIm ? "end" : "start"}
           items={[
-            ...(!message.forward && !reqBrief && canModifyMessage ? [{ label: tr("编辑文字"), onSelect: startEdit }] : []),
+            ...(toggle ? [toggle] : []),
+            ...(!message.forward && !reqBrief && canModifyMessage ? [{ phoneAction: "edit", label: tr("编辑文字"), onSelect: startEdit }] : []),
             ...(message.text
               ? selText
                 ? [
-                    { label: tr("复制选中文字"), onSelect: () => copyText(true, false) },
-                    { label: tr("复制全文"), onSelect: () => copyText(true, true) },
+                    { phoneAction: "copySelection", label: tr("复制选中文字"), onSelect: () => copyText(true, false) },
+                    { phoneAction: "copyFull", label: tr("复制全文"), onSelect: () => copyText(true, true) },
                   ]
-                : [{ label: tr("复制文字"), onSelect: () => copyText(true, true) }]
+                : [{ phoneAction: "copy", label: tr("复制文字"), onSelect: () => copyText(true, true) }]
               : []),
             ...(!message.forward && !reqBrief && message.text.trim()
               ? [
                   ...(onRequestSummary
-                    ? [{ label: message.summary ? tr("重新让管家总结") : tr("让管家总结"), onSelect: () => onRequestSummary(message) }]
+                    ? [{ phoneAction: message.summary ? "resummarize" : "summary", label: message.summary ? tr("重新让管家总结") : tr("让管家总结"), onSelect: () => onRequestSummary(message) }]
                     : []),
                   ...(onClearSummary && (message.summary || message.summary_requested_at)
-                    ? [{ label: message.summary ? tr("清除管家摘要") : tr("取消管家总结请求"), onSelect: () => onClearSummary(message) }]
+                    ? [{ phoneAction: message.summary ? "clear" : "cancelSummary", label: message.summary ? tr("清除管家摘要") : tr("取消管家总结请求"), onSelect: () => onClearSummary(message) }]
                     : []),
                 ]
               : []),
-            { disabled: readOnly, label: message.pinned ? tr("取消置顶") : tr("置顶"), onSelect: () => onTogglePin(message) },
-            ...(onQuote ? [{ label: tr("引用此消息"), onSelect: () => onQuote(message) }] : []),
-            ...(onStartBrief && !reqBrief ? [{ label: tr("提炼此次要求…"), onSelect: () => onStartBrief(message) }] : []),
-            ...(onCreateWork ? [{ label: tr("以此创建任务…"), onSelect: () => onCreateWork(message) }] : []),
-            ...(onAddToWork ? [{ label: tr("添加到任务…"), onSelect: () => onAddToWork(message) }] : []),
-            ...(onCopyProject ? [{ label: tr("复制到项目"), onSelect: () => onCopyProject(message) }] : []),
-            ...(onStartSelect ? [{ label: tr("多选消息…"), onSelect: () => onStartSelect(message) }] : []),
-            ...(canModifyMessage ? [{ label: tr("删除整条消息"), danger: true, onSelect: askDelete }] : []),
+            { disabled: readOnly, phoneAction: message.pinned ? "unpin" : "pin", label: message.pinned ? tr("取消置顶") : tr("置顶"), onSelect: () => onTogglePin(message) },
+            ...(onQuote ? [{ phoneAction: "quote", label: tr("引用此消息"), onSelect: () => onQuote(message) }] : []),
+            ...collectionMenu(collection, message),
+            ...(onStartBrief && !reqBrief ? [{ phoneAction: "brief", label: tr("提炼此次要求…"), onSelect: () => onStartBrief(message) }] : []),
+            ...(onConsult ? [{ phoneAction: "consult", label: tr("征询意见…"), onSelect: () => onConsult(message) }] : []),
+            ...(onCreateWork ? [{ phoneAction: "task", label: tr("以此创建任务…"), onSelect: () => onCreateWork(message) }] : []),
+            ...(onAddToWork ? [{ phoneAction: "addTask", label: tr("添加到任务…"), onSelect: () => onAddToWork(message) }] : []),
+            ...(onCopyProject ? [{ phoneAction: "project", label: tr("复制到项目"), onSelect: () => onCopyProject(message) }] : []),
+            ...(onStartSelect ? [{ phoneAction: "multi", label: tr("多选消息…"), onSelect: () => onStartSelect(message) }] : []),
+            ...(canModifyMessage ? [{ phoneAction: "delete", label: tr("删除整条消息"), danger: true, onSelect: askDelete }] : []),
           ]}
         >
           <Icon name="more" size={15} />

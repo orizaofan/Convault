@@ -1,5 +1,5 @@
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api, Conversation, Executor, ForwardCard, Message, spaceHash, WorkSummary } from "../api";
+import { api, getActiveSpaceId, Conversation, Executor, ForwardCard, Message, spaceHash, WorkSummary } from "../api";
 import { formatDateTime } from "../format";
 import Clamp from "./Clamp";
 import { allConversations } from "../api";
@@ -155,7 +155,8 @@ export function ForwardDialog({ source, selected, onClose, onDone }: { source: C
         )}
         <div className="dialog-body small">
           {other ? tr("只共享所选的 {n} 条消息{v}；原会话的其他内容和访问权限不变。", { n: selected.length, v: files ? tr("和 {files} 个附件（复制到目标会话）", { files }) : "" }) : files ? tr("附件以引用方式保留，不会重复存储。") : null}
-          {dest && agents && (
+          {dest && getActiveSpaceId() && <div className="muted">{tr("空间成员和有访问权的智能体都能读取转发内容。")}</div>}
+          {dest && agents && (!getActiveSpaceId() || agents.length > 0) && (
             <div className="muted">
               {agents.length === 0 ? tr("目标会话只有你能看到。") : tr("目标会话也能被这些智能体读取：{v}。", { v: agents.map((a) => a.name + (a.all_conversations ? tr("（可访问全部会话）") : "")).join(tr("、")) })}
             </div>
@@ -186,7 +187,7 @@ export function ForwardCardView({ f, onOpenAttachment }: { f: ForwardCard; onOpe
   return (
     <div className="forward-card">
       <button className="forward-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span className="forward-title">{tr("对话记录 · {n} 条", { n: f.entries.length })}</span>
+        <span className="forward-title">{f.collection ? tr("整理材料 · {n} 条", { n: f.entries.length }) : tr("对话记录 · {n} 条", { n: f.entries.length })}</span>
         {!open && first && <span className="muted small forward-peek">{tr("{name}：{v}", { name: speakerLabel(first.speaker?.name), v: (first.text || tr("（附件）")).slice(0, 60) })}</span>}
       </button>
       {f.note && <div className="small">{f.note}</div>}
@@ -198,11 +199,12 @@ export function ForwardCardView({ f, onOpenAttachment }: { f: ForwardCard; onOpe
             ) : (
               <div key={i} className="forward-entry">
                 <div className="small muted">
+                  {f.previous && i === 0 && <strong>{tr("前稿")} · </strong>}
                   {speakerLabel(e.speaker?.name)}
                   {e.speaker?.original_author && tr("（{original_author}）", { original_author: e.speaker.original_author })} · {formatDateTime(e.at ?? null)}
                   {e.source_edited_later && <span className="tag"> {tr("原消息之后被编辑过")}</span>}
-                  {f.source_conversation_id && e.source_message_id && (
-                    <a className="link-btn small" href={spaceHash(`#/c/${f.source_conversation_id}/m/${e.seq}`)}>{tr("查看原消息")}</a>
+                  {(e.source_conversation_id || f.source_conversation_id) && e.source_message_id && (
+                    <a className="link-btn small" href={spaceHash(`#/c/${e.source_conversation_id || f.source_conversation_id}/m/${e.seq}`)}>{tr("查看原消息")}</a>
                   )}
                 </div>
                 {e.text && <Clamp className="small work-text" text={e.text} lines={4} />}
@@ -222,7 +224,7 @@ export function ForwardCardView({ f, onOpenAttachment }: { f: ForwardCard; onOpe
               </div>
             ),
           )}
-          <div className="muted small">{tr("转发于 {v} · {v2}", { v: formatDateTime(f.forwarded_at), v2: f.scope === "same_conversation" ? tr("附件为本会话原文件") : tr("所选内容的副本") })}</div>
+          <div className="muted small">{f.collection ? formatDateTime(f.forwarded_at) : tr("转发于 {v} · {v2}", { v: formatDateTime(f.forwarded_at), v2: f.scope === "same_conversation" ? tr("附件为本会话原文件") : tr("所选内容的副本") })}</div>
         </div>
       )}
     </div>

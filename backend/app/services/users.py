@@ -32,7 +32,7 @@ from .conversations import Invalid, NotFound, iso
 from .system_settings import effective_default_user_quota
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{1,49}$")
-INVITE_SECRET_RE = re.compile(r"^cvr_[A-Za-z0-9_\-]{20,}$")
+INVITE_SECRET_RE = re.compile(r"^cv[rp]_[A-Za-z0-9_\-]{20,}$")
 JOIN_HOURS = (1, 24, 168, 720)
 MAX_USES = 20
 MAX_ACTIVE_INVITES = 50
@@ -265,6 +265,18 @@ def admin_update_user(
 # --------------------------------------------------------------- signup invites
 
 
+def check_signup_capacity(db: Session) -> None:
+    active = db.scalar(
+        select(func.count()).select_from(SignupInvitation).where(
+            SignupInvitation.revoked_at.is_(None),
+            SignupInvitation.expires_at > clock.now(),
+            SignupInvitation.use_count < SignupInvitation.max_uses,
+        )
+    )
+    if active >= MAX_ACTIVE_INVITES:
+        raise Invalid("有效注册邀请过多，请先撤销不用的 / too many open signup invitations")
+
+
 def create_signup_invite(
     settings: Settings,
     created_by_user_id: int,
@@ -283,15 +295,7 @@ def create_signup_invite(
     clean_note = (note or "").strip()[:200] or None
 
     with control_session() as db:
-        active = db.scalar(
-            select(func.count()).select_from(SignupInvitation).where(
-                SignupInvitation.revoked_at.is_(None),
-                SignupInvitation.expires_at > clock.now(),
-                SignupInvitation.use_count < SignupInvitation.max_uses,
-            )
-        )
-        if active >= MAX_ACTIVE_INVITES:
-            raise Invalid("有效注册邀请过多，请先撤销不用的 / too many open signup invitations")
+        check_signup_capacity(db)
         raw = random_token(SIGNUP_INVITE_PREFIX)
         inv = SignupInvitation(
             token_hash=sha256_hex(raw),
@@ -332,23 +336,36 @@ def preview_signup_invite(secret: str) -> dict[str, Any]:
         inv = db.scalar(select(SignupInvitation).where(SignupInvitation.token_hash == sha256_hex(clean)))
         if inv is None:
             raise NotFound("注册邀请不存在 / signup invitation not found")
+        state = _invite_state(inv)
+        if state == "open" and clean.startswith("cvp_"):
+            from .spaces import signup_allowed
+            if not signup_allowed(db, clean, lock=False):
+                state = "revoked"
         return {
-            "state": _invite_state(inv),
+            "state": state,
             "note": inv.note,
             "uses_left": max(0, inv.max_uses - inv.use_count),
             "expires_at": iso(inv.expires_at),
         }
 
 
-def signup_invitation(db: Session, invite_hash: str | None) -> SignupInvitation | None:
+def signup_invitation(db: Session, secret: str | None) -> SignupInvitation | None:
     """Lock and validate a supplied invite, or enforce the server's registration policy."""
     from .system_settings import registration_requires_invite
 
-    if not invite_hash:
+    if not secret:
         if registration_requires_invite(db):
             raise InviteGone("请使用管理员提供的注册邀请 / a signup invitation is required")
         return None
-    inv = db.scalar(select(SignupInvitation).where(SignupInvitation.token_hash == invite_hash).with_for_update())
+    if not INVITE_SECRET_RE.fullmatch(secret):
+        raise NotFound("注册邀请不存在 / signup invitation not found")
+    # Combined credentials must pass both checks inside the signup transaction.
+    # Use the same lock order as accept/revoke (space, project invite, signup).
+    if secret.startswith("cvp_"):
+        from .spaces import signup_allowed
+        if not signup_allowed(db, secret):
+            raise InviteGone("项目邀请失效或已满员 / project invite unavailable")
+    inv = db.scalar(select(SignupInvitation).where(SignupInvitation.token_hash == sha256_hex(secret)).with_for_update())
     if inv is None:
         raise NotFound("注册邀请不存在 / signup invitation not found")
     state = _invite_state(inv)
@@ -375,7 +392,7 @@ def register_with_invite(
 
     try:
         with control_session() as db:
-            inv = signup_invitation(db, sha256_hex(clean_secret) if clean_secret else None)
+            inv = signup_invitation(db, clean_secret)
             if db.scalar(select(User.id).where(func.lower(User.username) == clean_user.lower())):
                 raise Invalid("该用户名已被占用 / username already taken")
             eff_quota = (

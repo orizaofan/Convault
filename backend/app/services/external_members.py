@@ -158,6 +158,11 @@ def activation_sources(db, membership, token_ids):
     return {g.project_token_id: g for g, _ in _group_grants(db, membership.group_id, tokens=tokens, activated=True)}
 
 
+def _delegated_policy(source):
+    # A role belongs to one space. Never copy it into a member's private room.
+    return {k: v for k, v in source.policy.items() if k != "workspace_role"}
+
+
 def valid_activation(db, grant, *, sources=None):
     membership = db.get(ExternalMember, grant.space_id)
     if not membership:
@@ -166,7 +171,7 @@ def valid_activation(db, grant, *, sources=None):
         sources = activation_sources(db, membership, [grant.project_token_id])
     source = sources.get(membership.activations.get(grant.project_token_id))
     return bool(source and source.agent_id == grant.agent_id and source.joined_by_user_id == grant.joined_by_user_id
-                and source.policy == grant.policy)
+                and _delegated_policy(source) == _delegated_policy(grant))
 
 
 def _can_activate(membership, grant, source):
@@ -174,7 +179,7 @@ def _can_activate(membership, grant, source):
     # new seat, trial or executor identity. Its room lease is independent.
     previous = membership.activations.get(grant.project_token_id) if grant else None
     if grant and not grant.revoked_at and previous == source.project_token_id:
-        return source.policy != grant.policy
+        return _delegated_policy(source) != _delegated_policy(grant)
     if participation_expired(source):
         return False
     if grant is None:
@@ -229,7 +234,7 @@ def activate(uid, sid, aid):
         # The unique (room, agent) row owns the original deadline and redemption
         # history. Only its first connection gets a trial, even after expiry.
         if grant and m.activations.get(grant.project_token_id) == source.project_token_id:
-            grant.policy = source.policy
+            grant.policy = _delegated_policy(source)
             return {"agent_id": aid, "token_id": grant.project_token_id}
         bindings = dict(m.activations)
         if grant is None:
@@ -246,7 +251,7 @@ def activate(uid, sid, aid):
         grant.organization_agent_id = grant.revoked_at = None
         grant.accepting_work = True
         grant.joined_by_user_id = agent.owner_user_id
-        grant.policy = source.policy
+        grant.policy = _delegated_policy(source)
         db.add(grant)
         m.activations = {**bindings, tok.id: source.project_token_id}
         m.pending_invites = {k: v for k, v in m.pending_invites.items() if k != source.project_token_id}

@@ -80,7 +80,7 @@ for (const [engine,type] of Object.entries({chromium,webkit})) {
    hashes.push(await page.getByLabel('消息内容').evaluate(async(el,color)=>{
     const canvas=document.createElement('canvas');canvas.width=8;canvas.height=8;
     const ctx=canvas.getContext('2d');ctx.fillStyle=color;ctx.fillRect(0,0,8,8);
-    const raw=await (await fetch(canvas.toDataURL())).arrayBuffer();const bytes=new Uint8Array(1024);bytes.set(new Uint8Array(raw));
+    const raw=await (await new Promise(resolve=>canvas.toBlob(resolve))).arrayBuffer();const bytes=new Uint8Array(1024);bytes.set(new Uint8Array(raw));
     const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(x=>x.toString(16).padStart(2,'0')).join('');
     const transfer=new DataTransfer();transfer.items.add(new File([bytes],color+'.png',{type:'image/png'}));
     el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}));return hash;
@@ -93,8 +93,8 @@ for (const [engine,type] of Object.entries({chromium,webkit})) {
   assert.equal(hashes[1],hashes[2]);
   results.push({engine,scenario:'distinct equal-size PNG paste',hashes,uploads,pending:await page.locator('.pending').count(),body:(await page.locator('body').innerText()).slice(-700)});
   await page.screenshot({path:out+'/'+engine+'-paste.png'});
-  await page.getByRole('button',{name:'@ 选择智能体'}).tap();
-  await page.getByRole('button',{name:'仅通知阅读'}).tap();
+  await page.getByLabel('消息内容').fill('＠');
+  await page.getByRole('button',{name:'仅通知'}).tap();
   await page.setViewportSize({width:402,height:260});
   await page.getByLabel('消息内容').fill('键盘弹起后的输入测试');
   const bounds=await page.getByLabel('消息内容').boundingBox();

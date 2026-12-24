@@ -191,3 +191,83 @@ def test_existing_clients_need_no_revision_metadata(client, anon):
     res = tool(anon, ex, "submit_work_result", run_id=run, upload_ids=[u], summary="ok", idempotency_key="norev-res-01")
     assert res["saved"] and "revision" not in res["files"][0]
     assert EXECUTOR  # same fixtures as the work-item tests
+
+
+def test_return_local_copy(client, anon):
+    cid = new_conversation(client, "修订")["id"]
+    base = upload(client, cid, "report.docx", b"initial")
+    send(client, cid, "A", [base["id"]])
+    path = f"/api/conversations/{cid}/revisions"
+    new = upload(client, cid, "report.docx", b"edited")["id"]
+    data = dict(attachment_id=new, revises_attachment_id=base["id"], client_message_id="return-01")
+    assert anon.post(path, json=data).status_code in (401, 403)
+    other = new_conversation(client, "another")["id"]
+    foreign = upload(client, other, "report.docx", b"foreign")["id"]
+    send(client, other, "other", [foreign])
+    assert client.post(path, json={**data, "revises_attachment_id": foreign}).status_code == 404
+    same = upload(client, cid, "report.docx", b"initial")["id"]
+    assert client.post(path, json={**data, "attachment_id": same}).status_code == 400
+    r = client.post(path, json=data)
+    assert r.status_code == 201, r.text
+    again = client.post(path, json=data)
+    assert again.status_code == 200 and again.json() == r.json()
+    assert client.post(path, json={**data, "attachment_id": same}).status_code == 400
+    branch = upload(client, cid, "other.docx", b"independent edit")["id"]
+    assert client.post(path, json={**data, "client_message_id": "return-02", "attachment_id": branch}).status_code == 201
+    state = client.get(f"/api/attachments/{branch}/revisions").json()
+    assert state["conversation_id"] == cid
+    assert [v["attachment_id"] for v in state["versions"]] == [base["id"], new, branch]
+    assert state["versions"][-1]["based_on_older"]
+    assert client.get(f"/api/conversations/{cid}").json()["message_count"] == 3
+
+
+def test_return_copy_in_project(client, anon, settings):
+    from .conftest import provision_user, login
+
+    sid = client.post("/api/spaces", json={"name": "Workshop"}).json()["id"]
+    headers = {"X-Convault-Space": str(sid)}
+    cid = client.post("/api/conversations", headers=headers, json={"title": "Budget"}).json()["id"]
+    path = f"/api/conversations/{cid}"
+    base = client.post(path + "/uploads?filename=budget.csv", content=b"before", headers=headers).json()["id"]
+    client.post(path + "/messages", json={"attachment_ids": [base]}, headers=headers).raise_for_status()
+    user = provision_user(settings.database_url, "editor", "editor-password-123")
+    editor = login(anon, password="editor-password-123", username="editor")
+    members = f"/api/spaces/{sid}/members"
+    client.post(members, json={"username": "editor", "role": "member"}).raise_for_status()
+    data = b"updated"
+    up = editor.post(path + "/upload-sessions", headers=headers,
+                     json={"filename": "budget.csv", "size_bytes": len(data)}).json()
+    url = "/api/upload-sessions/" + up["upload_id"]
+    editor.put(url + "/chunks/0", content=data, headers=headers).raise_for_status()
+    ready = editor.post(url + "/complete", headers=headers, json={"sha256": hashlib.sha256(data).hexdigest()}).json()
+    body = dict(attachment_id=ready["attachment"]["id"], revises_attachment_id=base, client_message_id="revision-member")
+    assert client.post(path + "/revisions", headers=headers, json=body).status_code == 404
+    r = editor.post(path + "/revisions", headers=headers, json=body)
+    assert r.status_code == 201, r.text
+    assert editor.post(path + "/revisions", headers=headers, json=body).status_code == 200
+    client.delete(f"{members}/{user['id']}").raise_for_status()
+    assert editor.post(path + "/revisions", headers=headers, json=body).status_code in (401, 403, 404)
+
+
+def test_only_static_html_shell_has_frame_policy(settings, tmp_path):
+    from fastapi.testclient import TestClient
+    from app.main import create_app
+
+    root = tmp_path / "dist"
+    root.mkdir()
+    (root / "index.html").write_text("host")
+    (root / "html-sandbox.html").write_text("shell")
+    with TestClient(create_app(settings.model_copy(update={"serve_frontend_dir": root}), init_db=False)) as c:
+        host = c.get("/")
+        shell = c.get("/html-sandbox.html")
+        assert host.headers["x-frame-options"] == "DENY"
+        assert "script-src 'self';" in host.headers["content-security-policy"]
+        assert shell.text == "shell"
+        assert shell.headers["x-frame-options"] == "SAMEORIGIN"
+        policy = set(shell.headers["content-security-policy"].split("; "))
+        assert {"frame-ancestors 'self'", "sandbox allow-scripts", "default-src 'none'",
+                "frame-src about:", "connect-src 'none'", "form-action 'none'", "base-uri 'none'",
+                "worker-src 'none'", "object-src 'none'"} <= policy
+        assert shell.headers["cache-control"] == "no-store"
+        assert shell.headers["x-dns-prefetch-control"] == "off"
+        assert "microphone=()" in shell.headers["permissions-policy"]

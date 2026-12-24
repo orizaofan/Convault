@@ -300,6 +300,7 @@ def flatten(t: str) -> str:
 
 @dataclass
 class Outcome:
+    reading: dict[str, Any] | None = None
     segments: list[tuple[int | None, str, str]] = field(default_factory=list)  # (page, method, text)
     pages_total: int | None = None
     pages_done: int = 0
@@ -313,13 +314,16 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent.parent
 EXTRACTOR = BACKEND_DIR / "app" / "extraction.py"
 
 
-def run_extraction(s: Settings, path: Path, kind: str, keep_going: Callable[[int, int | None], bool]) -> Outcome:
+def run_extraction(s: Settings, path: Path, kind: str, keep_going: Callable[[int, int | None], bool],
+                   *, reading: dict[str, Any] | None = None) -> Outcome:
     """Run app/extraction.py on one file. `keep_going(pages_done, pages_total)` is called every
     ~2 s; returning False (cancelled, deleted) kills the process."""
     limits = {"max_text_bytes": s.index_max_text_bytes, "max_docx_xml_bytes": s.index_max_docx_xml_bytes,
               "max_image_pixels": s.index_max_image_pixels, "max_render_pixels": s.index_max_image_pixels // 2,
               "max_pdf_pages": s.index_max_pdf_pages, "max_ocr_pages": s.index_max_ocr_pages,
               "max_chars": s.index_max_chars, "ocr_threads": s.index_ocr_threads}
+    if reading is not None:
+        limits["reading"] = reading
     threads = str(max(1, s.index_ocr_threads))
     env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": "/tmp", "LANG": "C.UTF-8",
            "PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8",
@@ -378,7 +382,9 @@ def _read_extraction(proc: subprocess.Popen, job: dict, s: Settings,
             break
         if ev:
             kind_ = ev.get("event")
-            if kind_ == "segment":
+            if kind_ == "reading" and "reading" in job["limits"]:
+                out.reading = ev["data"]
+            elif kind_ == "segment":
                 out.segments.append((ev.get("page"), ev.get("method", "text"), ev.get("text", "")))
             elif kind_ == "start":
                 out.pages_total = ev.get("pages")

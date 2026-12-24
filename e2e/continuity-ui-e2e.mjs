@@ -120,11 +120,12 @@ try {
   await mcp(ex.token, "decline_work_item", { work_item_id: wid, reason: "需要 ffmpeg 和约 2 GB 内存，这台机器只有 1 GB。", needs: { capabilities: ["video"], memory_mb: 2048 }, idempotency_key: key() });
   assert((await mcp(ex.token, "list_my_work", {})).count === 0, "not offered again");
   await page.goto(`${BASE}/#/c/${conv.id}/w/${wid}`);
+  await page.locator('.work-panel .progress-trigger').click();
   const next = page.locator(".work-panel .work-next");
   await next.waitFor();
   const line = await next.innerText();
-  assert(line.includes("等待具备视频处理能力的执行者。") && line.includes("没有领取"), line);
-  assert(!/进行中/.test(await page.locator(".work-panel .work-status").first().innerText()), "still pending, not running");
+  assert(line.includes("等待具备视频处理能力的执行者") && line.includes("没有这项能力"), line);
+  assert(await page.locator(".progress-trigger .task-progress.pending[data-stage='1']").count() === 1, "still pending, not running");
   await shot(page, "continuity-2-waiting");
   await page.goto(`${BASE}/#/settings/tokens`);
   await openRow(page.locator(`[data-token-id="${ex.id}"]`));

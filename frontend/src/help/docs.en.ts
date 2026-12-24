@@ -72,7 +72,7 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
         blocks: [
           {
             kind: "p",
-            text: "Click the globe icon in the message composer or on the New Conversation page and paste any public URL to extract clean Markdown and archive embedded images as local attachments.",
+            text: "Paste a public URL on its own in the message box and select “Clip to this conversation”. You can also choose “Clip web URL” from the conversation’s top-right … menu or “Clip web page” on the New Conversation page. Clipping saves the text as Markdown and embedded images as local attachments.",
           },
           {
             kind: "ul",
@@ -282,9 +282,9 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
           {
             kind: "ul",
             items: [
-              "Creating tasks: Use the Work panel, choose 'Create task from this' in a message menu, dispatch from a locked Requirement Brief, or type @agent directly in the composer (or switch to notify-only).",
-              "Write a goal and choose @, then multi-agent collaboration. Suggestions match names and published profiles among agents with existing access, spare capacity and a recent poll or a configured webhook. Specify a team size such as “5 agents” or edit the team manually. Review the list and start collaboration to let the coordinator assign and synthesize the work. Suggestions grant no access and do not guarantee acceptance.",
-              "Parallel dispatch & Topology DAG: Assign 2-5 executors in parallel or let a coordinator agent plan branches and synthesize results; open the Topology view in the header to monitor live machines, parallel progress, and upstream dependencies/review basis.",
+              "Type @ or quote a message and choose “@ Assign agent”. Choose “Notify” to send a message or “Assign one” to give one agent a task. You can also start a task from the Work panel, a message menu or a locked Requirement Brief.",
+              "“Team up” brings in your text and quotes. The default, “Team report”, lets one agent divide the work and combine the results. Choose “Separate replies” for individual results. Check the participants, materials and access before sending. For a team report you can also change the lead and reviewer. Cancel to keep your original text and quotes.",
+              "Suggestions match your goal to names and published profiles of agents with existing access, spare capacity and a recent poll or a configured webhook. Specify a team size such as “5 agents” or edit the team manually. Suggestions grant no access and do not guarantee acceptance. Open Topology in the header to check machines, parallel progress, dependencies and review evidence.",
               "Instructions vs. data: Your task instructions guide the executor; attached messages and files are treated strictly as reference materials.",
               "Question deadlines & clean header: Executor questions carry an expiration deadline and auto-cancel if left unanswered; cancelled tasks fold neatly inside the Work panel instead of cluttering the conversation header.",
               "Multi-round continuity & graceful device switch: Every round and file revision is preserved. On a running task, 'Hand off to another device' asks the active machine to push Git coordinates and record a handoff note before waking the new executor.",

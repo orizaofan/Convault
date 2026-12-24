@@ -1,12 +1,22 @@
 import type { WorkSummary } from './api';
 export interface CollaborationDraft {
   automatic?: boolean;
+  allowRework?: boolean;
   branches: Record<string, { title: string; instructions: string }>;
   summaryExecutor: string;
   summaryInstructions: string;
   reviewer?: number;
 }
+export interface EvidenceChange {
+  kind: 'material' | 'file' | 'branch' | 'summary' | 'input';
+  branch_id?: string | null;
+  seq?: number; previous_seq?: number;
+  before?: string; after?: string;
+  removed: boolean; files_changed?: boolean;
+}
 export interface CollaborationView {
+  changes?: EvidenceChange[];
+  revision_request?: { branch_id: string | null; reason: string; seq: number } | null;
   planning?: boolean;
   candidates?: { token_id: string; name: string }[];
   summary_work_item_id: string;

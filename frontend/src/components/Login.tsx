@@ -19,9 +19,11 @@ export interface LoginResult {
 
 export default function Login({
   onLogin,
+  signupInvite,
   nextHash = "/#/",
 }: {
   onLogin: (user: LoginResult) => void;
+  signupInvite?: string;
   nextHash?: string;
 }) {
   const [username, setUsername] = useState("");
@@ -97,6 +99,7 @@ export default function Login({
         <button className="btn primary" disabled={busy || captcha.blocked || !username.trim() || !password}>
           {busy ? tr("登录中…") : captcha.retry || tr("登录")}
         </button>
+        {requireInvite && signupInvite && <a className="link-btn small" href={"#/join/" + encodeURIComponent(signupInvite)}>{tr("创建账号")}</a>}
         {!requireInvite && (
           <a className="link-btn small" href={nextHash === "/#/" ? "#/register" : `#/register?next=${encodeURIComponent(nextHash)}`}>{tr("创建账号")}</a>
         )}

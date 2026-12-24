@@ -1,6 +1,8 @@
+import { useMobileBack } from "./useMobileBack";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { api, ApiError, AppConfig, Conversation, conversationPage, Message, uploadFile, type UploadHandle } from "../api";
-import { formatBytes, uuid } from "../format";
+import { formatBytes, listTime, uuid } from "../format";
+import { confirmDialog } from "./Dialog";
 import { tr } from "../i18n";
 import { consumeSharedPayload } from "../pwa";
 import { getStorageUserId } from "../storageScope";
@@ -39,7 +41,28 @@ function ShareForm({ query, config, onCreated }: Props) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [selectedDest, setDest] = useState("");
-  const dest = selectedDest || activeConvs[0]?.id || (conversations ? "__new__" : "");
+  const [filter, setFilter] = useState("");
+  const selected = activeConvs.find(c => c.id === selectedDest);
+  const dest = selectedDest === "__new__" ? selectedDest : selected?.id ?? "";
+  const visible = activeConvs.filter(c => c.id === dest || c.title.toLowerCase().includes(filter.trim().toLowerCase()));
+  const counts = new Map<string, number>();
+  for (const c of activeConvs) counts.set(c.title, (counts.get(c.title) ?? 0) + 1);
+  // Disambiguate without exposing message bodies. Use the ID only as a last resort.
+  const labels = new Map<string, string>();
+  const used = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const c of activeConvs) {
+    const name = c.private ? tr("私密") + " · " + c.title : c.title;
+    const detail = counts.get(c.title) === 1 ? name :
+      [name, tr("{n} 条消息", { n: c.message_count }), listTime(c.last_message_at ?? c.created_at)].join(" · ");
+    if (used.has(detail)) ambiguous.add(detail);
+    used.add(detail);
+    labels.set(c.id, detail);
+  }
+  const label = (c: Conversation) => {
+    const detail = labels.get(c.id) ?? c.title;
+    return ambiguous.has(detail) ? detail + " · " + c.id.slice(-8) : detail;
+  };
   const [newTitle, setNewTitle] = useState("");
   const [saving, setSaving] = useState(false);
   const [progressText, setProgressText] = useState("");
@@ -82,7 +105,10 @@ function ShareForm({ query, config, onCreated }: Props) {
     setListLoading(true);
     conversationPage("exclude", listRequest.cursor).then(page => {
       if (!active) return;
-      setConversations(previous => listRequest.cursor ? [...(previous ?? []), ...page.items] : page.items);
+      setConversations(previous => {
+        if (!listRequest.cursor) return page.items;
+        return [...new Map([...(previous ?? []), ...page.items].map(c => [c.id, c])).values()];
+      });
       setNextCursor(page.next_cursor);
     }).catch(err => {
       if (active) setListError((err as Error).message);
@@ -94,6 +120,30 @@ function ShareForm({ query, config, onCreated }: Props) {
 
   const hasContent = text.trim().length > 0 || files.length > 0;
   const canSave = !saving && hasContent && (dest === "__new__" ? newTitle.trim().length > 0 : !!dest);
+
+  useEffect(() => {
+    if (!hasContent) return;
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasContent]);
+
+  const [asking, setAsking] = useState(false);
+  useMobileBack(hasContent && !asking, () => {
+    setAsking(true);
+    void confirmLeave().finally(() => { if (mounted.current) setAsking(false); });
+  });
+
+  function leave(e: React.MouseEvent) {
+    if (!hasContent) return;
+    e.preventDefault();
+    void confirmLeave();
+  }
+
+  async function confirmLeave() {
+    if (await confirmDialog({ title: tr("离开分享页？"), body: tr("内容尚未确认存入，离开后可能需要重新分享。"),
+      confirmLabel: tr("离开"), danger: true }) && mounted.current) window.location.hash = "#/";
+  }
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -169,6 +219,10 @@ function ShareForm({ query, config, onCreated }: Props) {
       // before accepting a different title or message that would change its meaning.
       const definite = err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 408;
       setUnconfirmed(stage !== "upload" && !definite ? stage : null);
+      if (definite && err instanceof ApiError && [403, 404, 410].includes(err.status)) {
+        setDest("");
+        setListRequest({ cursor: null });
+      }
       if (definite && stage === "message" && err.status === 400) {
         const saved = uploaded.current.get(targetConvId);
         for (const file of files) {
@@ -188,7 +242,7 @@ function ShareForm({ query, config, onCreated }: Props) {
   return (
     <div className="share-target-view">
       <header className="conv-header">
-        <a className="mobile-back icon-btn" href="#/" aria-label={tr("返回")}>
+        <a className="mobile-back icon-btn" href="#/" onClick={leave} aria-label={tr("返回")}>
           <Icon name="back" size={20} />
         </a>
         <div className="title-wrap">
@@ -208,15 +262,21 @@ function ShareForm({ query, config, onCreated }: Props) {
             </div>
           )}
 
+          {(activeConvs.length > 5 || nextCursor || filter) && <input type="search"
+            aria-label={tr("筛选已加载的会话")} placeholder={tr("筛选已加载的会话")}
+            disabled={saving || !!unconfirmed} value={filter} onChange={e => { setFilter(e.target.value); setDest(""); }} />}
           <label className="field">
             <span>{tr("存入哪个会话")}</span>
-            <select value={dest} onChange={(e) => setDest(e.target.value)} disabled={saving || !!unconfirmed} aria-label={tr("目标会话")}>
-              {!dest && <option value="" disabled>{listError ? tr("目标会话") : tr("加载中…")}</option>}
-              {activeConvs.map((c) => (
-                <option key={c.id} value={c.id}>{c.title}</option>
-              ))}
-              <option value="__new__">{tr("+ 新建会话并存入")}</option>
-            </select>
+            <span className="share-picker">
+              {selected && <span className="share-picker-value" aria-hidden="true">{label(selected)}</span>}
+              <select value={dest} onChange={(e) => setDest(e.target.value)} disabled={saving || !!unconfirmed} aria-label={tr("目标会话")}>
+                {!dest && <option value="" disabled>{listLoading ? tr("加载中…") : tr("请选择会话")}</option>}
+                {visible.map((c) => (
+                  <option key={c.id} value={c.id}>{label(c)}</option>
+                ))}
+                <option value="__new__">{tr("+ 新建会话并存入")}</option>
+              </select>
+            </span>
           </label>
           {nextCursor && !listError && (
             <button type="button" className="link-btn" disabled={listLoading} onClick={() => setListRequest({ cursor: nextCursor })}>
@@ -302,11 +362,12 @@ function ShareForm({ query, config, onCreated }: Props) {
             <div className="error-text small" role="alert">{unconfirmed ? error : tr("保存失败：{error}", { error })}</div>
           )}
 
+          {selected && <span className="small share-destination">{tr("存入「{name}」", { name: label(selected) })}</span>}
           <div className="row">
             <button type="submit" className="btn primary" disabled={!canSave}>
-              {saving ? tr("保存中…") : unconfirmed ? tr("重试") : tr("存入会话")}
+              {saving ? tr("保存中…") : unconfirmed ? tr("重试") : dest === "__new__" ? tr("新建并存入") : tr("存入会话")}
             </button>
-            <a className="btn" href="#/">{tr("取消")}</a>
+            <a className="btn" href="#/" onClick={leave}>{tr("取消")}</a>
           </div>
         </form>
       )}

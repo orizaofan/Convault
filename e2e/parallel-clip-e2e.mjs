@@ -32,8 +32,7 @@ for (const [engine,width] of [[webkit,402],[chromium,1280]]) {
     const form = page.locator('.work-create');
     await form.getByLabel('任务名称').fill('Review');
     await form.getByLabel('要做什么').fill('Check the task');
-    await form.getByText(/并行指派（/).click();
-    await form.getByLabel('由智能体协调分工并汇总',{exact:true}).uncheck();
+    await form.getByRole('button',{name:'独立作答', exact:true}).click();
     const submit = form.getByRole('button',{name:'并行指派'});
     assert.ok(await submit.isDisabled());
     for (const agent of agents.slice(0,5)) await form.locator('.agent-option').filter({hasText:agent.name}).click();
@@ -57,7 +56,7 @@ for (const [engine,width] of [[webkit,402],[chromium,1280]]) {
       assert.deepEqual(r.request().postDataJSON(),body);
       return r.fulfill({status:201,json:overview(items[0])});
     });
-    await submit.click();
+    await form.getByRole('button', { name: '原样重试' }).click();
     const nav = page.locator('.parallel-nav');
     await nav.waitFor();
     assert.equal(await nav.locator('button').count(),5);

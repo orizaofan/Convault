@@ -46,7 +46,7 @@ for (const [engine, width, shared] of [[webkit, 402, true], [chromium, 1280, fal
     await page.goto(base + (shared ? '/#/w/7/c/' : '/#/c/') + conv.id);
     const goal = '完成数据核对，汇总上线建议';
     await page.locator('.composer-box textarea').fill(goal);
-    await button(page, '@ 选择智能体').click();
+    await page.keyboard.insertText('@');
     await button(page.locator('.mention-menu'), '多人协作').click();
     const form = page.locator('.work-create');
     const editor = form.getByRole('textbox');
@@ -56,7 +56,7 @@ for (const [engine, width, shared] of [[webkit, 402, true], [chromium, 1280, fal
     assert.equal(await editor.count(), 1);
     assert.equal(await editor.inputValue(), goal);
     assert.deepEqual(await picked(), ['lead', 'verify']);
-    await form.getByText('协调与汇总：项目负责人', { exact: false }).waitFor();
+    await form.locator('.dispatch-review dt').filter({ hasText: /^汇总$/ }).locator('xpath=following-sibling::dd[1]').filter({hasText:'项目负责人'}).waitFor();
     if (shared) await form.getByText('持有者 · 林默').waitFor();
     assert.ok(await start.isEnabled());
     assert.ok(await form.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
@@ -85,20 +85,30 @@ for (const [engine, width, shared] of [[webkit, 402, true], [chromium, 1280, fal
     assert.ok(!writes[0].grant_private);
     available = pool.map(a => a.token_id === 'verify' ? { ...a, busy: 'occupied' } : a);
     await button(page, '关闭任务面板').click();
-    await button(page, '@ 选择智能体').click();
+    await page.locator('.composer-box textarea').fill(goal + '@');
     await button(page.locator('.mention-menu'), '任务草稿').click();
-    await start.click();
+    await button(form, '原样重试').click();
     await form.getByRole('alert').filter({ hasText: 'retry team' }).waitFor();
     assert.equal(writes.length, 2);
     assert.deepEqual(writes[1], writes[0]);
+    await button(form, '已核对，继续编辑').click();
     await button(form, '重新推荐').click();
     await editor.fill('请五位智能体分别核对数据');
     await form.getByText(/空闲人选不足 5 位/).waitFor();
     assert.ok(await start.isDisabled());
     assert.equal(writes.length, 2);
-    if (!shared) {
-      await form.getByLabel('未授权', { exact: true }).check();
-      await start.click();
+    const restricted = form.getByLabel('未授权', { exact: true });
+    if (shared) {
+      assert.ok(await restricted.isDisabled());
+    } else {
+      await restricted.check();
+      await form.locator('.dispatch-review').getByText(/需授权「未授权」/).waitFor();
+      const consent = form.getByRole('checkbox', { name: '同时将此私密会话单独授权给所选执行者' });
+      const grant = button(form, '授权并开始协作');
+      assert.equal(await consent.isChecked(), false);
+      assert.ok(await grant.isDisabled());
+      await consent.check();
+      await grant.click();
       await form.getByRole('alert').filter({ hasText: 'retry team' }).waitFor();
       assert.deepEqual(writes[2].grant_token_ids, ['closed']);
       assert.equal(writes[2].grant_private, true);

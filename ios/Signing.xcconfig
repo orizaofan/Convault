@@ -1,0 +1,4 @@
+CV_APP_ENTITLEMENTS = Shared/Capture.entitlements
+CV_APNS_ENV =
+// Keep personal device signing out of the shared project and simulator.
+#include? "Signing.local.xcconfig"

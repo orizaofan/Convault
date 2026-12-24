@@ -1,9 +1,25 @@
+import { checkVideo } from "./clip-video-check.mjs";
+import { checkScreenshot } from "./clip-screenshot-check.mjs";
 import { createServer } from "node:http";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { chromium } from "playwright";
 
-const extension = fileURLToPath(new URL("../extensions/chrome-clipper", import.meta.url));
+const source = fileURLToPath(new URL("../extensions/chrome-clipper", import.meta.url));
+// openPopup() does not simulate a toolbar gesture. Only the disposable test
+// profile gets capture permission for the positive case. Ship activeTab only.
+const testCapture = process.argv.includes("--capture");
+const extension = testCapture ? mkdtempSync(join(tmpdir(), "clipper-capture-")) : source;
+if (testCapture) {
+  cpSync(source, extension, {recursive:true});
+  const path = join(extension, "manifest.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8"));
+  manifest.host_permissions = ["<all_urls>"];
+  writeFileSync(path, JSON.stringify(manifest));
+}
 const context = await chromium.launchPersistentContext("", {
   channel: "chromium", headless: true,
   args: ["--host-resolver-rules=MAP *.twimg.com ~NOTFOUND", `--disable-extensions-except=${extension}`, `--load-extension=${extension}`],
@@ -26,15 +42,23 @@ const main = card("ada", "101", 'Hello <img alt="🌏"><br><a href="https://exam
 const other = card("tom", "200", "Other reply".repeat(40), photo("unrelated"));
 const content = `<main>${card("ada", "100", "Previous")}${main}${card("ada", "102", "Next")}${other}${card("ada", "103", "Unrelated")}</main>`;
 const clips = [], uploads = [], downloads = [];
+const shots = {files: [], failUpload: false, failWrite: false};
 const server = createServer(async (req, res) => {
   const body = [];
   for await (const chunk of req) body.push(chunk);
   assert.equal(req.headers.authorization, "Bearer test-token");
   res.setHeader("content-type","application/json");
   if (req.url.includes("/upload?")) {
+    if (req.headers["content-type"] === "image/png") {
+      if (shots.failUpload) return res.writeHead(403).end("upload denied");
+      shots.files.push(Buffer.concat(body));
+    }
     uploads.push(req.url);
     res.end(JSON.stringify({attachment_id: "attachment_" + uploads.length}));
+  } else if (req.url === "/api/clip/conversations") {
+    res.end(JSON.stringify({id: "conv_new"}));
   } else if (req.url === "/api/clip/content") {
+    if (shots.failWrite) return res.writeHead(503).end("retry");
     clips.push(JSON.parse(Buffer.concat(body).toString()));
     res.end(JSON.stringify({conversation_id: "conv_1"}));
   } else {
@@ -44,10 +68,11 @@ const server = createServer(async (req, res) => {
 try {
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
-  await worker.evaluate(serverUrl => chrome.storage.local.set({ serverUrl, token: "test-token" }), `http://127.0.0.1:${server.address().port}`);
+
   await context.route("**/*", async route => {
     const req = route.request();
     const url = new URL(req.url());
+    if (url.protocol === "chrome-extension:" || url.hostname === "127.0.0.1") return route.continue();
     if (req.isNavigationRequest()) {
       return route.fulfill({contentType: "text/html", body: "<!doctype html><meta charset=utf-8>" + content});
     }
@@ -82,7 +107,7 @@ try {
     return targetInfos.find(t => t.url.endsWith("/popup.html"));
   }
   async function open(index) {
-    if (index == null) await worker.evaluate(() => chrome.action.openPopup());
+    if (index == null || index === "setup") await worker.evaluate(() => chrome.action.openPopup());
     else await button.nth(index).click();
     const {targetId} = await until(popupTarget);
     const {sessionId} = await cdp.send("Target.attachToTarget", {targetId});
@@ -111,6 +136,7 @@ try {
       await cdp.send("Target.sendMessageToTarget", {sessionId, message});
       return response;
     }
+    if (index === "setup") return { evaluate };
     await until(() => evaluate('document.querySelector("#btn-clip:enabled") && document.querySelector("#conv-select").value === "conv_1"'));
     return {
       evaluate,
@@ -127,10 +153,29 @@ try {
       },
     };
   }
+  const firstRun = await open("setup");
+  await until(() => firstRun.evaluate('document.body?.innerText.includes("先连接 Convault")'));
+  assert.equal(await firstRun.evaluate('document.querySelectorAll("#cfg-token,#cfg-url,#client").length'), 0);
+  const settingTab = context.waitForEvent("page");
+  await firstRun.evaluate('document.querySelector("#open-settings").click()');
+  const settings = await settingTab;
+  await settings.locator("#cfg-url").waitFor();
+  assert(await settings.locator("#client").isHidden());
+  await settings.locator("#cfg-url").fill(`http://127.0.0.1:${server.address().port}`);
+  await settings.locator("#cfg-token").fill("test-token");
+  await settings.locator("#btn-save-cfg").click();
+  await settings.getByText("已保存。回到网页即可剪藏。").waitFor();
+  assert.equal(await settings.locator("#cfg-token").inputValue(),"");
+  await settings.locator("#cfg-url").fill("https://example.org");
+  await settings.locator("#btn-save-cfg").click();
+  await settings.getByText("请填写此服务器的访问令牌。").waitFor();
+  await settings.close();
+  await page.bringToFront();
   let popup = await open(1);
   assert.match(await popup.evaluate("document.body.innerText"), /Hello 🌏/);
   assert.equal(await popup.evaluate('document.querySelector("#x-thread").classList.contains("hidden")'), true);
-  await popup.evaluate('document.querySelector("#x-prompts button").click()');
+  assert.equal(await popup.evaluate('document.querySelector(".note-panel").open'), false);
+  await popup.evaluate('document.querySelector(".note-panel summary").click(); document.querySelector("#x-prompts button").click()');
   assert(await popup.evaluate('document.querySelector("#btn-clip").getBoundingClientRect().bottom <= innerHeight'));
   assert.equal(clips.length, 0);
   const first = await popup.save();
@@ -200,13 +245,16 @@ try {
   assert.match(imageOnly.markdown, /media\/missing/);
   assert.match(await popup.evaluate("document.body.innerText"), /成功上传 0\/1/);
   await popup.close();
+  await checkVideo({page, context, card, open, clips, worker});
   await page.goto("https://ordinary.test/story");
   assert.equal(await button.count(), 0);
   popup = await open();
   assert.match(await popup.evaluate("document.body.innerText"), /整页正文/);
   await popup.close();
+  await checkScreenshot({page, open, until, clips, uploads, shots, worker, testCapture});
   console.log("X extension: native popup, feed, detail, quotes, images, thread, selection, dynamic posts and generic pages passed");
 } finally {
   await context.close();
+  if (testCapture) rmSync(extension,{recursive:true,force:true});
   server.close();
 }

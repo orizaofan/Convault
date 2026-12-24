@@ -74,7 +74,7 @@ ACTIONS = {
     "describe": "write or update conversation descriptions",
     "summarize": "write concise summaries for long messages (originals are never changed; collapsible in the UI)",
     "cool": "archive conversations without activity for cool_days (never ones with open work)",
-    "propose": "propose task links, duplicates or merges for the user to decide",
+    "propose": "propose links, duplicates or merges and check explicitly quoted corrections without editing originals",
     "archive": "archive or unarchive conversations when someone asks for it in a filed request (list_my_work "
                "'requests'); never on your own during a pass: that is what cool is for",
 }
@@ -417,8 +417,11 @@ def due_for(db: Session, p: Principal) -> list[dict[str, Any]]:
     paused_by_owner = not accepting(db, p)
     due = not a.paused and not paused_by_owner and a.next_due_at is not None and a.next_due_at <= now
     tok = db.get(ApiToken, p.token_id)
-    summary_reqs = pending_summary_requests(db, _scope(db, a, tok)) if (tok is not None and not a.paused and not paused_by_owner) else []
-    if not due and active is None and not summary_reqs:
+    from .corrections import pending
+    scope = _scope(db, a, tok) if tok is not None and not a.paused and not paused_by_owner else []
+    summary_reqs = pending_summary_requests(db, scope)
+    reviews = pending(db, scope, p.token_id) if a.actions.get("propose") else []
+    if not due and active is None and not summary_reqs and not reviews:
         return []
     item: dict[str, Any] = {
         "type": "steward", "assignment_id": a.id, "due": due, "next_due_at": iso(a.next_due_at),
@@ -430,6 +433,11 @@ def due_for(db: Session, p: Principal) -> list[dict[str, Any]]:
         item["how"] = ("Read each message in summary_requests with get_messages and call "
                        "steward_summarize_message(message_id, summary, expected_text_revision); "
                        "if due is true, also claim_steward_run(assignment_id, idempotency_key).")
+    if reviews:
+        item["correction_reviews"] = reviews
+        item["how"] = ("Call steward_review_correction with each listed pair, then submit findings via the "
+                       "same tool. No claim or chat reply needed. " +
+                       (item["how"] if summary_reqs or due else ""))
     return [item]
 
 

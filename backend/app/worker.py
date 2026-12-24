@@ -39,7 +39,7 @@ from .services import recorder as rec_svc
 from .services import exports as exp_svc
 from .services import schedules as sched_svc
 from .services import webhooks as wh_svc
-from .messaging import feishu_notify
+from .messaging import apple_push, feishu_notify
 from .staging import service as stg
 from .staging.registry import StagingRegistry, build_registry
 from .storage.blobs import build_blob_store
@@ -62,11 +62,13 @@ class Worker:
         self._stop = threading.Event()
         self._busy_until = 0.0
         self._last: dict[str, float] = {}
+        self.apple_push = apple_push.Delivery(settings)
         self.handlers: dict[str, Callable[[dict], None]] = {
             "build_export": lambda p: exp_svc.build_export(self.settings, self.store, p["export_id"]),
             "stage_upload": lambda p: stg.upload_staged(self.settings, self.staging, p["staged_id"]),
             "purge_deleted": lambda p: self._purge(),
             "sweep_uploads": lambda p: rec_svc.sweep_uploads(self.settings, self.store),
+            apple_push.JOB_KIND: self.apple_push.deliver,
             feishu_notify.JOB_KIND: lambda p: feishu_notify.deliver(self.settings, p),
             wh_svc.JOB_KIND: lambda p: wh_svc.deliver_wake_job(self.settings, p),
             idx_svc.JOB_KIND: lambda p: log.info("index %s: %s", p["attachment_id"], idx_svc.index_attachment(
@@ -311,6 +313,7 @@ class Worker:
         finally:
             self.stop()
             pulse.join(timeout=2)
+            self.apple_push.close()
 
     def _run_loop(self) -> None:
         while not self._stop.is_set():
@@ -339,7 +342,12 @@ def main() -> None:
     w = Worker(settings, worker_id=f"{socket.gethostname()}:{role}:{os.getpid()}", role=role)
     signal.signal(signal.SIGTERM, lambda *_: w.stop())
     signal.signal(signal.SIGINT, lambda *_: w.stop())
-    w.run_forever()
+    if role == "indexer" and settings.task_reader_socket:
+        from .services import attachment_reader
+        with attachment_reader.serve(settings, w.store):
+            w.run_forever()
+    else:
+        w.run_forever()
 
 
 if __name__ == "__main__":

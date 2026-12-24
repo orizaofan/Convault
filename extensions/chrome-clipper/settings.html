@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>剪藏设置 · Convault</title>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="settings.css" />
+</head>
+<body>
+  <header class="brand"><img src="icons/icon32.png" width="24" height="24" alt="" />Convault 剪藏</header>
+  <main>
+    <h1>剪藏设置</h1>
+    <nav aria-label="连接设置">
+      <a href="#convault">Convault</a>
+      <a href="#drive">Google Drive</a>
+    </nav>
+    <form class="card hidden" id="convault">
+      <div class="row"><h2>会话与附件</h2><span id="server-state"></span></div>
+      <label class="field">服务器地址
+        <input type="url" required id="cfg-url" placeholder="https://convault.example.com" />
+      </label>
+      <label class="field">访问令牌
+        <input type="password" id="cfg-token" autocomplete="off" placeholder="粘贴剪藏专用令牌" />
+      </label>
+      <details>
+        <summary>如何创建令牌？</summary>
+        <p>在 Convault 设置中打开「智能体访问令牌」，选择「创建令牌」。勾选读取、追加消息和上传附件，并限定要剪藏的会话。要新建会话时，再勾选创建会话。</p>
+      </details>
+      <div id="setup-msg" class="msg hidden" role="status"></div>
+      <button class="btn primary" id="btn-save-cfg" type="submit">测试并保存</button>
+    </form>
+    <form class="card hidden" id="drive">
+      <div class="row"><h2>视频存储</h2><span id="drive-state"></span></div>
+      <p>视频保存在个人网盘的 Convault / X / 年月 文件夹。会话仅保存链接，不会自动开放共享权限。</p>
+      <div class="row hidden" id="connected">
+        <strong id="account"></strong>
+        <button type="button" id="disconnect" class="btn">断开连接</button>
+      </div>
+      <details id="oauth">
+        <summary>Google 客户端设置</summary>
+        <p>在 Google Cloud <a href="https://console.cloud.google.com/apis/library/drive.googleapis.com" target="_blank" rel="noreferrer">启用 Drive API</a>，再<a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noreferrer">创建 Web 应用客户端</a>。将下方地址添加到「已获授权的重定向 URI」。</p>
+        <label class="field">重定向 URI
+          <input type="text" id="redirect" readonly />
+        </label>
+        <label class="field">OAuth 客户端 ID
+          <input type="text" id="client" placeholder="…apps.googleusercontent.com" autocomplete="off" />
+        </label>
+      </details>
+      <div id="drive-msg" class="msg hidden" role="status"></div>
+      <button type="submit" class="btn primary" id="connect">连接 Google Drive</button>
+      <p class="hint">仅上传视频时需要连接。填写已有链接可直接剪藏。</p>
+    </form>
+  </main>
+  <script src="drive.js"></script>
+  <script src="settings.js"></script>
+</body>
+</html>

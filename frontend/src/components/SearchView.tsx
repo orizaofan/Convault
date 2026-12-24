@@ -1,3 +1,4 @@
+import { CollectHit, useCollection } from "./Collection";
 import { useContext, FormEvent, KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { BEFORE_HELP } from "../help/bus";
@@ -9,6 +10,8 @@ import { HelpButton } from "./FeatureHelp";
 import { RouteVisible } from "../layout";
 import { usePagedListFocus } from "./usePagedListFocus";
 import FileViewer from "./FileViewer";
+import ConclusionHit, { type SourcePosition } from "./ConclusionHit";
+import { subscribeEvents } from "../events";
 import { localizeServerText, tr, tk, localized } from "../i18n";
 import { registerSearchCacheClear } from "../uiState";
 import { getStorageUserId } from "../storageScope";
@@ -43,6 +46,7 @@ interface Params {
   from: string; // YYYY-MM-DD, local day
   to: string;
   arch: boolean;
+  adopted: boolean;
 }
 
 function parseParams(qs: string): Params {
@@ -54,6 +58,7 @@ function parseParams(qs: string): Params {
     from: p.get("from") ?? "",
     to: p.get("to") ?? "",
     arch: p.get("arch") === "1",
+    adopted: p.get("adopted") === "1",
   };
 }
 
@@ -65,6 +70,7 @@ function toQuery(p: Params): string {
   if (p.from) out.set("from", p.from);
   if (p.to) out.set("to", p.to);
   if (p.arch) out.set("arch", "1");
+  if (p.adopted) out.set("adopted", "1");
   return out.toString();
 }
 
@@ -93,6 +99,8 @@ interface Cached {
   items: SearchResult[];
   next: string | null;
   scroll: number;
+  expanded?: string;
+  source?: SourcePosition;
   opened?: string; // distinct matches can share a destination, e.g. file name and file contents
 }
 const cache = new Map<string, Cached>();
@@ -113,8 +121,13 @@ export default function SearchView({ query, conversations, readOnly = false }: {
     const scope = `u${uid ?? "anon"}:s${sid ?? "p"}`;
     return `${scope}:${k}`;
   };
+  const fromLibrary = !!history.state?.cvFromLibrary;
+  const collection = useCollection();
   const routeVisible = useContext(RouteVisible);
   const [restored] = useState(() => (params.q.trim() ? cache.get(cacheKeyFor(toQuery(params))) ?? null : null));
+  // On Back, revalidate the result once before reading its evidence. Otherwise
+  // the cached card and its replacement both start the same detail request.
+  const [checkingReturn, setCheckingReturn] = useState(!!restored?.expanded);
   const [draft, setDraft] = useState(params.q);
   const [items, setItems] = useState<SearchResult[]>(restored?.items ?? []);
   const [next, setNext] = useState<string | null>(restored?.next ?? null);
@@ -155,7 +168,7 @@ export default function SearchView({ query, conversations, readOnly = false }: {
   // Keep the URL in step (no history entry per keystroke), so Back from a result returns here.
   useLayoutEffect(() => {
     if (!routeVisible) return;
-    const h = spaceHash(`#/search${key ? `?${key}` : ""}`);
+    const h = spaceHash("#/search" + (key ? "?" + key : ""));
     if (window.location.hash !== h) history.replaceState(history.state, "", h);
   }, [key, routeVisible]);
 
@@ -174,36 +187,56 @@ export default function SearchView({ query, conversations, readOnly = false }: {
 
   useEffect(() => () => { reqId.current++; }, []);
 
-  async function run(cursor: string | null) {
+  async function run(cursor: string | null, refresh = false) {
     const id = ++reqId.current;
     const uid = getStorageUserId();
-    const sp = new URLSearchParams({ q: params.q, limit: String(PAGE) });
+    const spaceId = getActiveSpaceId();
+    const current = () => id === reqId.current && uid != null && getStorageUserId() === uid && getActiveSpaceId() === spaceId;
+    const previousCount = refresh ? cache.get(cacheKeyFor(key))?.items.length ?? 0 : 0;
+    const sp = new URLSearchParams({ q: params.q, limit: String(Math.max(PAGE, Math.min(50, previousCount))) });
     if (params.c) sp.set("conversation_id", params.c);
-    if (params.types.length) sp.set("types", params.types.join(","));
+    if (params.adopted) sp.set("adopted_only", "true");
+    else if (params.types.length) sp.set("types", params.types.join(","));
     if (params.from) sp.set("date_from", localDay(params.from));
     if (params.to) sp.set("date_to", localDay(params.to, true));
     if (params.arch) sp.set("include_archived", "true");
     if (cursor) sp.set("cursor", cursor);
     setLoadingMore(!!cursor);
-    if (!cursor) setStatus("loading");
+    if (!cursor && !refresh) setStatus("loading");
     setError("");
     try {
-      const r = await api<SearchPage>("GET", `/api/search?${sp}`);
-      if (id !== reqId.current || uid == null || getStorageUserId() !== uid) return; // unmounted, newer query, or account changed
-      const merged = cursor ? [...items, ...r.items] : r.items;
+      // Revalidate the pages the reader had loaded, not just page one.
+      const merged = cursor ? [...items] : [];
+      let r: SearchPage;
+      do {
+        r = await api<SearchPage>("GET", `/api/search?${sp}`, undefined, { spaceId });
+        if (!current()) return;
+        merged.push(...r.items);
+        if (!r.next_cursor || !r.items.length) break;
+        sp.set("cursor", r.next_cursor);
+        sp.set("limit", String(Math.max(1, Math.min(50, previousCount - merged.length))));
+      } while (merged.length < previousCount);
       if (cursor) paging.beforeAppend();
       setItems(merged);
       setNext(r.next_cursor);
       setIncomplete(r.incomplete?.message ?? "");
       setStatus("done");
-      remember(cacheKeyFor(key), { items: merged, next: r.next_cursor, scroll: cursor ? scroller()?.scrollTop ?? 0 : resultsTop() });
-      if (!cursor) scrollTo(resultsTop());
+      remember(cacheKeyFor(key), { ...(refresh ? cache.get(cacheKeyFor(key)) : {}), items: merged,
+        next: r.next_cursor, scroll: cursor || refresh ? scroller()?.scrollTop ?? 0 : resultsTop() });
+      if (!cursor && !refresh) scrollTo(resultsTop());
     } catch (e) {
-      if (id !== reqId.current) return;
+      if (!current()) return;
+      if (refresh) {
+        setItems([]);
+        cache.delete(cacheKeyFor(key));
+      }
       setError((e as Error).message);
       setStatus("error");
     } finally {
-      if (id === reqId.current) setLoadingMore(false);
+      if (id === reqId.current) {
+        setLoadingMore(false);
+        setCheckingReturn(false);
+      }
     }
   }
 
@@ -219,7 +252,10 @@ export default function SearchView({ query, conversations, readOnly = false }: {
 
   const firstKey = useRef(restored ? key : null);
   useEffect(() => {
-    if (firstKey.current === key) return; // rendered from the cache already
+    if (firstKey.current === key) {
+      if (params.adopted || restored?.items.some(i => i.conclusion)) void run(null, true);
+      return;
+    }
     firstKey.current = null;
     if (!params.q.trim()) {
       reqId.current++;
@@ -237,11 +273,26 @@ export default function SearchView({ query, conversations, readOnly = false }: {
       setStatus("done");
       setLoadingMore(false);
       requestAnimationFrame(() => scrollTo(hit.scroll));
+      if (params.adopted || hit.items.some(i => i.conclusion)) void run(null, true);
       return;
     }
     run(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
+
+  useEffect(() => {
+    if (!routeVisible || status !== "done" || loadingMore || !params.q.trim() || !(params.adopted || items.some(r => r.conclusion))) return;
+    let timer: number | undefined;
+    const unsubscribe = subscribeEvents(ev => {
+      if (params.c && ev.conversation_id && params.c !== ev.conversation_id) return;
+      if (ev.conversation_id && ev.action !== "confirmed" && !items.some(r => r.conversation_id === ev.conversation_id)) return;
+      if (!(ev.kind === "work" && ["confirmed", "completed", "failed", "cancelled", "continued", "follow_up", "reviewer_changed"].includes(ev.action ?? "")) &&
+          !(ev.kind === "message" && ["edited", "deleted"].includes(ev.action ?? "")) &&
+          !(ev.kind === "conversation" && ["archived", "deleted"].includes(ev.action ?? ""))) return;
+      if (timer === undefined) timer = window.setTimeout(() => { timer = undefined; void run(null, true); }, 350);
+    });
+    return () => { window.clearTimeout(timer); unsubscribe(); };
+  }, [key, items, routeVisible, status, loadingMore]);
 
   // Typing: search shortly after the user pauses, never in the middle of an IME composition.
   useEffect(() => {
@@ -292,7 +343,12 @@ export default function SearchView({ query, conversations, readOnly = false }: {
     first.scrollIntoView({ block: "nearest" });
   }
 
-  const set = (patch: Partial<Params>) => setParams((p) => ({ ...p, ...patch }));
+  const set = (patch: Partial<Params>) => {
+    // Apply the filter to what the reader just typed, even within the 350 ms
+    // pause. React batches both updates. commit() respects IME composition.
+    commit();
+    setParams(p => ({ ...p, ...patch }));
+  };
   // On a phone the filters fold behind one button that says how many are set.
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [viewing, setViewing] = useState<{ id: string; page?: number } | null>(null); // a text or PDF file opened from a result
@@ -303,12 +359,12 @@ export default function SearchView({ query, conversations, readOnly = false }: {
       Boolean(r.previewable_image) ||
       isPdfResult(r) ||
       /\.(docx|xlsx|pptx|zip|mp3|m4a|wav|ogg|flac|aac|mp4|webm|mov)$/i.test(r.filename ?? ""));
-  const activeFilters = (params.c ? 1 : 0) + (params.types.length ? 1 : 0) + (params.from || params.to ? 1 : 0) + (params.arch && !params.c ? 1 : 0);
+  const activeFilters = (params.c ? 1 : 0) + (!params.adopted && params.types.length ? 1 : 0) + (params.from || params.to ? 1 : 0) + (params.arch && !params.c ? 1 : 0);
   const toggleType = (t: SearchType) => set({ types: params.types.includes(t) ? params.types.filter((x) => x !== t) : [...params.types, t] });
 
   return (
     <div
-      className="search-view"
+      className="search-view" data-phone-part="search"
       ref={view}
       onScroll={(e) => {
         const hit = cache.get(cacheKeyFor(key));
@@ -316,15 +372,18 @@ export default function SearchView({ query, conversations, readOnly = false }: {
       }}
     >
       <header className="conv-header">
-        <a className="mobile-back icon-btn" href={spaceHash(scopeConv ? `#/c/${scopeConv}` : "#/")} aria-label={tr("返回")}>
+        {fromLibrary ? <button className="btn small" onClick={() => history.back()}>{tr("返回文件库")}</button> :
+        <a className="mobile-back icon-btn" data-phone-part="search-back" href={spaceHash(scopeConv ? `#/c/${scopeConv}` : "#/")} aria-label={tr("返回")}>
           <Icon name="back" size={20} />
-        </a>
+        </a>}
         <div className="title-wrap">
           <div className="row">
             <h2>{tr("搜索")}</h2>
             <HelpButton topic="search" />
           </div>
         </div>
+        {collection && !collection.active && items.some(r => r.message_id) &&
+          <button className="btn small ghost" onClick={collection.start}>{tr("选材料")}</button>}
         {scopeConv && (
           <a className="btn small ghost" href={spaceHash(`#/c/${scopeConv}`)}>{tr("返回会话")}</a>
         )}
@@ -334,7 +393,7 @@ export default function SearchView({ query, conversations, readOnly = false }: {
           <div className="input-icon search-box">
           <Icon name="search" size={18} />
           <input
-            className="search-input"
+            className="search-input" data-phone-part="search-input"
             type="search"
             autoFocus={!restored}
             value={draft}
@@ -359,6 +418,8 @@ export default function SearchView({ query, conversations, readOnly = false }: {
             aria-keyshortcuts="ArrowDown"
             title={tr("把焦点移到第一条结果（也可在搜索框中按 ↓），按 Enter 打开")}
           >{tr("跳到搜索结果")}</button>
+          <button type="button" className={`chip adoption-toggle${params.adopted ? " active" : ""}`}
+            aria-pressed={params.adopted} onClick={() => set({ adopted: !params.adopted })}>{tr("采用记录")}</button>
           <button type="button" className="btn small filters-toggle" aria-expanded={filtersOpen} aria-controls="search-filters" onClick={() => setFiltersOpen((v) => !v)}>
             {tr("筛选")}{activeFilters > 0 && <span className="filters-count">{activeFilters}</span>}
           </button>
@@ -371,13 +432,13 @@ export default function SearchView({ query, conversations, readOnly = false }: {
               {scopeConv && <option value={scopeConv}>{tr("仅当前会话「{v}」", { v: scopeTitle || "…" })}</option>}
             </select>
           </label>
-          <div className="chips" role="group" aria-label={tr("结果类型")}>
+          {!params.adopted && <div className="chips" role="group" aria-label={tr("结果类型")}>
             {ALL_TYPES.map((t) => (
               <button type="button" key={t} className={`chip ${params.types.includes(t) ? "active" : ""}`} aria-pressed={params.types.includes(t)} onClick={() => toggleType(t)}>
                 {TYPE_LABEL[t]}
               </button>
             ))}
-          </div>
+          </div>}
           <span className="date-range">
             <label className="small">
             {tr("从")}
@@ -431,7 +492,16 @@ export default function SearchView({ query, conversations, readOnly = false }: {
           <ul ref={paging.list} className="result-list" aria-label={tr("搜索结果")}>
             {items.map((r) => (
               <li key={resultKey(r)} className="result-item">
-                <a
+                <CollectHit result={r} />
+                {r.conclusion ? <ConclusionHit result={r} href={resultHref(r)}
+                  expanded={cache.get(cacheKeyFor(key))?.expanded === resultKey(r)}
+                  checking={checkingReturn}
+                  position={cache.get(cacheKeyFor(key))?.source}
+                  remember={(expanded, source) => {
+                    const hit = cache.get(cacheKeyFor(key));
+                    if (hit) Object.assign(hit, { opened: resultKey(r), source, expanded: expanded ? resultKey(r) : undefined,
+                      scroll: scroller()?.scrollTop ?? hit.scroll });
+                  }} /> : <a
                   className="result"
                   data-result-key={resultKey(r)}
                   href={resultHref(r)}
@@ -469,7 +539,7 @@ export default function SearchView({ query, conversations, readOnly = false }: {
                     {r.type === "description" && tr("打开会话说明")}
                     {r.type === "conversation" && tr("打开会话")}
                   </div>
-                </a>
+                </a>}
                 {(r.type === "content" || (r.type === "attachment" && r.attachment_id)) && (
                   <div className="result-actions">
                     {isPreviewableResult(r) && r.attachment_id && (

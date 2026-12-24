@@ -105,7 +105,7 @@ const ACTION_LABEL: [string, string][] = localized([
   ["describe", tk("直接写或更新会话说明")],
   ["summarize", tk("自动为较长消息生成折叠摘要")],
   ["cool", tk("自动归档长时间不活跃的会话")],
-  ["propose", tk("提出关联、重复或合并建议")],
+  ["propose", tk("建议关联、去重或合并，核对引用原文的更正")],
   ["archive", tk("响应直接归档或恢复请求")],
 ]);
 

@@ -157,7 +157,8 @@ line three'
             path = Path(d) / ".env"
             original = "CUSTOM_SETTING=keep\n"
             path.write_text(original)
-            for option, value in (("--storage", "locl"), ("--port", "0"),
+            for option, value in (("--storage", "locl"), ("--storage", ""), ("--port", ""),
+                                  ("--url", "--no-start"), ("--bind", "--no-build"), ("--port", "0"),
                                   ("--port", "65536"), ("--port", "abc"), ("--wait", "soon")):
                 with self.subTest(option=option, value=value):
                     result = subprocess.run(

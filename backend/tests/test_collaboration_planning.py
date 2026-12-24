@@ -31,6 +31,7 @@ def test_agent_allocates_user_approved_pool_once(client,anon,shared):
     assert client.post(f'/api/conversations/{cid}/coordinated-work',headers=h,json=body).json()['replayed']
     assert len(client.get(f'/api/conversations/{cid}/work-items',headers=h).json()['items'])==1
     run=tool(anon,ts[0],'claim_work_item',work_item_id=rootid,idempotency_key='plan-claim')
+    assert 'submit_work_result_args' not in run
     assert run.get('claimed'),run
     payload=plan_body(ts,run)
     assert 'error' in tool(anon,ts[1],'submit_collaboration_plan',**payload)
@@ -193,3 +194,63 @@ def test_reviewer_change_on_planner_updates_synthesis(client, settings, app, ano
     for target in (fid, wid):
         actual = client.get(f"/api/work-items/{target}/collaboration", headers=headers).json()
         assert actual["reviewer_user_id"] == uid
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_upgrade_replays_old_automatic_draft_with_new_default(client, shared):
+    cid, _, headers, body, first = start(client, shared)
+    path = f'/api/conversations/{cid}/coordinated-work'
+    retry = client.post(path, headers=headers, json={**body, 'allow_rework': False})
+    assert retry.status_code == 201, retry.text
+    assert retry.json()['replayed'] is True
+    assert retry.json()['work_item']['work_item_id'] == first['work_item']['work_item_id']
+    for change in ({'allow_rework': True}, {'allow_rework': False, 'instructions': '改了目标'}):
+        assert client.post(path, headers=headers, json={**body, **change}).status_code == 409
+
+def test_planning_binds_upload_once_and_preserves_exact_files(client, anon):
+    from .conftest import upload
+
+    cid, tokens, _, _ = setup(client)
+    files = [upload(client, cid, "weekly.txt", data) for data in (b"east", b"west", b"next")]
+    first, second, fresh = [file["id"] for file in files]
+    base = f"/api/conversations/{cid}"
+    assert client.post(base + "/messages", json={"text": "versions", "attachment_ids": [first, second]}).is_success
+    path = base + "/coordinated-work"
+    body = dict(instructions="Review", client_message_id="review-files", material_ids=[second],
+                attachment_ids=[fresh], executor_token_ids=[t["id"] for t in tokens[:2]])
+    invalid = {**body, "client_message_id": "invalid-files", "material_ids": ["att_missing"]}
+    assert client.post(path, json=invalid).status_code == 400
+    assert len(client.get(base + "/messages").json()["items"]) == 1
+    assert client.get(base + "/work-items").json()["items"] == []
+    result = client.post(path, json=body)
+    assert result.status_code == 201, result.text
+    root = result.json()["work_item"]["work_item_id"]
+    assert client.post(path, json=body).json()["replayed"]
+    assert client.post(path, json={**body, "attachment_ids": []}).status_code == 409
+    records = client.get(base + "/messages").json()["items"]
+    assert [a["id"] for m in records for a in m["attachments"]] == [first, second, fresh]
+    run = tool(anon, tokens[0], "claim_work_item", work_item_id=root, idempotency_key="plan-files")
+    final = tool(anon, tokens[0], "submit_collaboration_plan", **plan_body(tokens, run))
+    assert final.get("saved"), final
+    items = client.get(base + "/work-items").json()["items"]
+    assert len(items) == 4
+    for item in items:
+        overview = client.get("/api/work-items/" + item["work_item_id"]).json()
+        assert {m["attachment_id"] for m in overview["materials"]} == {second, fresh}
+
+
+@pytest.mark.parametrize("mode", ["work-items", "parallel-work", "collaborations"])
+def test_no_implicit_grant_after_authority_is_withdrawn(client, mode):
+    cid, tokens, _, manual = setup(client)
+    first, second, third = [t["id"] for t in tokens]
+    body = dict(client_message_id="bound-consent", title="Review", instructions="Review")
+    if mode == "work-items":
+        body.update(executor_token_id=first, grant_access=False)
+    elif mode == "parallel-work":
+        body.update(executor_token_ids=[first, second], grant_token_ids=[second])
+    else:
+        body = {**manual, "grant_token_ids": [second, third]}
+    base = f"/api/conversations/{cid}"
+    assert client.post(base + "/" + mode, json=body).status_code == 403
+    assert not any(t["has_access"] for t in client.get(base + "/executors").json()["executors"])
+    assert not client.get(base + "/work-items").json()["items"]

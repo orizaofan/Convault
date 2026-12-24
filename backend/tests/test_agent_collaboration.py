@@ -10,6 +10,7 @@ from app.services import webhooks
 from .conftest import login, make_token, new_conversation, provision_user
 from .test_organizations import ok
 from .test_recorder import tool
+from .test_security import mcp_post
 from .test_webhooks import _start_receiver, _verify_standard_webhook
 
 PERMS = ["read", "append_messages", "execute_work"]
@@ -37,6 +38,129 @@ def claim(anon, token, wid, key="claim"):
 
 def result(anon, token, run, key="result"):
     return tool(anon, token, "submit_work_result", run_id=run, summary="A result", idempotency_key="collab-" + key)
+
+
+def test_executor_focus_tracks_the_assignment_not_the_token(client, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    path = f"/api/spaces/{sid}/participants/{aid}"
+    role = "核对数据来源和验收口径"
+    ok(client.patch(path, json={"policy": {"workspace_role": role}}))
+    for invalid in ("x" * 161, "line\nbreak", 123):
+        assert client.patch(path, json={"policy": {"workspace_role": invalid}}).status_code == 400
+    assert ok(client.patch(path, json={"policy": {"dispatch_mode": "open"}}))["policy"]["workspace_role"] == role
+    wid = task(client, cid, grant["token_id"], headers, "核对周报")
+    other = task(client, cid, grant["token_id"], headers, "unrelated-secret")
+    personal = task(client, ok(client.get("/api/conversations"))["items"][0]["id"], token["id"])
+    poll = tool(anon, token, "list_my_work")
+    assert "subagent" in poll["dispatch"]
+    offers = {i["work_item_id"]: i for i in poll["items"]}
+    assert {wid, other, personal} <= offers.keys()
+    scoped = tool(anon, token, "list_my_work", space_id=sid)
+    assert {i["space_id"] for i in scoped["items"]} == {sid}
+    workspace, = scoped["project_workspaces"]
+    assert workspace["space_id"] == sid and workspace["capacity"] == scoped.get("capacity")
+    assert personal not in str(scoped)
+    assert tool(anon, token, "assess_work_item", work_item_id=wid)["focus"]["workspace_role"] == role
+    args = offers[wid]["claim_work_item_args"]
+    assert args["context_mode"] == "focused"
+    receipt = tool(anon, token, "claim_work_item", **args, fenced=True)
+    focus = receipt["context"]["focus"]
+    assert (focus["space_id"], focus["conversation_id"], focus["work_item_id"], focus["run_id"]) == (
+        sid, cid, wid, receipt["run_id"])
+    assert focus["workspace_role"] == role
+    card = tool(anon, token, "get_work_item", work_item_id=wid, view="focus")
+    assert card["focus"] == focus and "unrelated-secret" not in str(card) and "cvl_" not in str(card)
+    assert "error" in tool(anon, token, "get_work_item", work_item_id=personal, space_id=sid, view="focus")
+    own = tool(anon, token, "get_work_item", work_item_id=personal, view="focus")["focus"]
+    assert own["workspace_role"] is None and own["space_id"] is None
+    ok(client.patch(path, json={"policy": {"workspace_role": ""}}))
+    assert tool(anon, token, "get_work_item", work_item_id=wid, view="focus")["focus"]["workspace_role"] is None
+
+
+def test_single_session_follows_one_assignment_across_refresh_and_release(client, anon):
+    token, aid, sid, cid, headers, grant = setup(client)
+    role_path = f"/api/spaces/{sid}/participants/{aid}"
+    role = "财务复核，只核对含税金额"
+    ok(client.patch(role_path, json={"policy": {"workspace_role": role}}))
+    wid = task(client, cid, grant["token_id"], headers, "核对订单")
+    sibling = task(client, cid, grant["token_id"], headers, "邻单不可见")
+    private = task(client, ok(client.get("/api/conversations"))["items"][0]["id"], token["id"], title="私人待办")
+
+    def poll():
+        result = tool(anon, token, "list_my_work", view="single")
+        assert result["count"] == 1, result
+        assert private not in str(result) and "私人待办" not in str(result)
+        return result["items"][0]
+
+    item = poll()
+    assert item["work_item_id"] == wid and item["space_id"] == sid and sibling not in str(item)
+    args = item["claim_work_item_args"]
+    assert args["fenced"] and args["expected_updated_at"] == item["updated_at"]
+    assert tool(anon, token, "assess_work_item", work_item_id=wid)["focus"]["workspace_role"] == role
+    receipt = tool(anon, token, "claim_work_item", **args)
+    run = receipt["run_id"]
+    lease = {"run_id": run, "lease_token": receipt["lease_token"]}
+    check = receipt["focus_args"]
+    assert poll()["focus_args"] == check
+    assert "claim_work_item_args" not in poll()
+    assert "error" in tool(anon, token, "get_work_item", **{**check, "work_item_id": sibling})
+    assert "error" in tool(anon, token, "report_work_progress", run_id=run, include_focus=True)
+    decision = ok(client.post(f"/api/work-items/{wid}/inputs", headers=headers,
+                              json={"kind": "decision", "text": "以人民币为准"}), 201)
+    long_input = "核对发票明细 " * 120 + "末尾限制不得忽略"
+    addition = ok(client.post(f"/api/work-items/{wid}/inputs", headers=headers,
+                              json={"kind": "follow_up", "text": long_input}), 201)
+    ok(client.patch(role_path, json={"policy": {"workspace_role": "复核票据"}}))
+    update = tool(anon, token, "report_work_progress", **lease, include_focus=True, note="正在核对票据")
+    page = update["focus"]
+    assert page["attention"] == "read_new_inputs" and page["pending_inputs"] == 2
+    assert page["first_pending_seq"] == decision["seq"]
+    assert page["latest_decision"]["preview"] == "以人民币为准"
+    assert page["progress"] == "正在核对票据" and page["workspace_role"] == "复核票据"
+    assert page["latest_input"]["truncated"] and len(page["latest_input"]["preview"]) <= 320
+    assert update["new_inputs"][-1]["text"] == long_input
+    response = mcp_post(anon, {"jsonrpc": "2.0", "id": 7, "method": "tools/call",
+                               "params": {"name": "get_work_item", "arguments": check}}, token["token"])
+    payload = response.json()["result"]
+    assert payload["structuredContent"]["focus"] == page
+    rendered = payload["content"][0]["text"]
+    assert rendered.startswith("━━ 当前任务") and "复核票据" in rendered and "以人民币为准" in rendered
+    assert "已截短" in rendered and "2 条输入" in rendered and run in rendered and len(rendered) < 1300
+    for hidden in (private, sibling, "邻单不可见", role, "cvl_", long_input):
+        assert hidden not in str(payload)
+    ack = tool(anon, token, "report_work_progress", **lease, include_focus=True, inputs_through_seq=addition["seq"])
+    assert ack["focus"]["pending_inputs"] == 0 and ack["focus"]["attention"] == "current_attempt"
+    assert "focus" not in tool(anon, token, "report_work_progress", **lease)
+    assert tool(anon, token, "release_work_item", **lease, idempotency_key="single-release")["released"]
+    assert "error" in tool(anon, token, "get_work_item", **check)
+    next_run = tool(anon, token, "claim_work_item", **poll()["claim_work_item_args"])
+    assert next_run["run_id"] != run and next_run["context"]["focus"]["progress"] is None
+    assert "error" in tool(anon, token, "get_work_item", **check)
+    assert tool(anon, token, "submit_work_result", **next_run["submit_work_result_args"],
+                lease_token=next_run["lease_token"], summary="核对完成")["saved"]
+    assert poll()["work_item_id"] == sibling
+
+
+def test_single_session_does_not_guess_between_active_attempts(client, anon):
+    token, _, sid, cid, headers, grant = setup(client)
+    assert tool(anon, token, "report_executor_status", space_id=sid,
+                status={"convault_executor_status": 1, "max_concurrent": 2})["saved"]
+    jobs = [task(client, cid, grant["token_id"], headers, name) for name in ("A", "B", "C")]
+    offer, = tool(anon, token, "list_my_work", view="single", space_id=sid)["items"]
+    assert offer["work_item_id"] == jobs[0]
+    ok(client.post(f"/api/work-items/{jobs[0]}/inputs", headers=headers,
+                   json={"kind": "follow_up", "text": "范围已有调整"}), 201)
+    stale = tool(anon, token, "claim_work_item", **offer["claim_work_item_args"])
+    assert not stale["claimed"] and stale["reassess"]
+    runs = [claim(anon, token, wid, wid) for wid in jobs[:2]]
+    assert all(r.get("run_id") for r in runs), runs
+    queue = tool(anon, token, "list_my_work", view="single")
+    assert queue["items"] == [] and "Multiple live attempts" in queue["dispatch"]
+    assert all(wid not in str(queue) for wid in jobs)
+    assert "error" in tool(anon, token, "get_work_item", view="page", work_item_id=jobs[0],
+                           expected_run_id=runs[1]["run_id"])
+    assert tool(anon, token, "get_work_item", view="page", work_item_id=jobs[0],
+                expected_run_id=runs[0]["run_id"])["focus"]["task"] == "A"
 
 
 def test_owner_only_cross_org_join_and_no_resurrection(client, app, settings, anon):

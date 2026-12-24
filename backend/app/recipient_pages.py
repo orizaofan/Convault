@@ -95,20 +95,27 @@ def guest_lang(request: Request, hint: str | None = None) -> tuple[str, bool]:
     return (hint if hint in ("zh", "en") else "en"), False
 
 
-def page(lang: str, title: str, body: str, explicit: bool, path: str, secure: bool) -> HTMLResponse:
+def page(lang: str, title: str, body: str, explicit: bool, path: str, secure: bool, *, feedback: bool = False) -> HTMLResponse:
+    # A form POST must carry the origin, never the capability path.
+    referrer = "strict-origin" if feedback else "no-referrer"
     other = "en" if lang == "zh" else "zh"
+    heading = f"<h1>{escape(title)}</h1>"
+    switch = T['lang_switch'][lang]
+    if feedback:
+        heading = '<strong class="brand">Convault</strong>'
+        switch = "EN" if lang == "zh" else "中文"
     html = f"""<!doctype html><html lang="{'zh-CN' if lang == 'zh' else 'en'}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
-<meta name="referrer" content="no-referrer"><title>{escape(title)}</title>
+<meta name="referrer" content="{referrer}"><title>{escape(title)}</title>
 <style>body{{font:16px/1.6 system-ui,-apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif;max-width:760px;margin:0 auto;padding:24px 16px;color:#1d1d1f;background:#fff;overflow-wrap:anywhere}}
 header{{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}}h1{{font-size:22px;margin:0}}
 .switch{{font-size:14px}}code,pre{{background:#f2f2f5;border-radius:6px;font-size:13.5px}}pre{{padding:10px 12px;overflow-x:auto;white-space:pre-wrap;word-break:break-all}}
 code{{padding:1px 4px}}.muted{{color:#6e6e73}}.box{{background:#f6f6f8;border-radius:12px;padding:12px 16px;margin:16px 0}}
 .msg{{border-top:1px solid #e5e5ea;padding:12px 0}}.who{{font-size:13px;color:#6e6e73}}.text{{white-space:pre-wrap;overflow-wrap:anywhere}}
 dl{{display:grid;grid-template-columns:max-content 1fr;gap:4px 16px;margin:0}}dt{{color:#6e6e73}}dd{{margin:0;overflow-wrap:anywhere}}</style></head>
-<body><header><h1>{escape(title)}</h1><a class="switch" lang="{'en' if other == 'en' else 'zh-CN'}" href="{escape(path)}?lang={other}">{T['lang_switch'][lang]}</a></header>
+<body><header>{heading}<a class="switch" lang="{'en' if other == 'en' else 'zh-CN'}" href="{escape(path)}?lang={other}">{switch}</a></header>
 {body}</body></html>"""
-    headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer",
+    headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": referrer,
                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"}
     resp = HTMLResponse(html, headers=headers)
     if explicit:

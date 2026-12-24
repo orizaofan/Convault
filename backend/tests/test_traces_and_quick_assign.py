@@ -107,6 +107,14 @@ def test_unified_task_timeline_webhook_mcp_agent_steps_and_quick_assign_attachme
         assert worker.drain() >= 1
         assert len(received) == 1
 
+        # Delivery to the webhook and pickup by the executor are separate events.
+        phase = client.get(f"/api/work-items/{wi_id}").json()["work_item"]["phase"]
+        assert phase["code"] == "waiting_claim" and phase["wake_receipt"]["ok"]
+        listed = client.get(f"/api/conversations/{conv['id']}/work-items").json()["items"][0]
+        home = client.get("/api/work-items/continue").json()
+        card = next(w for section in home["sections"] for w in section["items"] if w["work_item_id"] == wi_id)
+        assert listed["phase"]["wake_receipt"] == card["phase"]["wake_receipt"] == phase["wake_receipt"]
+
         # Executor claims task, reports an internal tool step, and delivers result
         claimed = tool(anon, tok, "claim_work_item", work_item_id=wi_id, idempotency_key="tr-claim-001")
         assert "error" not in claimed, claimed

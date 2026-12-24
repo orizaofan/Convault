@@ -20,7 +20,7 @@ for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
     const items = ids.map((id,i) => ({
       work_item_id:id, conversation_id:conv.id, title:'名额复核', status:'completed',
       updated_at:message.created_at, created_at:message.created_at, latest_result_message_id:messages[i].id,
-      outstanding_inputs:0, phase:{code:'result_new'}, executor:{token_id:'t'+i,name:'助理'+i},
+      outstanding_inputs:0, phase:{code:'result_new',new_result:true}, executor:{token_id:'t'+i,name:'助理'+i},
       ...(i<2 ? {parallel_group_id:ids[0]} : {dispatch:{branch_ids:ids.slice(0,2),planner_id:null}}),
     }));
     const view = { summary:items[2], summary_work_item_id:ids[2], branches:items.slice(0,2), reviewer_name:'测试人',
@@ -28,7 +28,7 @@ for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
     const data = conversationResponses(conv,messages,[]);
     data[prefix+'/work-items']={items};
     data[prefix+'/schedules']={items:[]};
-    data[prefix+'/executors']={executors:[{token_id:'t1',name:'助理1',permissions:['execute_work'],has_access:true}]};
+    data[prefix+'/executors']={executors:[{token_id:'t1',name:'助理1',permissions:['read','execute_work'],has_access:true}]};
     const result={round:1,message_id:'r2',text:messages[2].text,created_at:message.created_at,
       seq:3,files:[],by:{kind:'token',token_name:'助理2'}};
     const overview={work_item:items[2],collaboration:view,latest_result:result,results:[result],
@@ -45,12 +45,22 @@ for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
     }));
     Object.assign(graph.counts,{total_groups:8,callable_machines:1});
     await mockApi(page,{...data,'/api/work-items/wi_final/collaboration':view});
+    const seen=[];
+    await page.route('**/api/work-items/*/seen',route=>{
+      const mid=route.request().postDataJSON().result_message_id;
+      const item=items.find(w=>w.latest_result_message_id===mid);
+      seen.push(mid);
+      item.phase={code:'delivered',new_result:false};
+      return route.fulfill({json:{work_item_id:item.work_item_id,phase:item.phase}});
+    });
     let submissions=0;
     await page.route('**/api/work-items/wi_final/confirmation',route=>{
       assert.deepEqual(route.request().postDataJSON(),{result_message_id:'r2',evidence_token:view.evidence});
       ++submissions;
       view.state='confirmed';
       view.can_confirm=false;
+      // A committed approval whose response was lost must be read back, not posted again.
+      if (width === 402) return route.abort('failed');
       return route.fulfill({json:view});
     });
     const url=base+'/#/c/'+conv.id;
@@ -58,6 +68,10 @@ for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
     const card=page.locator('.synthesis-message');
     await card.getByText('最终成果待确认',{exact:true}).waitFor();
     assert.equal(await page.locator('.stream .msg').count(),1);
+    await page.waitForTimeout(800);
+    assert.deepEqual(seen,['r2'],'reading the summary does not read folded branches');
+    assert.equal(submissions,0,'reading a delivery does not approve it');
+    assert.equal(await page.locator('.sidebar .conv-work-pill.result').count(),0);
     await page.locator('.result-disclosure button').click();
     await page.locator('#msg-2').waitFor();
     await page.locator('.result-disclosure button').click();

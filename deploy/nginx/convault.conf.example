@@ -8,6 +8,19 @@
 # Install convault-security-http.conf ONCE as conf.d/00-convault-security.conf,
 # and convault-security-server.conf as snippets/convault-security-server.conf.
 
+map $http_upgrade $convault_upgrade {
+    default "";
+    websocket upgrade;
+}
+
+# Reuse idle HTTP connections for chat. Live WebSockets and SSE streams do
+# not consume idle slots. Expire before the container's 75s keep-alive.
+upstream convault_web {
+    server 127.0.0.1:8080;
+    keepalive 16;
+    keepalive_timeout 60s;
+}
+
 server {
     listen 80;
     listen [::]:80;
@@ -43,7 +56,8 @@ server {
     send_timeout 600s;
 
     proxy_set_header Host $host;
-    proxy_set_header Connection "";
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $convault_upgrade;
     # Overwrite (never append) client-supplied forwarding headers.
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Real-IP $remote_addr;
@@ -55,6 +69,6 @@ server {
     error_log  /var/log/nginx/convault.error.log crit;
 
     location / {
-        proxy_pass http://127.0.0.1:8080;
+        proxy_pass http://convault_web;
     }
 }

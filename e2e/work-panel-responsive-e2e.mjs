@@ -94,6 +94,7 @@ async function checkWork(page) {
   const summary = runs.locator('summary');
   await summary.press('Enter');
   await runs.getByText(longId).waitFor();
+  await panel.locator('.progress-trigger').click();
   for (const card of [panel.locator('.work-status-card'), runs]) {
     assert((await card.innerText()).includes(longId));
     assert(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Long task data must wrap');

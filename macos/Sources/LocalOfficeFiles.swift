@@ -5,6 +5,7 @@ import WebKit
 /// Do not pass arbitrary custom schemes, paths, or remote URLs to another application.
 struct LocalOfficeRequest {
     let downloadURL: URL
+    let copyKey: String?
     let filename: String
 
     // Macro-enabled formats (docm/xlsm/xlsb/pptm) are deliberately excluded: download those instead.
@@ -25,7 +26,15 @@ struct LocalOfficeRequest {
         // An opaque URL created from raw pipes also escapes the nested scheme and existing percent signs.
         let address = target.lowercased().hasPrefix("https%3a") || target.lowercased().hasPrefix("http%3a")
             ? target.removingPercentEncoding : target
-        guard let address, let remote = URL(string: address), server.contains(remote),
+        guard let address, var partsURL = URLComponents(string: address) else { return nil }
+        if let hint = partsURL.fragment {
+            guard hint.range(of: "^cv-copy=[0-9]+-[0-9]+-[a-zA-Z0-9_-]{1,40}$", options: .regularExpression) != nil else { return nil }
+            copyKey = String(hint.dropFirst("cv-copy=".count))
+            partsURL.fragment = nil
+        } else {
+            copyKey = nil
+        }
+        guard let remote = partsURL.url, server.contains(remote),
               remote.query == nil, remote.fragment == nil, remote.user == nil, remote.password == nil else { return nil }
         let path = remote.pathComponents
         let base = server.url.pathComponents.filter { $0 != "/" }
@@ -72,6 +81,21 @@ final class LocalOfficeFiles {
     }()
     private var task: Task<Void, Never>?
     private var progress: NSAlert?
+
+    // Store only the generated directory ID. A page can suggest a starting folder,
+    // never supply a local path or select a file on the user's behalf.
+    private static func folderKey(_ server: ServerLocation, _ key: String) -> String {
+        "OfficeCopy:" + server.url.absoluteString + ":" + key
+    }
+
+    static func suggestedDirectory(server: ServerLocation, key: String) -> URL? {
+        guard let id = UserDefaults.standard.string(forKey: folderKey(server, key)),
+              UUID(uuidString: id) != nil,
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        return support.appendingPathComponent("Convault/Opened Documents", isDirectory: true)
+            .appendingPathComponent(id, isDirectory: true)
+    }
 
     /// Each open gets a separate folder; opening again must never replace the user's local edits.
     static func preserve(_ temporary: URL, filename: String, root: URL) throws -> URL {
@@ -134,6 +158,10 @@ final class LocalOfficeFiles {
                 guard let application = NSWorkspace.shared.urlForApplication(toOpen: file),
                       application.standardizedFileURL != Bundle.main.bundleURL.standardizedFileURL else {
                     throw DesktopAPIError.unavailable("没有找到可打开此文件的应用。请安装 WPS、Word 或其他兼容的办公软件后重试。")
+                }
+                if let key = request.copyKey {
+                    UserDefaults.standard.set(file.deletingLastPathComponent().lastPathComponent,
+                                              forKey: Self.folderKey(server, key))
                 }
                 self.finish(in: window)
                 // Open the local copy with the user's default application, not a vendor-specific URI.

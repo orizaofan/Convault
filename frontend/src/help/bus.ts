@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { ownsMenuEntry } from "../components/useMobileBack";
 import { HELP_TOPIC_ORDER, type HelpTopicId } from "./types";
 
 // Let a screen finish updating its source URL before pushing a drawer entry.
@@ -55,7 +56,11 @@ export function openHelp(topic: HelpDrawerTarget, anchor?: string, opts?: { sync
     const alreadyOpen = url.searchParams.has("help");
     url.searchParams.set("help", anchor ? `${topic}#${anchor}` : topic);
     if (alreadyOpen) window.history.replaceState(window.history.state, "", url);
-    else window.history.pushState({ ...window.history.state, convaultHelp: true }, "", url);
+    else if (ownsMenuEntry()) {
+      const entry = { ...window.history.state, convaultHelp: true };
+      delete entry.cvLayer;
+      window.history.replaceState(entry, "", url);
+    } else window.history.pushState({ ...window.history.state, convaultHelp: true }, "", url);
   }
   state = { topic, anchor, fromUrl, nonce: ++seq };
   emit();

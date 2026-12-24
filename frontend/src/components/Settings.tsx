@@ -77,6 +77,7 @@ export default function Settings({
   onExitSpace?: () => void;
   backHash?: string;
 }) {
+  const visible = useContext(RouteVisible);
   const isAdmin = role === "admin";
   const inSpace = activeSpace != null;
   const privateRoom = activeSpace?.kind === "external_room";
@@ -104,12 +105,19 @@ export default function Settings({
     return () => resize.disconnect();
   }, [activeTab, activeTab === "traces" && maintenanceOpen]);
   const returnTo = backHash && !backHash.includes("/settings") ? backHash : spaceHash("#/");
+  const pageTitle = privateRoom ? tr("独立工作区") : inSpace ? tr("{name} · 空间设置", { name: activeSpace.name }) : tr("设置");
+  const phoneLabels: Record<string, string> = {
+    account: tr("头像与账户"), agents: tr("我的机器人"), tokens: tr("机器人接入"),
+  };
+  const activeLabel = phoneLabels[activeTab] ?? (privateRoom && activeTab === "space"
+    ? tr("独立工作区") : SETTINGS_TABS.find(([k]) => k === activeTab)?.[1]);
   const renderTab = ([k, label]: [string, string]) => {
     const meta = TAB_META[k] ?? { icon: "settings" as IconName, color: "c-gray" };
     return (
       <a
         key={k}
         ref={activeTab === k ? activeLink : undefined}
+        data-phone-label={phoneLabels[k]}
         href={spaceHash(`#/settings/${k}`)}
         className={activeTab === k ? "active" : ""}
         aria-current={activeTab === k ? "page" : undefined}
@@ -122,14 +130,16 @@ export default function Settings({
     );
   };
   return (
-    <div className="settings">
+    <div className="settings" data-phone-settings={visible ? "1" : undefined}
+      data-settings-tab={activeTab} data-settings-title={activeLabel} data-settings-directory={tr("全部设置")}
+      data-settings-space={inSpace ? pageTitle : undefined}>
       <header className="conv-header">
         <div className="title-wrap">
-          <h2>
-            <a className="icon-btn" href={returnTo} aria-label={tr("返回会话")} title={tr("返回会话")}>
+          <h2 data-phone-part="settings-heading">
+            <a className="icon-btn" data-phone-part="settings-back" href={returnTo} aria-label={tr("返回会话")} title={tr("返回会话")}>
               <Icon name="back" size={18} />
             </a>
-            <span>{privateRoom ? tr("独立工作区") : inSpace ? tr("{name} · 空间设置", { name: activeSpace.name }) : tr("设置")}</span>
+            <span>{pageTitle}</span>
           </h2>
         </div>
         <div className="header-actions">
@@ -139,14 +149,14 @@ export default function Settings({
               {tr("返回我的空间")}
             </button>
           )}
-          <a className="btn small ghost" href="#/help" aria-label={tr("帮助文档")} title={tr("帮助文档")}>
+          <a className="btn small ghost" data-phone-part="settings-help" href="#/help" aria-label={tr("帮助文档")} title={tr("帮助文档")}>
             <Icon name="book" size={15} />
             {!privateRoom && tr("帮助文档")}
           </a>
         </div>
       </header>
       <div className="settings-body">
-        <nav className="settings-tabs" aria-label={tr("设置分类")}>
+        <nav className="settings-tabs" data-phone-part="settings-tabs" aria-label={tr("设置分类")}>
           {userTabs.filter(([k]) => k !== "traces").map(renderTab)}
           {adminTabs.length > 0 && <div className="settings-tabs-sep" aria-hidden="true" />}
           {adminTabs.map(renderTab)}
@@ -166,7 +176,7 @@ export default function Settings({
           </>}
         </nav>
         {/* Keyed by section: each one starts at the top of the shared scrolling surface. */}
-        <div className="settings-content" key={activeTab}>
+        <div className="settings-content" data-phone-part="settings-content" key={activeTab}>
           {activeTab === "space" && activeSpace && (
             <SpaceSettings key={activeSpace.id}
               showInvite={arg === "invite"}
@@ -1198,7 +1208,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
       )}
       <div className="settings-group-title" style={{ marginTop: 26 }}>{tr("MCP 接入")}</div>
       <div className="settings-group">
-        <div className="settings-row">
+        <div className="settings-row mcp-endpoint">
           <div className="settings-row-text">
             <span className="settings-row-title">{tr("MCP 端点")}</span>
             <span className="settings-row-sub mono">{url}</span>
@@ -1627,7 +1637,7 @@ function Im() {
             <th>{tr("说明")}</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="im-adapters">
           {adapters.data?.items
             .filter((a) => a.implementation_status === "working" || a.implementation_status === "private_only")
             .map((a) => (
@@ -1809,7 +1819,10 @@ function Im() {
 
       <h4 className="settings-group-title">{tr("最近入站事件")}</h4>
       <SettingsReadNotice label={tr("最近入站事件")} read={events} />
-      <SettingsTable label={tr("最近入站事件")} loaded={events.data !== null}>
+      {events.data?.items.length === 0 && (
+        <div className="settings-group padded muted">{tr("暂无")}</div>
+      )}
+      <SettingsTable label={tr("最近入站事件")} loaded={!!events.data?.items.length}>
         <thead>
           <tr>
             <th>{tr("时间")}</th>
@@ -1821,11 +1834,6 @@ function Im() {
           </tr>
         </thead>
         <tbody>
-          {events.data?.items.length === 0 && (
-            <tr>
-              <td colSpan={6} className="muted">{tr("暂无")}</td>
-            </tr>
-          )}
           {events.data?.items.slice(0, 30).map((e) => (
             <tr key={e.id} className={e.status === "failed" ? "warn" : ""}>
               <td className="small muted tabular">{formatDateTime(e.received_at)}</td>
@@ -2189,7 +2197,7 @@ function Account({ onAvatarChange }: { onAvatarChange?: (url: string | null) => 
             <h3 id="account-workspace-title">{tr("我的工作区")}</h3>
             <a href="#/library">{tr("全部文件")} <span aria-hidden="true">›</span></a>
           </div>
-          <div className="account-profile-row">
+          <div className="account-profile-row" data-phone-profile="avatar">
             <UserAvatar
               userId={usage.user_id}
               name={usage.username}
@@ -2204,6 +2212,8 @@ function Account({ onAvatarChange }: { onAvatarChange?: (url: string | null) => 
               </div>
               <div className="account-avatar-actions">
                 <input
+                  data-phone-action="avatar"
+                  disabled={avatarBusy}
                   ref={avatarInputRef}
                   type="file"
                   accept="image/png,image/jpeg,image/webp,image/gif"

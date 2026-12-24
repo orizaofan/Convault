@@ -28,6 +28,19 @@ def setup_switch(client, anon):
     return cid, wid, old, new, claim
 
 
+def test_single_view_can_pick_up_an_overdue_handoff(client, anon, monkeypatch):
+    _, wid, old, new, receipt = setup_switch(client, anon)
+    assert not tool(anon, new, "list_my_work", view="single")["items"]
+    later = clock.now() + timedelta(seconds=61)
+    monkeypatch.setattr(clock, "now", lambda: later)
+    offer, = tool(anon, new, "list_my_work", view="single")["items"]
+    assert offer["work_item_id"] == wid
+    resumed = tool(anon, new, "claim_work_item", **offer["claim_work_item_args"])
+    assert resumed["claimed"] and resumed["context"]["focus"]["attention"] == "current_attempt"
+    assert "error" in tool(anon, old, "get_work_item", view="page", work_item_id=wid,
+                           expected_run_id=receipt["run_id"])
+
+
 @pytest.mark.parametrize('completion', ['release', 'timeout', 'question'])
 def test_pending_handoff_does_not_restore_withdrawn_scope(client, anon, monkeypatch, completion):
     cid, wid, old, new, claim = setup_switch(client, anon)

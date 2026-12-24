@@ -50,7 +50,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await input.fill(goal);
     if (width < 500) assert.ok(await input.evaluate(el=>el.clientWidth>innerWidth*0.8));
     assert.equal(await page.locator('#msg-2 .msg-fold-toggle').count(),0);
-    await button(page,'@ 选择智能体').click();
+    await page.keyboard.insertText('@');
     const menu=page.locator('.mention-menu');
     await menu.getByRole('alert').waitFor();
     assert.equal(await menu.getByRole('link').count(),0);
@@ -65,14 +65,14 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     assert.equal(await form.getByRole('textbox').count(),1);
     for(const a of agents) await form.getByLabel(a.name,{exact:true}).check();
     assert.ok(await button(form,'开始协作').isEnabled());
-    await form.getByText('协调与汇总：数据分析员',{exact:false}).waitFor();
+    await form.locator('.dispatch-review dt').filter({ hasText: /^汇总$/ }).locator('xpath=following-sibling::dd[1]').filter({hasText:'数据分析员'}).waitFor();
     if (process.env.SHOTS_DIR) {
       await page.locator('.notices > *').first().waitFor({state:'detached'});
       await page.screenshot({path:process.env.SHOTS_DIR+'/team-'+width+'.png'});
     }
     await button(page,'关闭任务面板').click();
     await input.fill('另一条普通消息');
-    await button(page,'@ 选择智能体').click();
+    await page.keyboard.insertText('＠');
     await button(menu,'任务草稿').click();
     assert.equal(await form.getByRole('textbox').inputValue(),goal);
     await button(page,'关闭任务面板').click();
@@ -81,7 +81,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     assert.equal(await input.inputValue(),'');
     await button(page,'取消回复（草稿保留）').click();
     assert.equal(await input.inputValue(),'另一条普通消息');
-    await button(page,'@ 选择智能体').click();
+    await input.fill('另一条普通消息@');
     await menu.getByRole('option').first().click();
     await page.locator('.work-strip .work-card').first().click();
     await page.locator('.reply-bar').waitFor();
@@ -114,7 +114,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await page.goto(base+'/#/w/7/c/'+conversation.id);
     await page.waitForFunction(()=>document.querySelector('.mobile-back')?.getAttribute('href')?.includes('/w/7') ||
       document.querySelector('.space-switcher-name')?.textContent.includes('研发协作组'));
-    await button(page,'@ 选择智能体').click();
+    await input.fill('@');
     const link=menu.getByRole('link',{name:'查看空间智能体'});
     assert.equal(await link.getAttribute('href'),'#/w/7/settings/space');
     assert.deepEqual(errors,[]);

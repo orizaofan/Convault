@@ -69,7 +69,30 @@ async function conversationFlow(page, phone) {
   await more.click();
   const messageMenu = page.getByRole('menu', { name: '消息 #1 的更多操作' });
   await onScreen(messageMenu, { hitTest: false });
-  await onScreen(messageMenu.getByRole('menuitem').last(), { scroll: true });
+  const actions = messageMenu.getByRole('menuitem');
+  const cancel = page.locator('.menu-sheet .menu-cancel');
+  if (phone) {
+    await onScreen(cancel);
+    assert.ok(await actions.count() >= 10);
+    const [first, second] = await Promise.all([actions.first().boundingBox(), actions.nth(1).boundingBox()]);
+    assert.ok(first.height >= 44 && first.y === second.y && second.x > first.x);
+    assert.ok(await messageMenu.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const remove = messageMenu.getByRole('menuitem', { name: '删除整条消息' });
+    await onScreen(remove, { scroll: true });
+    assert.ok((await remove.boundingBox()).width > first.width);
+    await onScreen(cancel);
+    await cancel.tap();
+    await messageMenu.waitFor({ state: 'hidden' });
+    await more.tap();
+    await onScreen(cancel);
+    await page.goBack();
+    await messageMenu.waitFor({ state: 'hidden' });
+    assert.equal(await editor.inputValue(), 'draft for a small screen');
+    await more.tap();
+  } else {
+    assert.equal(await cancel.count(), 0);
+  }
+  await onScreen(actions.last(), { scroll: true });
   await page.keyboard.press('Escape');
 
   await page.getByRole('button', { name: '文件', exact: true }).click();
@@ -241,6 +264,7 @@ const profiles = [
   ['Safari landscape', devices['iPhone 17 Pro landscape']],
   ['full screen', { ...iphone, viewport: { width: 402, height: 874 } }, { top: 60, right: 0, bottom: 34, left: 0 }],
   ['full screen landscape', { ...iphone, viewport: { width: 874, height: 402 } }, { top: 0, right: 59, bottom: 21, left: 59 }],
+  ['compact phone', { ...iphone, viewport: { width: 320, height: 568 } }],
   ['small phone', { ...iphone, viewport: { width: 360, height: 740 } }],
   ['desktop', { viewport: { width: 1280, height: 800 } }],
 ];

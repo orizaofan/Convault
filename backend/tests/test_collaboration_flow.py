@@ -51,8 +51,8 @@ def test_simultaneous_last_branches_wake_synthesis(client, anon, monkeypatch):
         return original_post(db, settings, w, token, kind, *args, **kwargs)
 
     def wake(db, token_id, reason, **kwargs):
-        if reason == 'work_assigned' and kwargs.get('work_item_id') == final_id:
-            wakes.append(final_id)
+        if kwargs.get('work_item_id') == final_id:
+            wakes.append(reason)
 
     monkeypatch.setattr(work, '_post', post)
     monkeypatch.setattr(webhooks, 'enqueue_wake', wake)
@@ -60,11 +60,11 @@ def test_simultaneous_last_branches_wake_synthesis(client, anon, monkeypatch):
         results = list(pool.map(lambda i: tool(anon, tokens[i], 'submit_work_result',
             run_id=runs[i]['run_id'], summary=f'Branch {i} finished', idempotency_key=f'race-result-{i}'), range(2)))
     assert all(r.get('saved') for r in results), results
-    assert wakes == [final_id]
+    assert wakes == ['work_assigned']
     assert tool(anon, tokens[2], 'claim_work_item', work_item_id=final_id, idempotency_key='race-summary')['claimed']
 
 
-def test_old_collaboration_groups_keep_a_separate_synthesis_node(client):
+def test_old_collaboration_groups_keep_a_separate_synthesis_node(client, anon):
     from app.db import tenant_session
     from app.models import WorkItem
     cid, tokens, headers, body = setup(client)
@@ -82,6 +82,21 @@ def test_old_collaboration_groups_keep_a_separate_synthesis_node(client):
     assert next(g for g in groups if g['is_parallel'])['total_branch_count'] == 2
     assert next(g for g in groups if g['group_id'] == final_id)['links']
     assert client.get(f"/api/work-items/{branches[0]['work_item_id']}/collaboration").json()['summary_work_item_id'] == final_id
+
+    for i, branch in enumerate(branches):
+        deliver(anon, tokens[i], branch['work_item_id'], f'legacy-{i}')
+    result = deliver(anon, tokens[2], final_id, 'legacy')
+    path = f'/api/work-items/{final_id}/collaboration'
+    original = client.get(path).json()
+    with tenant_session(uid) as db:
+        final = db.get(WorkItem, final_id)
+        final.collaboration = {k: v for k, v in final.collaboration.items() if k != 'review_sources'}
+    legacy = client.get(path).json()
+    assert legacy['changes'] == [] and legacy['can_confirm'] and legacy['evidence'] == original['evidence']
+    r = client.post(path + '/revision', json=dict(result_message_id=result['result_message_id'],
+        evidence_token=legacy['evidence'], client_message_id='legacy-change',
+        branch_id=branches[0]['work_item_id'], reason='Update the analysis'))
+    assert r.status_code == 200, r.text
 
 
 @pytest.mark.parametrize('shared', [False, True])
@@ -130,7 +145,11 @@ def test_end_to_end_roles_dependencies_acceptance(client, anon, shared):
     # Changing a source invalidates acceptance and rejects stale page actions.
     source_mid = client.get(f"/api/work-items/{branches[0]['work_item_id']}", headers=headers).json()['latest_result']['message_id']
     assert client.patch(f'/api/messages/{source_mid}', headers=headers, json={'text': 'Revised evidence', 'base_revision': 0}).status_code == 200
-    assert client.get(view_path, headers=headers).json()['state'] == 'needs_refresh'
+    changed = client.get(view_path, headers=headers).json()
+    assert changed['state'] == 'needs_refresh'
+    diff, = changed['changes']
+    assert diff['branch_id'] == branches[0]['work_item_id']
+    assert diff['before'] == 'Report branch-0' and diff['after'] == 'Revised evidence'
     assert client.post(f'/api/work-items/{wid}/confirmation', headers=headers, json=confirmation).status_code == 400
 
 
@@ -177,6 +196,11 @@ def test_partial_synthesis_is_explicit_and_keeps_branches(client, anon):
     final = deliver(anon, ts[2], wid, 'partial')
     assert len(client.get(f'/api/work-items/{wid}').json()['runs'][-1]['dependency_basis']) == 1
     assert client.post(path, json={'branch_ids':[branches[0]['work_item_id']], 'reason':'late change'}).status_code == 400
+    view = client.get(f'/api/work-items/{wid}/collaboration').json()
+    r = client.post(f'/api/work-items/{wid}/collaboration/revision', json=dict(
+        result_message_id=final['result_message_id'], evidence_token=view['evidence'],
+        client_message_id='revise-omitted', branch_id=branches[1]['work_item_id'], reason='Update'))
+    assert r.status_code == 400 and 'Branch not used' in r.text
 
 
 def test_atomic_creation_and_personal_reviewer_boundary(client, anon):
@@ -209,6 +233,9 @@ def test_only_designated_live_member_confirms(client, anon, app, settings):
     client.patch(f'/api/spaces/{sid}/members/{uid}', json={'role':'viewer'})
     assert reviewer.post(f'/api/work-items/{wid}/confirmation', headers=h, json=confirmation).status_code == 403
 
+    revision = dict(**confirmation, client_message_id='viewer-change', reason='Update')
+    assert reviewer.post(f'/api/work-items/{wid}/collaboration/revision', headers=h, json=revision).status_code == 403
+
     # A departed/demoted reviewer must not block the group indefinitely.
     owner = client.get('/api/auth/me').json()['user_id']
     r = client.post(f'/api/work-items/{wid}/collaboration/reviewer', headers=h, json={'reviewer_user_id': owner})
@@ -218,7 +245,7 @@ def test_only_designated_live_member_confirms(client, anon, app, settings):
     assert client.post(f'/api/work-items/{wid}/confirmation', headers=h, json={**confirmation, 'evidence_token': r.json()['evidence']}).status_code == 200
 
 
-@pytest.mark.parametrize('change', ['result','input','material'])
+@pytest.mark.parametrize('change', ['result','input','material','removed'])
 def test_acceptance_tracks_the_delivered_evidence(client, anon, change):
     from .conftest import send
     cid,ts,h,body=setup(client)
@@ -233,7 +260,114 @@ def test_acceptance_tracks_the_delivered_evidence(client, anon, change):
     before=client.get(path).json()
     assert before['state']=='pending_confirmation'
     mid=final['result_message_id'] if change=='result' else ov['instructions'][0]['message_id'] if change=='input' else material['id']
-    r=client.patch(f'/api/messages/{mid}',json={'text':'Changed after delivery','base_revision':0})
+    if change == 'removed':
+        r = client.delete(f'/api/messages/{mid}')
+    else:
+        r = client.patch(f'/api/messages/{mid}', json={'text':'Changed after delivery','base_revision':0})
     assert r.status_code==200,r.text
-    assert client.get(path).json()['state']=='needs_refresh'
+    view = client.get(path).json()
+    assert view['state'] == 'needs_refresh'
+    if change == 'removed':
+        assert view['changes'] == [dict(kind='material', branch_id=None, removed=True)]
+        from app.db import tenant_session
+        from app.models import WorkItem
+        with tenant_session(client.get('/api/auth/me').json()['user_id']) as db:
+            assert db.get(WorkItem, wid).collaboration['review_sources'][mid]['text'] is None
+    else:
+        assert view['changes'][0]['after'] == 'Changed after delivery'
     assert client.post(f'/api/work-items/{wid}/confirmation',json={'result_message_id':final['result_message_id'],'evidence_token':before['evidence']}).status_code==400
+
+
+@pytest.mark.parametrize('branch_only', [True, False])
+def test_review_correction_and_targeted_revision(client, anon, branch_only):
+    from .conftest import send
+    cid, tokens, _, body = setup(client)
+    source = send(client, cid, '上传成功 188/200')
+    body['material_ids'] = [source['id']]
+    ov = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    wid = ov['work_item']['work_item_id']
+    path = f'/api/work-items/{wid}'
+    branches = [b['work_item_id'] for b in ov['collaboration']['branches']]
+    for i, bid in enumerate(branches):
+        deliver(anon, tokens[i], bid, f'pass-{i}')
+    first = deliver(anon, tokens[2], wid, 'original')
+    original = client.get(path+'/collaboration').json()
+    target = branches[0] if branch_only else None
+    request = dict(client_message_id='review-fix', result_message_id=first['result_message_id'],
+                   evidence_token=original['evidence'], branch_id=target, reason='核对更正后的成功率')
+    assert client.patch('/api/messages/'+source['id'], json={'text':'上传成功 198/200','base_revision':0}).is_success
+    updated = client.get(path+'/collaboration').json()
+    assert updated['state'] == 'needs_refresh' and not updated['can_confirm']
+    change, = updated['changes']
+    assert change['before'] == '上传成功 188/200' and change['after'] == '上传成功 198/200'
+    assert change['seq'] == source['seq'] and change['kind'] == 'material'
+    endpoint = path + '/collaboration/revision'
+    assert client.post(endpoint, json=request).status_code == 400
+    request['evidence_token'] = updated['evidence']
+    assert client.post(endpoint, json={**request, 'branch_id': wid}).status_code == 400
+    untouched = client.get('/api/work-items/'+branches[1]).json()['latest_result']['message_id']
+    for _ in range(2):
+        r = client.post(endpoint, json=request)
+        assert r.status_code == 200, r.text
+        view = r.json()
+        assert view['revision_request']['reason'] == request['reason']
+        assert not view['can_confirm'] and view['summary']['status'] == 'pending'
+        assert [b['status'] for b in view['branches']] == ['pending' if branch_only else 'completed', 'completed']
+    assert client.post(endpoint, json={**request, 'reason':'different'}).status_code == 409
+    assert len(client.get(path).json()['instructions']) == 2
+    if branch_only:
+        assert len(client.get('/api/work-items/'+target).json()['instructions']) == 2
+        assert 'error' in tool(anon, tokens[2], 'claim_work_item', work_item_id=wid, idempotency_key='early-claim')
+        deliver(anon, tokens[0], target, 'revision')
+    deliver(anon, tokens[2], wid, 'refreshed')
+    latest = client.get(path+'/collaboration').json()
+    assert latest['can_confirm'] and not latest['changes']
+    assert latest['revision_request']['reason'] == request['reason']
+    assert client.get('/api/work-items/'+branches[1]).json()['latest_result']['message_id'] == untouched
+    assert client.post(path+'/confirmation', json={'result_message_id':first['result_message_id'],
+                       'evidence_token':original['evidence']}).status_code == 400
+
+
+@pytest.mark.parametrize('removed', [False, True])
+def test_source_corrected_while_synthesizing(client, anon, removed):
+    from .conftest import send
+    cid, tokens, _, body = setup(client)
+    source = send(client, cid, '188/200')
+    body['material_ids'] = [source['id']]
+    ov = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    wid = ov['work_item']['work_item_id']
+    for i, b in enumerate(ov['collaboration']['branches']):
+        deliver(anon, tokens[i], b['work_item_id'], f'branch{i}')
+    claim = tool(anon, tokens[2], 'claim_work_item', work_item_id=wid, idempotency_key='claim-summary')
+    if removed:
+        assert client.delete('/api/messages/'+source['id']).is_success
+    else:
+        assert client.patch('/api/messages/'+source['id'], json={'text':'198/200','base_revision':0}).is_success
+    result = tool(anon, tokens[2], 'submit_work_result', run_id=claim['run_id'], summary='188/200', idempotency_key='submit-summary')
+    assert result.get('result_message_id'), result
+    view = client.get(f'/api/work-items/{wid}/collaboration').json()
+    assert not view['can_confirm']
+    if removed:
+        assert view['changes'] == [dict(kind='material', branch_id=None, removed=True)]
+    else:
+        assert view['changes'][0]['before'] == '188/200'
+
+
+def test_review_does_not_restore_redacted_forward_text(client, anon):
+    from .conftest import send
+    from .test_forwards import fwd
+
+    cid, tokens, _, body = setup(client)
+    original = send(client, new_conversation(client, 'Source')['id'], 'discard this text')
+    forwarded = fwd(client, [original['id']], cid)
+    body['material_ids'] = [forwarded['id']]
+    ov = client.post(f'/api/conversations/{cid}/collaborations', json=body).json()
+    wid = ov['work_item']['work_item_id']
+    for i, b in enumerate(ov['collaboration']['branches']):
+        deliver(anon, tokens[i], b['work_item_id'], f'branch{i}')
+    deliver(anon, tokens[2], wid, 'summary')
+    assert client.delete('/api/messages/'+original['id']).is_success
+    view = client.get(f'/api/work-items/{wid}/collaboration').json()
+    assert view['state'] == 'needs_refresh' and 'discard this text' not in str(view)
+    diff, = view['changes']
+    assert diff['seq'] == forwarded['seq'] and 'before' not in diff

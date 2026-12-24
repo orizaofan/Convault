@@ -58,13 +58,14 @@ export default function SpaceJoinView({ secret, targetConvId, authed, username, 
   }, [secret, attempt]);
 
   async function accept() {
-    if (joining) return;
+    if (joining || !preview) return;
     setJoining(true);
     setError("");
     try {
       const res = await api<{ already_member: boolean; space: SpaceSummary }>(
         "POST",
         `/api/space-invites/${encodeURIComponent(secret)}/accept`,
+        { space_id: preview.space_id },
       );
       onJoined(res.space, preview?.role === "external" ? undefined : targetConvId);
     } catch (e) {
@@ -108,8 +109,10 @@ export default function SpaceJoinView({ secret, targetConvId, authed, username, 
           <Icon name="users" size={18} />
           <span>{preview.role === "external" ? tr("登录后加入「{name}」，创建独立工作区", { name: preview.space_name }) : tr("登录后即可加入项目空间「{name}」（{count}/{max} 人）", { name: preview.space_name, count: preview.member_count, max: preview.max_members })}</span>
         </div>
+        {preview.include_signup && <p className="small">{tr("已有账号请登录，新同事可以直接创建账号。")}</p>}
         <Login
           onLogin={onLogin}
+          signupInvite={preview.include_signup ? secret : undefined}
           nextHash={`/#/space-join/${encodeURIComponent(secret)}${targetConvId ? `?conv=${encodeURIComponent(targetConvId)}` : ""}`}
         />
       </div>

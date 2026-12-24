@@ -1,0 +1,138 @@
+dialog.consultations, dialog.consult-sheet {
+  position: fixed; inset: 0; margin: auto; padding: 0; border: none; outline: none;
+  background: var(--surface); color: var(--text); box-shadow: var(--pop);
+  max-width: none; max-height: none; border-radius: 22px; overflow-wrap: anywhere;
+  overscroll-behavior: contain; font-size: 15px; line-height: 1.65;
+}
+dialog.consultations {
+  --gutter: 32px; width: min(660px, 94vw); height: min(820px, 90dvh); overflow: hidden;
+  padding-inline: var(--gutter);
+}
+.consultations[open] { display: flex; flex-direction: column; }
+.consultations::backdrop, .consult-sheet::backdrop { background: var(--backdrop); }
+.consultations :is(h2,h3) { margin: 0; font-size: 18px; line-height: 1.45; letter-spacing: -.02em; }
+.consultations .muted { font-size: 13px; color: var(--muted); font-weight: 400; }
+.consultations button:not(.btn) {
+  padding: 0; border: none; background: none; min-height: 42px; color: var(--text-2); cursor: pointer;
+}
+.consultations button:disabled { cursor: default; opacity: .5; }
+.consultations .btn { min-height: 42px; height: auto; padding: 7px 20px; font-size: 14px; }
+.consultations button.danger, .consultations [role=alert] { color: var(--danger); }
+.consultations :is(button, span).consult-new { font-size: 13px; color: var(--accent-text); }
+.consultations button:focus-visible { outline: 2px solid var(--muted); outline-offset: -2px; }
+.consult-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.consultations > header { flex: none; min-height: 62px; }
+.consultations > footer {
+  flex: none; padding: 14px 0; border-top: 1px solid var(--line); flex-wrap: wrap;
+}
+.consultations > footer:empty { border: 0; padding: 0; }
+.consultations > footer .btn { margin-left: auto; }
+.consult-warning { flex: 1 1 150px; line-height: 1.5; }
+.consult-settings { width: 100%; }
+.consult-settings span:last-child { margin-left: auto; }
+.consult-status, .consult-back, .consult-expand { display: flex; gap: 8px; align-items: center; }
+.consult-back::before, .consult-status::after, .consult-settings::after, .consult-expand::after {
+  content: ""; width: 7px; height: 7px; border-right: 1.5px solid; border-bottom: 1.5px solid;
+  transform: rotate(45deg); margin: 0 3px 4px 0;
+}
+.consult-back::before { transform: rotate(135deg); margin: 0 0 0 4px; width: 10px; height: 10px; }
+.consult-status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.consult-status[data-state=open]::before { background: var(--ok); }
+.consultations .consult-status { font-size: 14px; }
+.consultations button.consult-expand { font-size: 13px; color: var(--muted); }
+.consult-expand[aria-expanded=true]::after { transform: rotate(225deg); margin-block: 4px 0; }
+.consult-body {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 20px;
+  margin-inline: calc(-1 * var(--gutter)); padding-inline: var(--gutter);
+}
+.consultations .consult-title {
+  font-size: 26px; font-weight: 650; letter-spacing: -.03em; line-height: 1.45; margin: 12px 0 0;
+}
+.consultations textarea {
+  field-sizing: content;
+  display: block; width: 100%; resize: none; padding: 0; background: transparent; border: none;
+  outline: none; box-shadow: none; overflow: hidden; border-radius: 0; color: inherit;
+}
+.consult-copy {
+  margin: 14px 0 18px; min-height: 54px; min-height: 3lh; line-height: 1.75; font-size: 16px;
+  /* WebKit can otherwise clip the last line of a long unbroken string. */
+  text-rendering: optimizeSpeed;
+}
+.consult-link { width: 100%; border-radius: 12px; border: 1px solid var(--border); background: var(--fill); padding: 12px; font-size: 16px; }
+.consultations img { display: block; max-width: 100%; margin: 18px auto; border-radius: 12px; }
+.consult-images { display: flex; flex-wrap: wrap; gap: 10px; }
+.consult-images label { position: relative; cursor: pointer; }
+.consult-images img { width: 96px; height: 96px; object-fit: contain; background: var(--fill); margin: 0; }
+.consultations input[type=checkbox] { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--cta-bg); }
+.consult-images input { position: absolute; top: 6px; right: 6px; }
+.consult-text { display: block; font-size: 16px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.consultations button.consult-post {
+  display: grid; gap: 4px; width: 100%; border-top: 1px solid var(--line); padding: 17px 0;
+  text-align: left; font-size: 16px; color: var(--text); overflow-wrap: anywhere;
+}
+.consult-count { margin: 24px 0 10px; flex-wrap: wrap; }
+.consult-count h3, .consult-count .muted { font-size: 16px; }
+.consult-count > span.muted { font-size: 13px; }
+.consult-reply { display: flex; gap: 12px; border-top: 1px solid var(--line); padding: 18px 0; }
+.consult-reply > span { min-width: 0; }
+.consult-number, .consult-reply time { font-size: 13px; color: var(--muted); margin-right: 10px; }
+.consult-reply .consult-text { margin-top: 6px; }
+label.consult-reply { cursor: pointer; }
+.consult-reply input[type=checkbox] {
+  appearance: none; border: 1px solid var(--line-strong); border-radius: 50%; cursor: pointer;
+  display: grid; place-items: center; margin-top: 2px;
+}
+.consult-reply input:checked { background: var(--cta-bg); }
+.consult-reply input:checked::after {
+  content: ""; width: 5px; height: 10px; border: solid var(--cta-fg); border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+.consult-error { padding: 10px 0; overflow-y: auto; max-height: 20dvh; }
+dialog.consult-sheet {
+  width: min(480px, 94vw); max-height: 88dvh; padding: 20px 26px 24px; overflow-y: auto;
+}
+.consult-sheet h2 { outline: none; }
+.consult-sheet > .btn { width: 100%; }
+.consult-sheet select {
+  max-width: 70%; min-height: 44px; font-size: 16px; border: none; background: var(--surface);
+  text-align: right; text-overflow: ellipsis;
+}
+.consult-sheet .consult-action {
+  display: block; width: 100%; text-align: left; min-height: 52px; border-top: 1px solid var(--line);
+}
+.consult-selection { margin: 14px 0 8px; max-height: 31dvh; overflow-y: auto; border-bottom: 1px solid var(--line); }
+.consult-selection .consult-text { margin: 0 0 15px; font-size: 14px; }
+.consult-selection strong { margin-right: 8px; }
+.consult-options { display: flex; margin-top: 16px; background: var(--fill); border-radius: 24px; padding: 3px; }
+.consult-options button { flex: 1; border-radius: 22px; font-size: 14px; }
+.consult-options button[aria-pressed=true] { background: var(--surface); box-shadow: var(--card); color: var(--text); }
+@media (hover:hover) {
+  .consultations button:not(.btn):enabled:hover { opacity: .7; }
+  label.consult-reply:hover { background: var(--hover); }
+}
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  dialog.consultations, dialog.consult-sheet {
+    --gutter: clamp(17px, 5.6vw, 26px); width: 100%; margin: 0;
+    padding-left: calc(var(--gutter) + var(--safe-left)); padding-right: calc(var(--gutter) + var(--safe-right));
+    inset: var(--viewport-top, 0px) 0 auto; box-shadow: none;
+  }
+  dialog.consultations {
+    height: var(--viewport-height, 100dvh); border-radius: 0; padding-block: var(--safe-top) var(--safe-bottom);
+  }
+  .consultations .consult-title { font-size: clamp(23px, 6.4vw, 26px) !important; }
+  dialog.consult-sheet {
+    margin-top: var(--viewport-height, 100dvh); transform: translateY(-100%);
+    max-height: calc(var(--viewport-height, 100dvh) - var(--safe-top) - 10px);
+    border-radius: 24px 24px 0 0; padding-block: 12px calc(20px + var(--safe-bottom));
+  }
+  .consult-sheet::before { content: ""; display: block; width: 36px; height: 4px; border-radius: 4px; background: var(--fill-2); margin: 0 auto 12px; }
+  .consult-selection { max-height: calc(var(--viewport-height, 100dvh) * .31); }
+}
+@media (max-height: 500px) {
+  dialog.consult-sheet { padding-block: 8px calc(12px + var(--safe-bottom)); }
+  .consult-sheet::before { display: none; }
+  .consult-selection { max-height: calc(var(--viewport-height, 100dvh) * .23); margin-block: 5px; }
+  .consult-sheet p { margin-block: 6px 10px; }
+  .consultations > header { min-height: 48px; }
+  .consultations > footer { padding-block: 5px; }
+}

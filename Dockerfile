@@ -17,7 +17,7 @@ RUN useradd --uid 10001 --create-home convault && mkdir -p /data && chown convau
 WORKDIR /app/backend
 COPY backend/requirements.txt ./
 RUN pip install -r requirements.txt
-RUN install -d -o convault -g convault /app/ui-assets
+RUN install -d -o convault -g convault /app/ui-assets /app/task-reader
 COPY backend/alembic.ini backend/alembic_core.ini backend/alembic_tenant.ini ./
 COPY backend/alembic ./alembic
 COPY backend/alembic_core ./alembic_core

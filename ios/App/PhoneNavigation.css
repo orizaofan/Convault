@@ -1,0 +1,116 @@
+/* Only controls created by the native bridge. The web bundle styles its own UI. */
+[data-phone-part="message-sheet"][aria-modal=true][data-cv-popup] {
+  padding: 0;
+  background: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+[data-phone-part="message-sheet"][data-cv-popup] > :is([role=menu][data-phone-menu], [data-phone-action=cancel]) { display: none; }
+.cv-bubble-grid {
+  --cv-tile: 69px;
+  outline: none;
+  --cv-paper: #303033;
+  position: absolute;
+  display: grid;
+  grid-template-columns: repeat(var(--cv-cols), minmax(0, 1fr));
+  row-gap: 9px;
+  width: min(calc(100% - 20px), calc(12px + var(--cv-cols) * var(--cv-tile)));
+  padding: 5px 6px;
+  border-radius: 16px;
+  color: white;
+  background: var(--cv-paper);
+  box-shadow: 0 5px 19px #0002, inset 0 0 0 .5px #ffffff24;
+  pointer-events: auto;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.cv-bubble-grid::after {
+  content: "";
+  position: absolute;
+  bottom: -6px;
+  left: calc(var(--cv-tip) - 7px);
+  width: 14px;
+  height: 14px;
+  background: var(--cv-paper);
+  transform: rotate(45deg);
+  border-radius: 2px;
+}
+.cv-bubble-grid[data-below]::after { bottom: auto; top: -6px; }
+.cv-bubble-grid[data-two-rows]::before {
+  content: "";
+  position: absolute;
+  inset-inline: 13px;
+  top: 50%;
+  height: .5px;
+  background: #ffffff38;
+}
+.cv-bubble-grid > button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 56px;
+  padding: 5px 1px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: white;
+  font: 500 12px/1.25 -apple-system, system-ui, sans-serif;
+  overflow-wrap: anywhere;
+  touch-action: manipulation;
+}
+.cv-bubble-grid > button::before {
+  content: "";
+  height: 22px;
+  width: 24px;
+  background-color: currentColor;
+  -webkit-mask: var(--cv-symbol) center/contain no-repeat;
+  mask: var(--cv-symbol) center/contain no-repeat;
+}
+.cv-bubble-grid > button:active, .cv-bubble-grid > button:focus-visible { background: #ffffff26; }
+@media (prefers-color-scheme: dark) {
+  .cv-bubble-grid { --cv-paper: #39393d; }
+}
+.cv-bubble-grid, .cv-bubble-grid > button { touch-action: pan-y pinch-zoom; }
+.cv-bubble-grid > button { translate: var(--cv-pan, 0) 0; }
+.cv-bubble-grid > button[data-destructive] {
+  color: #ff9a94;
+  background: #ff695e19;
+  box-shadow: inset 0 0 0 .5px #ff9a943d;
+  margin-inline: 3px;
+}
+.cv-bubble-grid > button[data-destructive]:is(:focus-visible,:active) { background: #ff695e44; }
+.cv-bubble-grid > button[data-cv-key="back"] { color: #c2dfff; }
+.cv-bubble-grid > button[data-cv-key="project"] { font-size: clamp(11px, 3vw, 12px); }
+@media (prefers-reduced-motion: no-preference) {
+  .cv-bubble-grid > button { animation: cv-appear 115ms ease-out; }
+  @keyframes cv-appear { from { opacity: .35; } }
+}
+
+.cv-swipe-hint::before {
+  content: "";
+  width: 21px;
+  height: 19px;
+  background: currentColor;
+  -webkit-mask: var(--cv-symbol) center/contain no-repeat;
+  mask: var(--cv-symbol) center/contain no-repeat;
+}
+.msg[data-cv-slide] { translate: var(--cv-slide) 0; transition: none; }
+.msg[data-cv-slide] .msg-actions { visibility: hidden; }
+.cv-swipe-hint {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  translate: 0 -50%;
+  background: var(--fill-2);
+  color: var(--muted);
+  border-radius: 50%;
+  pointer-events: none;
+}
+.cv-swipe-hint[data-ready] { color: white; background: #2766d6; }
+[data-cv-slide="left"] .cv-swipe-hint { left: calc(100% + 6px); }
+[data-cv-slide="right"] .cv-swipe-hint { right: calc(100% + 6px); }

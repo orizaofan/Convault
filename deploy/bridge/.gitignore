@@ -3,3 +3,5 @@
 !.gitignore
 !*.mjs
 !README.md
+
+!task-service.py

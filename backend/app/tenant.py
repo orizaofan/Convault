@@ -21,9 +21,9 @@ from .models import ImConnection, Space, SpaceMember, User, WebSession
 
 # New multi-user credential format: `cv<type>_<8-char-tenant-key>_<random>`.
 # All characters stay within [A-Za-z0-9_-], matching every existing redaction & validation regex.
-_ROUTED_SECRET_RE = re.compile(r"^cv[tduislk]_([a-z0-9]{8})_[A-Za-z0-9_-]{20,}$")
+_ROUTED_SECRET_RE = re.compile(r"^cv[tduislkq]_([a-z0-9]{8})_[A-Za-z0-9_-]{20,}$")
 _LEGACY_SECRET_RE = re.compile(r"^cv[tduislk]_[A-Za-z0-9_-]{20,}$")
-_PATH_SECRET_RE = re.compile(r"^/(?:dl|s|i)/([^/]+)")
+_PATH_SECRET_RE = re.compile(r"^/(?:dl|s|i|p)/([^/]+)")
 _IM_WEBHOOK_RE = re.compile(r"^/api/im/webhooks/([^/]+)$")
 SPACE_HEADER = b"x-convault-space"
 
@@ -151,7 +151,7 @@ def resolve_asgi_tenant(scope: dict[str, Any], settings: Settings) -> TenantCtx 
     headers: list[tuple[bytes, bytes]] = scope.get("headers") or []
 
     # 1. Capability path secrets take precedence over any incidental Authorization header:
-    #    /dl/{token}, /s/{secret}[/...], /i/{secret}
+    #    /dl/{token}, /s/{secret}[/...], /i/{secret}, /p/{secret}
     m = _PATH_SECRET_RE.match(path)
     if m:
         with control_session() as db:

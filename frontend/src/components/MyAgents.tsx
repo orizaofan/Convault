@@ -1,4 +1,4 @@
-import { ProfileEditor, type Card } from "./AgentProfile";
+import { ProfileEditor, WorkspaceRole, type Card } from "./AgentProfile";
 import { useContext, useEffect, useState } from "react";
 import { RouteVisible } from "../layout";
 import {
@@ -344,6 +344,8 @@ function AgentCard({
               </label>
             </div>
           )}
+          {canManageParticipation && <WorkspaceRole spaceId={s.space_id} agentId={a.id}
+            role={s.policy?.workspace_role} busy={busy} run={run} />}
           {s.active && tasks(s, s.space_id)}
           {canManageParticipation && riskRules.length > 0 && (
             <details style={{ marginBlock: 8 }}>

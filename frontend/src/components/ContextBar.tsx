@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api, Conversation, Message } from "../api";
 import { formatBytes, formatDateTime } from "../format";
 import Icon from "./Icon";
+import { boardMessage } from "./Whiteboard";
 import { intlLocale, tr } from "../i18n";
 import { scopedPrefix } from "../storageScope";
 
@@ -18,6 +19,18 @@ function readOpen(id: string): boolean {
 function preview(text: string, n = 80): string {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > n ? `${t.slice(0, n - 1)}…` : t;
+}
+
+function PinPreview({ message }: { message: Message }) {
+  const board = boardMessage(message.text);
+  if (board) {
+    return (
+      <a className="pin-text" href={board.url} target="_blank" rel="noopener noreferrer">
+        <Icon name="board" size={14} /> {board.name} · Excalidraw
+      </a>
+    );
+  }
+  return <span className="pin-text">{message.text ? preview(message.text) : tr("{n} 个附件", { n: message.attachments.length })}</span>;
 }
 
 /** Open state of the 会话说明 panel: remembered per conversation in this browser; a link to the
@@ -161,7 +174,7 @@ export default function ContextBar({ conversation: c, pins, flash, readOnly, edi
           {pins.map((m) => (
             <div key={m.id} className="pin-row small">
               <span className="pin-seq">#{m.seq}</span>
-              <span className="pin-text">{m.text ? preview(m.text) : tr("{n} 个附件", { n: m.attachments.length })}</span>
+              <PinPreview message={m} />
               <button className="link-btn" onClick={() => onLocate(m.seq)}>{tr("定位")}</button>
               <button className="link-btn" disabled={readOnly} onClick={() => onUnpin(m)}>{tr("取消置顶")}</button>
             </div>

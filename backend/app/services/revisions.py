@@ -20,7 +20,9 @@ from typing import Any
 from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
-from ..models import Attachment, Message
+from .. import clock
+from ..config import Settings
+from ..models import Attachment, Message, UploadSession
 from ..security.auth import Principal
 from ..security.permissions import READ
 from . import conversations as conv_svc
@@ -54,6 +56,47 @@ def declare(db: Session, new: Attachment, base_id: str, note: str | None) -> Non
     group = _family_id(base)
     base.revision_group_id = group
     new.revises_attachment_id, new.revision_group_id, new.revision_note = base.id, group, clean_note(note)
+
+
+def return_copy(db: Session, p: Principal, settings: Settings, conversation_id: str, attachment_id: str,
+                revises_attachment_id: str, client_message_id: str) -> tuple[Message, bool]:
+    from .access import visible_conversation
+    from .uploads import mark_attached
+
+    conversation = visible_conversation(db, p, conversation_id, lock=True)
+    if conversation.archived_at:
+        raise Invalid("会话已归档 / Conversation archived")
+    parent = db.scalar(select(Attachment).where(
+        Attachment.id == revises_attachment_id, Attachment.conversation_id == conversation_id,
+        Attachment.status == "bound").with_for_update())
+    if parent is None:
+        raise NotFound("原文件不可用 / Original file unavailable")
+    author = p.user_id if p.space_id is not None else None
+    # Lock resumable uploads before binding. Legacy one-shot uploads have
+    # no session owner and are accepted only inside a personal workspace.
+    upload = db.scalar(select(UploadSession).where(UploadSession.attachment_id == attachment_id).with_for_update())
+    if (upload is None and p.space_id is not None) or (upload and upload.user_id != p.user_id):
+        raise NotFound("修订文件不可用 / Revision unavailable")
+    message, created = conv_svc.post_message(
+        db, conversation_id, "", [attachment_id], client_message_id=client_message_id,
+        reply_to_message_id=parent.message_id, author_user_id=author, author_name=p.username if author else None,
+        max_chars=settings.max_message_chars, max_attachments=settings.max_attachments_per_message)
+    if not created:
+        if (message.author_user_id != author or len(message.attachments) != 1
+                or message.attachments[0].id != attachment_id
+                or message.attachments[0].revises_attachment_id != parent.id
+                or message.attachments[0].status != "bound"):
+            raise Invalid("提交记录已变化 / Revision request changed")
+    else:
+        if upload and (upload.status != "ready" or upload.expires_at <= clock.now()):
+            raise Invalid("上传已失效 / Upload no longer available")
+        revision = message.attachments[0]
+        if revision.sha256 == parent.sha256:
+            raise Invalid("文件内容未变化 / File unchanged")
+        declare(db, revision, parent.id, None)
+        mark_attached(db, [revision.id])
+        db.flush()
+    return message, created
 
 
 def link(db: Session, attachment_id: str, base_id: str | None, note: str | None) -> dict[str, Any]:
@@ -164,5 +207,6 @@ def family(db: Session, p: Principal, attachment_id: str) -> dict[str, Any]:
             item["based_on_older"] = base in created and any(
                 created[base] < created[o] < r.created_at for o in created if o not in (base, r.id))
         out.append(item)
-    return {"attachment_id": a.id, "linked": bool(a.revision_group_id), "versions": out,
+    return {"attachment_id": a.id, "conversation_id": a.conversation_id,
+            "linked": bool(a.revision_group_id), "versions": out,
             "latest_attachment_id": next((x["attachment_id"] for x in reversed(out) if x["available"]), None)}

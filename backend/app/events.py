@@ -56,9 +56,10 @@ def publish_event(
     payload_dict: dict[str, Any] = {"kind": kind}
     if sid is not None:
         payload_dict["_sid"] = sid
-    elif uid is not None:
+    # A member-specific event must match both the workspace and the user.
+    if uid is not None:
         payload_dict["_uid"] = uid
-    else:
+    if sid is None and uid is None:
         return
     if conversation_id:
         payload_dict["conversation_id"] = conversation_id
@@ -166,6 +167,8 @@ class EventHub:
             with self._lock:
                 items = list(self._space_subs.get(sid, {}).items())
             for q, (loop, member_uid) in items:
+                if uid is not None and uid != member_uid:
+                    continue
                 try:
                     loop.call_soon_threadsafe(self._push_nonblocking, q, clean)
                 except RuntimeError:

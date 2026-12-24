@@ -10,6 +10,7 @@ _PATTERNS = [
     (re.compile(r"/dl/cvd_[A-Za-z0-9_\-]+"), "/dl/[redacted]"),
     (re.compile(r"cvt_[A-Za-z0-9_\-]{8,}"), "cvt_[redacted]"),
     (re.compile(r"cvd_[A-Za-z0-9_\-]{8,}"), "cvd_[redacted]"),
+    (re.compile(r"cvq_[A-Za-z0-9_\-]{8,}"), "cvq_[redacted]"),  # consultation posts
     (re.compile(r"cvs_[A-Za-z0-9_\-]{8,}"), "cvs_[redacted]"),  # share links (/s/<secret>)
     (re.compile(r"cvi_[A-Za-z0-9_\-]{8,}"), "cvi_[redacted]"),  # collaboration invitations (/i/<secret>)
     (re.compile(r"cvr_[A-Za-z0-9_\-]{8,}"), "cvr_[redacted]"),  # signup invitations (/join/<secret>)

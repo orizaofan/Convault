@@ -1,5 +1,8 @@
 import Foundation
+import CryptoKit
+#if !CONVAULT_SHARE
 import WebKit
+#endif
 
 enum DesktopAPIError: LocalizedError {
     case http(Int, String)
@@ -24,9 +27,10 @@ private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
 
 @MainActor
 final class DesktopSession {
-    private struct Credentials: Equatable {
+    struct Credentials: Equatable, Codable {
         let cookieHeader: String
         let csrf: String
+        let expires: Date?
     }
 
     private static let transport: URLSession = {
@@ -35,6 +39,9 @@ final class DesktopSession {
         config.httpShouldSetCookies = false
         config.urlCredentialStorage = nil
         config.urlCache = nil
+#if CAPTURE_TEST
+        config.protocolClasses = [TestEndpoint.self]
+#endif
         return URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }()
     private static var generation = 0
@@ -43,6 +50,7 @@ final class DesktopSession {
     private let server: ServerLocation
     private let generation: Int
     private let credentials: Credentials
+    var allowsCellularAccess = true
 
     private init(_ server: ServerLocation, _ credentials: Credentials, _ generation: Int) {
         self.server = server
@@ -51,7 +59,16 @@ final class DesktopSession {
     }
 
     private static func credentials(for server: ServerLocation) async -> Credentials? {
+#if CONVAULT_SHARE
+        guard let login = try? CaptureAccess.read(), login.server == server.url else { return nil }
+        return login.credentials
+#else
         let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        return credentials(from: cookies, for: server)
+#endif
+    }
+
+    static func credentials(from cookies: [HTTPCookie], for server: ServerLocation) -> Credentials? {
         guard let host = server.url.host?.lowercased() else { return nil }
         let now = Date()
         // Convault sets host-only cookies. Do not inherit a sibling service's domain cookies.
@@ -66,7 +83,7 @@ final class DesktopSession {
             let csrf = eligible.first { $0.name == prefix + "cv_csrf" }
             let pair = [session, csrf].compactMap { $0 }
             guard let header = HTTPCookie.requestHeaderFields(with: pair)["Cookie"] else { return nil }
-            return Credentials(cookieHeader: header, csrf: csrf?.value ?? "")
+            return Credentials(cookieHeader: header, csrf: csrf?.value ?? "", expires: session.expiresDate)
         }
         return nil
     }
@@ -87,8 +104,24 @@ final class DesktopSession {
         try Task.checkCancellation()
     }
 
+    func matches(_ location: ServerLocation) -> Bool { server == location }
+
+    var cacheTag: String { Self.cacheTag(server, credentials) }
+
+    static func cacheTag(_ server: ServerLocation, _ credentials: Credentials) -> String {
+        let source = server.url.absoluteString + "\n" + credentials.cookieHeader + "\n" + credentials.csrf
+        return Data(SHA256.hash(data: Data(source.utf8))).base64EncodedString()
+    }
+
     func data(_ method: String, _ endpoint: String, query: [URLQueryItem] = [], body: Data? = nil,
               headers: [String: String] = [:]) async throws -> Data {
+        let request = try await prepare(method, endpoint, query: query, body: body, headers: headers)
+        let (data, response) = try await Self.transport.data(for: request)
+        return try await checked(data, response)
+    }
+
+    func prepare(_ method: String, _ endpoint: String, query: [URLQueryItem] = [], body: Data? = nil,
+                 headers: [String: String] = [:]) async throws -> URLRequest {
         try await confirmCurrent()
         let segments = endpoint.split(separator: "/", omittingEmptySubsequences: false)
         let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
@@ -102,6 +135,7 @@ final class DesktopSession {
         guard let url = base.url, server.contains(url) else { throw DesktopAPIError.unavailable("服务器地址无效。") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method
+        request.allowsCellularAccess = allowsCellularAccess
         request.httpBody = body
         request.allHTTPHeaderFields = headers
         if body != nil && request.value(forHTTPHeaderField: "Content-Type") == nil {
@@ -116,7 +150,10 @@ final class DesktopSession {
             base.queryItems = nil
             request.setValue(base.url?.absoluteString, forHTTPHeaderField: "Origin")
         }
-        let (data, response) = try await Self.transport.data(for: request)
+        return request
+    }
+
+    func checked(_ data: Data, _ response: URLResponse) async throws -> Data {
         try await confirmCurrent()
         guard let http = response as? HTTPURLResponse else { throw DesktopAPIError.unavailable("服务器响应无效。") }
         guard (200..<300).contains(http.statusCode) else {

@@ -167,7 +167,10 @@ services:
     env_file: ${CONVAULT_ENV_FILE:-.env}
     environment:
       <<: *app-env
+      TASK_READER_SOCKET: /app/task-reader/reader.sock
       UI_ASSET_ARCHIVE: /app/ui-assets/releases.sqlite3
+      # Optional GCS handoff. Set only on app in a local Compose override.
+      # GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/gcs.json
     <<: *hardening
     mem_limit: 2g
     memswap_limit: 2g
@@ -177,7 +180,10 @@ services:
     volumes:
       - files:/data
       - ui-assets:/app/ui-assets:ro
+      - task-reader:/app/task-reader:ro
       - ./secrets:/run/secrets/convault:ro
+      # Keep the source outside ./secrets, which is also mounted by the worker.
+      # - /absolute/path/to/gcs.json:/run/secrets/gcs.json:ro
     depends_on:
       ui-assets: {condition: service_completed_successfully}
       migrate: {condition: service_completed_successfully}
@@ -213,12 +219,14 @@ services:
     restart: unless-stopped
     environment:
       <<: *indexer-env
+      TASK_READER_SOCKET: /app/task-reader/reader.sock
       INDEX_OCR_THREADS: "2"
     <<: *hardening
     tmpfs: ["/tmp:size=512m,mode=1777"]
     command: ["python", "-m", "app.worker", "--role", "indexer"]
     volumes:
       - files:/data:ro
+      - task-reader:/app/task-reader
     # Add `default` here only when MINIO_ENDPOINT_URL points to an external S3/MinIO host outside Compose.
     networks: [indexer]
     cpus: 2
@@ -243,4 +251,5 @@ volumes:
   pgdata:
   minio-data:
   files:
+  task-reader:
   ui-assets:

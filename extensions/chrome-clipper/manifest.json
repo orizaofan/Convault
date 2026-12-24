@@ -1,12 +1,14 @@
 {
   "manifest_version": 3,
   "name": "Convault Web Clipper",
-  "version": "0.2.0",
-  "description": "剪藏 X 帖子、串文、网页正文、选中内容与图片到你的 Convault 智能会话空间（支持需登录页面）",
+  "version": "0.5.1",
+  "options_page": "settings.html",
+  "description": "剪藏网页正文、截图、图片和 X 帖子到 Convault，可选将视频保存到个人 Google Drive。",
   "permissions": [
     "activeTab",
     "scripting",
     "storage",
+    "identity",
     "contextMenus"
   ],
   "host_permissions": [

@@ -78,6 +78,11 @@ for (const engine of [chromium, webkit]) {
     await page.keyboard.press('Escape');
     await viewer.waitFor({ state: 'detached' });
     await pressed(preview);
+    await preview.tap();
+    await viewer.waitFor();
+    await page.evaluate(() => history.back());
+    await viewer.waitFor({ state: 'detached' });
+    await pressed(preview);
     await drawer.getByRole('button', { name: '关闭文件列表' }).press('Enter');
     await pressed(files);
 
@@ -89,6 +94,40 @@ for (const engine of [chromium, webkit]) {
     await pressed(mic);
     assert.equal(await editor.inputValue(), 'Keep this conversation draft');
     assert.deepEqual(blockedShells, []);
+
+    // Switch away from a working input. A rejected second device must not discard or upload the first clip.
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'AudioContext', { value: undefined, configurable: true });
+      Object.defineProperty(window, 'webkitAudioContext', { value: undefined, configurable: true });
+      Object.assign(navigator.mediaDevices, {
+        async getUserMedia(options) {
+          if (options.audio.deviceId?.exact === 'second') throw new Error('second mic denied');
+          return { getAudioTracks: () => [{ label: 'first', getSettings: () => ({ deviceId: 'first' }) }],
+            getTracks: () => [] };
+        },
+        async enumerateDevices() {
+          return ['first', 'second'].map(deviceId => ({ deviceId, kind: 'audioinput', label: deviceId }));
+        },
+      });
+      window.MediaRecorder = class {
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          setTimeout(() => {
+            this.ondataavailable({data: new Blob(['test'])});
+            this.onstop();
+          }, 10);
+        }
+      };
+    });
+    await mic.tap();
+    await page.getByLabel('切换麦克风', { exact: true }).selectOption('second');
+    await page.getByRole('button', { name: '保留本段并换麦' }).tap();
+    await page.getByRole('alert').filter({ hasText: 'second mic denied' }).waitFor();
+    assert.equal(await page.locator('.voice-rec-wrap audio').count(), 1);
+    assert.equal(await page.locator('.pending-list').count(), 0);
+    await page.getByRole('button', { name: '放弃录音' }).tap();
+    assert.equal(await editor.inputValue(), 'Keep this conversation draft');
 
     await tasks();
     await work.locator('.work-empty[role="status"]').waitFor();
@@ -138,12 +177,15 @@ for (const engine of [chromium, webkit]) {
     finishCreate();
     await work.getByRole('alert').filter({ hasText: 'Submission unavailable' }).waitFor();
     assert.equal(await instructions.inputValue(), 'Retain the task instructions');
-    await work.getByRole('button', { name: '创建任务' }).tap();
+    assert.equal(await instructions.isDisabled(), true);
+    await work.getByRole('button', { name: '原样重试' }).tap();
     await work.getByRole('heading', { name: 'Field check' }).waitFor();
     await work.getByRole('button', { name: '返回任务列表' }).press('Enter');
     await create.waitFor();
     assert.equal(writes.length, 2);
     assert.equal(writes[0].instructions, 'Retain the task instructions');
+    assert.ok(writes[0].client_message_id);
+    assert.deepEqual(writes[1], writes[0], 'retry must preserve the request and its receipt key');
     await create.tap();
     assert.equal(await title.inputValue(), '');
     await title.fill('Discard this draft');

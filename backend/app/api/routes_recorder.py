@@ -3,6 +3,7 @@
   POST   /api/conversations/{id}/upload-sessions        web user: begin (Recorder: MCP begin_attachment_upload)
   GET    /api/upload-sessions/{id}                      progress (received_bytes) for resuming
   PUT    /api/upload-sessions/{id}/chunks/{offset}      one chunk, at most UPLOAD_MAX_CHUNK_BYTES
+  POST   /api/upload-sessions/{id}/gcs                  optional private user chunk handoff
   POST   /api/upload-sessions/{id}/complete             verify the whole file -> staged attachment
   DELETE /api/upload-sessions/{id}                      cancel
   PUT    /api/agent-uploads/{id}                        Recorder compatibility: whole file in one request
@@ -14,7 +15,11 @@ size checks all happen before a byte of the body is read; bodies stream to disk 
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from threading import BoundedSemaphore
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
@@ -23,7 +28,7 @@ from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
 from ..security.auth import Principal, require_uploader, require_user, transfer_sender
-from ..services import uploads as up_svc
+from ..services import gcs_upload, uploads as up_svc
 from .common import settings_of, store_of
 
 log = logging.getLogger(__name__)
@@ -46,6 +51,46 @@ def begin_upload(conversation_id: str, body: BeginIn, request: Request, p: Princ
 @router.get("/api/upload-sessions/{upload_id}")
 def upload_status(upload_id: str, request: Request, p: Principal = Depends(transfer_sender)):
     return up_svc.get_session(settings_of(request), p, upload_id)
+
+
+# GCS uses synchronous Google SDK calls. Threads start on demand, separately
+# from the pool used by FastAPI's sync dependencies and ordinary uploads.
+_GCS_LIMIT = 4
+_GCS_POOL = ThreadPoolExecutor(max_workers=_GCS_LIMIT, thread_name_prefix="gcs-part")
+_GCS_SLOTS = BoundedSemaphore(_GCS_LIMIT)
+
+
+class CloudChunkIn(BaseModel):
+    offset: int = Field(ge=0)
+    size_bytes: int = Field(gt=0, le=gcs_upload.MAX_PART)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    commit: bool = Field(strict=True)
+
+
+@router.post("/api/upload-sessions/{upload_id}/gcs")
+async def google_chunk(upload_id: str, body: CloudChunkIn, request: Request, response: Response,
+                       p: Principal = Depends(require_user)):
+    response.headers["Cache-Control"] = "private, no-store"
+    # Reject before queuing any work or acquiring a lease. A disconnected
+    # client cannot free capacity while the cloud SDK is still writing.
+    slots = _GCS_SLOTS
+    if not slots.acquire(blocking=False):
+        raise HTTPException(503, "云端暂存繁忙，请稍后重试。", headers={"Retry-After": "2", "Cache-Control": "no-store"})
+    try:
+        future = _GCS_POOL.submit(
+            copy_context().run, gcs_upload.transfer, settings_of(request), p, upload_id,
+            body.offset, body.size_bytes, body.sha256, commit=body.commit,
+        )
+    except BaseException:
+        slots.release()
+        raise
+    future.add_done_callback(lambda _: slots.release())
+    try:
+        return await asyncio.wrap_future(future)
+    except up_svc.OffsetConflict as exc:
+        return JSONResponse({"detail": str(exc), "received_bytes": exc.received_bytes}, status_code=409)
+    except gcs_upload.CloudUnavailable:
+        raise HTTPException(503, "暂时无法连接 Google Cloud，稍后将重试。") from None
 
 
 async def _receive(request: Request, p: Principal, upload_id: str, offset: int, max_length: int | None = None) -> dict:

@@ -42,38 +42,44 @@ EOF
 }
 
 while [[ $# -gt 0 ]]; do
+  # An empty expansion or a following switch is not an option value. In
+  # particular, never consume --no-start and then proceed to start services.
+  case "$1" in
+    --url|--bind|--port|--storage|--admin|--admin-password|--wait)
+      case "${2:-}" in
+        ""|-y|-h|--help|--non-interactive|--no-start|--no-build|--url|--bind|--port|--storage|--admin|--admin-password|--wait)
+          echo "[!] $1 需要参数" >&2
+          exit 2
+          ;;
+      esac
+      ;;
+  esac
   case "$1" in
     -y|--non-interactive)
       NON_INTERACTIVE=1
       shift
       ;;
     --url)
-      [[ $# -ge 2 ]] || { echo "[!] --url 需要参数" >&2; exit 2; }
       export PUBLIC_BASE_URL="$2"
       shift 2
       ;;
     --bind)
-      [[ $# -ge 2 ]] || { echo "[!] --bind 需要参数" >&2; exit 2; }
       export CONVAULT_BIND="$2"
       shift 2
       ;;
     --port)
-      [[ $# -ge 2 ]] || { echo "[!] --port 需要参数" >&2; exit 2; }
       export CONVAULT_PORT="$2"
       shift 2
       ;;
     --storage)
-      [[ $# -ge 2 ]] || { echo "[!] --storage 需要参数 (minio|local|s3)" >&2; exit 2; }
       export STORAGE_CHOICE="$2"
       shift 2
       ;;
     --admin)
-      [[ $# -ge 2 ]] || { echo "[!] --admin 需要参数" >&2; exit 2; }
       export ADMIN_USERNAME="$2"
       shift 2
       ;;
     --admin-password)
-      [[ $# -ge 2 ]] || { echo "[!] --admin-password 需要参数" >&2; exit 2; }
       export ADMIN_PASSWORD="$2"
       shift 2
       ;;
@@ -86,7 +92,6 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --wait)
-      [[ $# -ge 2 ]] || { echo "[!] --wait 需要秒数参数" >&2; exit 2; }
       WAIT_SECONDS="$2"
       shift 2
       ;;

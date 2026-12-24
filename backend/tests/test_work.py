@@ -54,6 +54,62 @@ def test_permissions_are_explicit(client, anon):
     }
 
 
+def test_work_history_is_scoped_to_received_inputs_and_current_lease(client, anon):
+    from .conftest import upload
+    c = new_conversation(client, "同一会话")
+    other = new_conversation(client, "另一个会话")
+    token = make_token(client, "reader", [c["id"], other["id"]], permissions=EXECUTOR)
+    cid = c["id"]
+    send(client, other["id"], "跨会话不可见")
+    file = upload(client, cid, "final_1.txt", b"total=780", "text/plain")
+    old = send(client, cid, "原始报价", [file["id"]])
+    long = "更新" * 4200 + "结尾"
+    newer = client.post(f"/api/conversations/{cid}/messages",
+                        json={"text": long, "reply_to_message_id": old["id"]}).json()
+
+    def task(text):
+        return client.post(f"/api/conversations/{cid}/work-items", json={
+            "title": text, "instructions": text, "executor_token_id": token["id"]}).json()["work_item"]["work_item_id"]
+
+    sibling = task("另一单不可见")
+    sibling_run = tool(anon, token, "claim_work_item", work_item_id=sibling, idempotency_key="history-sibling")
+    assert tool(anon, token, "submit_work_result", run_id=sibling_run["run_id"], summary="其他交付不可见",
+                idempotency_key="history-sibling-result")["saved"]
+    wid = task("核对上面的报价")
+    late = send(client, cid, "未来资料")
+    cl = tool(anon, token, "claim_work_item", work_item_id=wid, idempotency_key="history-claim", fenced=True)
+    lease = {k: cl[k] for k in ("run_id", "lease_token")}
+
+    def history(**opts):
+        return tool(anon, token, "read_work_history", **lease, **opts)
+
+    rows = history(before_seq=99999)
+    assert [m["seq"] for m in rows["items"]] == [newer["seq"], old["seq"]], rows
+    assert "不可见" not in str(rows) and "未来资料" not in str(rows) and "cvl_" not in str(rows)
+    assert rows["items"][0]["quoted_seqs"] == [old["seq"]]
+    assert not history(message_seq=newer["seq"] + 1)["items"]  # sibling instruction
+    assert not history(message_seq=late["seq"])["items"]
+    page = history(limit=1)
+    assert page["has_more"] and page["items"][0]["truncated"]
+    hit, = history(before_seq=page["next_before_seq"])["items"]
+    assert hit == history(query="FINAL_1")["items"][0] == history(query="报价")["items"][0]
+    assert hit["attachments"][0]["attachment_id"] == file["id"]
+    first, = history(message_seq=newer["seq"])["items"]
+    last, = history(message_seq=newer["seq"], text_offset=first["next_text_offset"])["items"]
+    assert first["text"] + last["text"] == long
+    assert "error" in tool(anon, token, "read_work_history", run_id=cl["run_id"], lease_token="bad")
+    assert "error" in history(limit=1000)
+    assert client.post(f"/api/work-items/{wid}/inputs", json={"kind": "follow_up", "text": "用最新资料"}).status_code == 201
+    assert not history(query="未来资料")["items"]
+    assert tool(anon, token, "report_work_progress", **lease)["new_inputs"]
+    assert history(query="未来资料")["items"][0]["seq"] == late["seq"]
+    assert client.delete(f"/api/messages/{old['id']}").status_code == 200
+    assert not history(query="final_1")["items"]
+    assert not history(message_seq=newer["seq"])["items"][0]["quoted_seqs"]
+    assert tool(anon, token, "release_work_item", **lease, idempotency_key="history-release")["released"]
+    assert "error" in history()
+
+
 def test_full_journey(client, anon):
     intake, ex, cid, note, data = setup(client, anon)
     att_id = note["attachments"][0]["attachment_id"]
@@ -106,8 +162,20 @@ def test_full_journey(client, anon):
     before = updated_at(cid)  # the follow-up is a message: it does move the conversation
     pr = tool(anon, ex, "report_work_progress", run_id=run, note="读取附件中")
     assert [n["seq"] for n in pr["new_inputs"]] == [seq]
+
+    def live_excerpt():
+        row = client.get(f"/api/conversations/{cid}/work-items").json()["items"][0]
+        assert client.get(f"/api/work-items/{wid}").json()["work_item"]["excerpt"] == row["excerpt"]
+        return row["excerpt"]
+
+    assert live_excerpt() == {"kind": "progress", "text": "读取附件中"}
+    assert "读取附件中" not in str(tool(anon, ex, "list_my_work"))
+    tool(anon, ex, "report_work_progress", run_id=run, note="正在核对\n各地合计 Bearer sensitive-example")
+    tool(anon, ex, "report_work_progress", run_id=run)
+    assert live_excerpt() == {"kind": "progress", "text": "正在核对 各地合计 [redacted]"}
     pr = tool(anon, ex, "report_work_progress", run_id=run, note="已加入表格", inputs_through_seq=seq)
     assert pr["new_inputs"] == []
+    assert live_excerpt()["text"] == "已加入表格"
     assert updated_at(cid) == before  # heartbeats never reorder the conversation list
 
     # Result with a real generated artifact; a duplicate submission does not create a second result.
@@ -175,6 +243,9 @@ def test_interrupted_attempt_and_stale_writes(client, anon):
     fake.advance(seconds=601)
     ov = client.get(f"/api/work-items/{wid}").json()
     assert ov["current_run"]["lease_expired"] and "interrupted" in ov["next_actions"][0]
+    assert "error" in tool(anon, ex, "get_work_item", work_item_id=wid, view="page", expected_run_id=run1)
+    expired = tool(anon, ex, "get_work_item", work_item_id=wid, view="page")["focus"]
+    assert expired["attention"] == "lease_expired" and expired["progress"] is None
     cl = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key="claim-key-i2")
     assert cl["attempt"] == 2 and cl["previous_attempt"]["status"] == "interrupted"
     assert "unknown" in cl["previous_attempt"]["warning"] and "邮件" in cl["previous_attempt"]["progress"]
@@ -408,6 +479,7 @@ def test_continue_in_progress_by_same_executor_name_refused_and_reassign_warns(c
     assert cl2["claimed"] and cl2["attempt"] == 2
     assert cl2["previous_attempt"]["status"] == "superseded"
     assert "仍在正常执行" in (cl2["previous_attempt"]["progress"] or "")
+    assert client.get(f"/api/conversations/{cid}/work-items").json()["items"][0]["excerpt"] is None
     assert "unknown" in cl2["previous_attempt"]["warning"]
     cl2_replay = tool(anon, other, "claim_work_item", work_item_id=wid, idempotency_key="cl-diff-01")
     assert cl2_replay["replayed"] is True and cl2_replay["previous_attempt"]["status"] == "superseded"
@@ -440,6 +512,7 @@ def test_lease_token_fencing_expired_revival_capacity_and_release(client, anon):
 
     # Let run1's lease lapse, claim w2 (filling max_concurrent=1), then verify run1 cannot revive past capacity.
     fake.advance(seconds=601)
+    assert "error" in tool(anon, ex, "read_work_history", run_id=run1, lease_token=lt1)
     cl2 = tool(anon, ex, "claim_work_item", work_item_id=w2, idempotency_key="fence-cl-02",
                lease_seconds=300, fenced=True)
     assert cl2["claimed"]

@@ -159,7 +159,11 @@ final class BatchCaptureAPI {
         }
         try checkActive()
         var payload: [String: Any] = ["filename": key.url.lastPathComponent, "size_bytes": stamp.size]
-        if let mime = UTType(filenameExtension: key.url.pathExtension)?.preferredMIMEType {
+        // Some share hosts expose the file extension without a MIME mapping.
+        // This is a hint only. Convault still inspects the uploaded bytes.
+        let ext = key.url.pathExtension.lowercased()
+        let videoTypes = ["mp4": "video/mp4", "mov": "video/quicktime", "webm": "video/webm", "m4v": "video/x-m4v"]
+        if let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? videoTypes[ext] {
             payload["mime_type"] = mime
         }
         let data = try await json("POST", "/api/conversations/\(key.conversationID)/upload-sessions", payload)
@@ -173,7 +177,11 @@ final class BatchCaptureAPI {
         return state
     }
 
-    func upload(url: URL, conversationID: String, progress: @escaping (Int64, Int64) -> Void) async throws -> String {
+    typealias ChunkTransport = @MainActor (String, Data, [String: String]) async throws -> Data
+
+    func upload(url: URL, conversationID: String, resuming: String? = nil,
+                onSession: ((String) throws -> Void)? = nil, put: ChunkTransport? = nil,
+                progress: @escaping (Int64, Int64) -> Void) async throws -> String {
         try checkActive()
         guard url.isFileURL, Self.isID(conversationID) else { throw captureError("文件或目标会话无效。") }
         let key = FileKey(url: url.standardizedFileURL, conversationID: conversationID)
@@ -183,7 +191,12 @@ final class BatchCaptureAPI {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let reader = try await CaptureReader.open(url)
         let size = reader.stamp.size
+        if let resuming {
+            guard Self.isID(resuming) else { throw captureError("本机上传编号无效。") }
+            pending[key] = Pending(id: resuming, stamp: reader.stamp)
+        }
         let state = try await startOrResume(key, stamp: reader.stamp)
+        try onSession?(state.uploadId)
         try checkActive()
         guard state.status == "pending" || (state.status == "ready" && state.receivedBytes == size) else {
             throw captureError("服务器未返回可继续的文件上传记录。")
@@ -199,9 +212,14 @@ final class BatchCaptureAPI {
         while offset < size {
             try checkActive()
             let chunk = try await reader.nextChunk(limit: Int(min(Int64(limit), size - offset)))
-            let data = try await session.data("PUT", "\(path)/chunks/\(offset)", body: chunk.bytes, headers: [
-                "Content-Type": "application/octet-stream", "X-Chunk-SHA256": chunk.digest
-            ])
+            let endpoint = "\(path)/chunks/\(offset)"
+            let headers = ["Content-Type": "application/octet-stream", "X-Chunk-SHA256": chunk.digest]
+            let data: Data
+            if let put {
+                data = try await put(endpoint, chunk.bytes, headers)
+            } else {
+                data = try await session.data("PUT", endpoint, body: chunk.bytes, headers: headers)
+            }
             let reply = try decoder.decode(Upload.self, from: data)
             try validate(reply, key: key, size: size)
             guard reply.uploadId == state.uploadId, reply.status == "pending",

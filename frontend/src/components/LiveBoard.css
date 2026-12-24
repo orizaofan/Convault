@@ -1,0 +1,37 @@
+.drawing-bar, .drawing-presence, .drawing-actions, .drawing-conflict { display: flex; align-items: center; }
+.drawing-bar { position: relative; gap: 12px; min-height: 45px; padding: 4px 16px; border-block: 1px solid var(--separator); flex: none; z-index: 2; }
+.drawing-presence { background: transparent; border: 0; padding: 5px 0; color: var(--text); font-size: 13px; gap: 6px; cursor: pointer; white-space: nowrap; }
+.drawing-presence .dot { width: 7px; height: 7px; background: var(--muted); border-radius: 50%; }
+.drawing-presence .live { background: #23a474; }
+.drawing-status { color: var(--muted); font-size: 12px; min-width: 0; overflow-wrap: anywhere; }
+.drawing-actions { margin-inline-start: auto; gap: 4px; }
+.drawing-actions .icon-btn { width: 34px; height: 34px; }
+.board-back { margin-left: 10px; }
+.drawing-roster { position: absolute; left: 14px; top: 100%; min-width: 150px; background: var(--surface); border: 1px solid var(--separator); border-radius: 14px; padding: 9px 15px; line-height: 2; box-shadow: 0 4px 20px #0001; }
+.drawing-conflict { background: var(--fill); padding: 7px 12px; gap: 12px; flex-wrap: wrap; font-size: 13px; }
+.drawing-stage { flex: 1; min-height: 0; position: relative; isolation: isolate; touch-action: none; }
+.drawing-previews { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; fill: none; opacity: .6; z-index: 1; }
+.drawing-guide, .drawing-stage .board-loading { position: absolute; inset: 0; pointer-events: none; display: flex; align-items: center; justify-content: center; }
+.drawing-guide { z-index: 1; color: var(--muted); flex-direction: column; gap: 7px; padding: 20px; font-size: 13px; text-align: center; }
+.drawing-guide strong { font-size: 16px; color: var(--text); }
+.drawing-stage .board-loading { z-index: 2; background: var(--canvas); pointer-events: auto; }
+.drawing-stage .excalidraw { --color-primary: var(--accent); --color-primary-light: var(--accent-soft); }
+.drawing-stage .excalidraw :is(.main-menu-trigger, .default-sidebar-trigger, .undo-redo-buttons, .help-icon, .App-toolbar__extra-tools-trigger, .layer-ui__library-button, [data-testid="button-undo"], [data-testid="button-redo"], [data-testid="toolbar-LaserPointer"]) { display: none !important; }
+@media (max-width:760px) {
+  .drawing-stage .excalidraw .App-bottom-bar:not(:has(.ToolIcon_type_button--show:not([data-testid="button-undo"], [data-testid="button-redo"]))) { display: none; }
+  .drawing-bar { padding: 3px 10px; gap: 8px; }
+  .drawing-actions { gap: 0; }
+  .drawing-actions .icon-btn { width: 35px; height: 39px; }
+  .drawing-bar .board-back { display: none; }
+  .drawing-presence { font-size: 12px; }
+}
+.drawing-stage .share-selection {
+  position: absolute; inset-inline-start: 50%; transform: translateX(-50%); bottom: max(24px, env(safe-area-inset-bottom));
+  display: flex; align-items: center; gap: 6px; white-space: nowrap; z-index: 3; min-height: 42px;
+  box-shadow: 0 3px 14px #0002; font-size: 14px;
+}
+.board-share img { display: block; width: 100%; max-height: min(34dvh, 320px); object-fit: contain; border-radius: 10px; background: white; border: 1px solid var(--separator); }
+.board-share .dialog-body input { margin-top: 10px; }
+@media (max-width:760px) {
+  .drawing-stage .share-selection { bottom: calc(76px + env(safe-area-inset-bottom)); }
+}

@@ -558,6 +558,8 @@ def normalize_participation_policy(raw: dict[str, Any] | None, current: dict[str
     """Validate and merge a space participation policy while preserving extensible `extensions` keys."""
     base = dict(DEFAULT_PARTICIPATION_POLICY)
     if isinstance(current, dict):
+        if current.get("workspace_role"):
+            base["workspace_role"] = current["workspace_role"]
         if current.get("dispatch_mode") in DISPATCH_MODES:
             base["dispatch_mode"] = current["dispatch_mode"]
         if isinstance(current.get("disabled_rules"), list):
@@ -566,6 +568,14 @@ def normalize_participation_policy(raw: dict[str, Any] | None, current: dict[str
             base["extensions"] = dict(current["extensions"])
     if not isinstance(raw, dict):
         return base
+    if "workspace_role" in raw:
+        role = raw["workspace_role"]
+        if not isinstance(role, str) or len(role) > 160 or not role.isprintable():
+            raise ValueError("空间职责请填写单行文字，最多 160 字 / invalid workspace role")
+        if role.strip():
+            base["workspace_role"] = role.strip()
+        else:
+            base.pop("workspace_role", None)
     if "dispatch_mode" in raw and raw["dispatch_mode"] is not None:
         mode = str(raw["dispatch_mode"]).strip()
         if mode not in DISPATCH_MODES:

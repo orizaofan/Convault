@@ -5,6 +5,27 @@ import "./AgentProfile.css";
 
 export type Card = { version?: number; published?: AgentBio; requested?: boolean; draft?: AgentBio };
 
+export function WorkspaceRole({ spaceId, agentId, role = "", busy, run }: {
+  spaceId: number; agentId: string; role?: string; busy: boolean;
+  run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<string>();
+  const value = draft ?? role;
+  return <div>
+    <label className="field">
+      <span>{tr("此空间的职责")}</span>
+      <input disabled={busy} maxLength={160} value={value} onChange={e => setDraft(e.target.value)}
+        placeholder={tr("例如，核对数据来源，标出待确认的差异")} />
+      <span className="muted small">{tr("空间成员可见。接单时提示智能体，不改变权限。")}</span>
+    </label>
+    {value.trim() !== role && <button type="button" className="btn small" disabled={busy}
+      onClick={() => void run(async () => {
+        await api("PATCH", `/api/spaces/${spaceId}/participants/${agentId}`, { policy: { workspace_role: value.trim() } });
+        setDraft(undefined);
+      }, tr("已更新此空间的职责"))}>{value.trim() ? tr("保存职责") : tr("清除职责")}</button>}
+  </div>;
+}
+
 export function Profile({ bio }: { bio?: AgentBio | null }) {
   if (!bio) return null;
   return <span className="bot-profile" dir="auto">

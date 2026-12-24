@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 
 import anyio
@@ -18,6 +19,8 @@ from starlette.routing import Route
 
 from . import logging_setup
 from .security.login_admission import LoginAdmission
+from .api import routes_boards
+from .api import routes_consultations
 from .api import routes_admin, routes_clip, routes_core, routes_exports, routes_ingest, routes_invitations, routes_recorder, routes_schedules, routes_share, routes_spaces, routes_steward, routes_users, routes_work
 from .api.design_preview import PREFIX as PREVIEW_PREFIX, design_preview, design_preview_root
 from .api import routes_organizations
@@ -44,6 +47,15 @@ from .tenant import resolve_asgi_tenant
 from .ui_assets import read_asset
 
 log = logging.getLogger(__name__)
+
+# Only the fixed shell may be embedded by our own UI. The shell and its
+# srcdoc child inherit these limits before any markup is parsed.
+HTML_SANDBOX_CSP = (
+    "sandbox allow-scripts; frame-ancestors 'self'; default-src 'none'; "
+    "base-uri 'none'; form-action 'none'; object-src 'none'; worker-src 'none'; "
+    "connect-src 'none'; frame-src about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+    "img-src data: blob:; media-src data: blob:; font-src data:"
+)
 
 SPA_CSP = (
     "default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; "
@@ -76,6 +88,8 @@ class BodyLimit:
             return await self.app(scope, receive, send)
         limit = (self.settings.max_webhook_body_bytes if scope["path"].startswith("/api/im/webhooks/")
                  else self.settings.max_request_body_bytes)
+        if scope["path"].startswith("/p/"):
+            limit = min(32768, limit)
         for k, v in scope.get("headers", []):
             if k == b"content-length" and v.isdigit() and int(v) > limit:
                 return await _too_large(send, limit)
@@ -352,6 +366,11 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
     app.state.registration_admission = LoginAdmission(settings, registration=True)
     app.state.mcp = mcp
     app.state.events = event_hub
+    app.state.board_rooms = {}
+    # Queue only board DB work, never socket lifetimes or cursor previews.
+    # Match the four persistent space activity connections and leave capacity
+    # for chat when many tabs join or reconnect at once.
+    app.state.board_db_slots = asyncio.Semaphore(4)
     app.state.ui_build = ui_build(settings.serve_frontend_dir)
 
     @app.exception_handler(OffsetConflict)
@@ -420,6 +439,7 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
         return resp
 
     app.include_router(routes_core.router)
+    app.include_router(routes_boards.router)
     app.include_router(routes_clip.router)
     app.include_router(routes_exports.router)
     app.include_router(routes_admin.router)
@@ -430,6 +450,7 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
     app.include_router(routes_requirements.router)
     app.include_router(routes_schedules.router)
     app.include_router(routes_steward.router)
+    app.include_router(routes_consultations.router)
     app.include_router(routes_share.router)
     app.include_router(routes_ingest.router)
     app.include_router(routes_invitations.router)
@@ -476,6 +497,17 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
             candidate = (root / path).resolve()
             if path and candidate.is_file() and root in candidate.parents:
                 headers = {"Cache-Control": "no-cache"} if path in ("sw.js", "manifest.json") else {}
+                if path == "html-sandbox.html":
+                    # Fixed shell only. Attachment routes and the app retain their independent policies.
+                    headers = {
+                        "Cache-Control": "no-store", "X-Frame-Options": "SAMEORIGIN",
+                        "Content-Security-Policy": HTML_SANDBOX_CSP,
+                        "X-DNS-Prefetch-Control": "off",
+                        "Permissions-Policy": (
+                            "camera=(), microphone=(), geolocation=(), payment=(), display-capture=(), "
+                            "clipboard-read=(), clipboard-write=(), fullscreen=(), usb=(), serial=(), hid=()"
+                        ),
+                    }
                 return FileResponse(candidate, headers=headers)
             return FileResponse(root / "index.html", headers={"Content-Security-Policy": SPA_CSP, "Cache-Control": "no-cache"})
 

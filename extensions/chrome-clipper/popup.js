@@ -87,7 +87,8 @@ function updateMeta(ex) {
   const selected = state.mode === "selection";
   const date = ex.posts?.find((p) => p.link.url === ex.url)?.date?.slice(0, 10);
   const photos = count > 12 ? `${count} 张图，仅上传前 12 张` : `${count} 张图片`;
-  const summary = state.mode === "bookmark" ? "仅保存链接" :
+  const summary = state.mode === "screenshot" ? "截图和来源链接" :
+    state.mode === "bookmark" ? "仅保存链接" :
     ex.x && !selected ? `${date || "帖子"} · ${photos}` :
     selected ? `选中 ${ex.selection.length} 字` : `约 ${ex.markdown.length} 字 · ${count} 张图片`;
   $("clip-meta").textContent = `${ex.siteName || new URL(ex.url).hostname} · ${summary}`;
@@ -103,7 +104,24 @@ function updateXPreview(ex) {
   const posts = (ex.posts || []).filter((p) => p.link.url === ex.url || checked.has(p.link.id));
   ex.markdown = posts.map((p) => p.markdown).join("\n\n---\n\n");
   ex.images = [...new Map(posts.flatMap((p) => p.images).map((i) => [i.url, i])).values()];
-  $("x-panel").classList.toggle("hidden", !ex.warning && !selection && !article);
+  const unique = new Map();
+  for (const p of posts) {
+    for (const v of p.videos || []) {
+      const key = [v.id || p.link.id + "-quote", v.index].join("-");
+      if (!unique.has(key)) unique.set(key, { ...v, key, parent: p.link });
+    }
+  }
+  ex.videos = article ? [...unique.values()] : [];
+  const direct = ex.videos.filter((v) => v.src).length;
+  $("x-video-row").classList.toggle("hidden", !ex.videos.length);
+  if (!ex.videos.length) $("x-video").checked = false;
+  $("x-video-info").textContent = ex.videos.some(v => v.lookup && v.id)
+    ? `${ex.videos.length} 个视频 · 下一步自动查找公开 MP4`
+    : direct
+    ? `${ex.videos.length} 个视频 · ${direct} 个可尝试下载`
+    : `${ex.videos.length} 个视频 · 无 MP4 直链，可选本地文件或 Drive 链接`;
+  updateClipButton();
+  $("x-panel").classList.toggle("hidden", state.mode === "screenshot" || (!ex.warning && !selection && !article));
   $("x-preview").textContent = selection ? ex.selection : article ? posts.map((p) => p.preview).join("\n\n") : "";
   $("x-thread").classList.toggle("hidden", !article || !(ex.posts?.length > 1));
   $("x-thread-label").textContent = `选择串文 · 已选 ${posts.length}/${ex.posts?.length || 0} 条`;
@@ -121,6 +139,11 @@ function updateXPreview(ex) {
     warning.append(link);
   }
   warning.classList.toggle("hidden", !warning.textContent);
+}
+
+function updateClipButton() {
+  $("btn-clip").textContent = state.mode === "screenshot" ? "保存截图到 Convault" :
+    $("x-video").checked ? "下一步 · 保存视频和帖子" : "剪藏到 Convault";
 }
 
 function setupX(ex) {
@@ -155,12 +178,20 @@ function setupX(ex) {
 function setMode(mode) {
   const ex = state.extracted;
   if (!ex) return;
+  const changed = mode !== state.mode;
   state.mode = mode;
   document.querySelectorAll(".seg button").forEach((b) => {
     b.classList.toggle("active", b.dataset.mode === mode);
+    b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
   });
   if (ex.x) updateXPreview(ex);
   updateMeta(ex);
+  updateClipButton();
+  if (changed) {
+    hideMsg($("clip-status"));
+    $("clip-done").classList.add("hidden");
+    screenshot.mode(mode === "screenshot");
+  }
 }
 
 async function loadConversations() {
@@ -177,6 +208,7 @@ async function extractCurrentTab() {
     return;
   }
   state.tabId = tab.id;
+  state.page = { id: tab.id, windowId: tab.windowId, url: tab.url };
   $("clip-title").value = tab.title || "";
   try {
     const results = await chrome.scripting.executeScript({
@@ -197,10 +229,11 @@ async function extractCurrentTab() {
   } catch (err) {
     state.extracted = { url: tab.url, title: tab.title || tab.url, siteName: new URL(tab.url).hostname, markdown: "", selection: "", images: [] };
     setMode("bookmark");
-    $("clip-meta").textContent = "未能读取正文，请刷新页面后重试。当前仅存链接。";
-    document.querySelectorAll('.seg button:not([data-mode="bookmark"])').forEach((b) => { b.disabled = true; });
+    $("clip-meta").textContent = "未能读取正文，可保留链接或尝试截图。";
+    document.querySelectorAll('[data-mode="article"], [data-mode="selection"]').forEach((b) => { b.disabled = true; });
   } finally {
     $("btn-clip").disabled = !state.extracted;
+    document.querySelector('[data-mode="screenshot"]').disabled = !state.extracted;
   }
 }
 
@@ -261,27 +294,69 @@ function guessImgName(imgUrl, mime, idx) {
   return `clip_img_${idx + 1}.${ext}`;
 }
 
-async function performClip() {
+function clipForm() {
+  const ex = { ...state.extracted };
+  const shot = state.mode === "screenshot" ? screenshot.value : null;
+  if (state.mode === "screenshot") {
+    if (!shot) throw new Error("请先完成截图。");
+    ex.url = state.page.url;
+    ex.author = null;
+    ex.videos = [];
+  }
+  if (!ex.url) throw new Error("没有可剪藏的网页信息");
+  const title = $("clip-title").value.trim() || ex.title || ex.url;
+  const target = $("conv-select").value;
+  if (!target) throw new Error("请等待会话列表加载完成，再选择保存位置。");
+  return {
+    ex, mode: state.mode, title, note: $("clip-note").value.trim(), shot,
+    convId: target === "__new__" ? null : target,
+    newTitle: $("new-conv-title").value.trim() || title,
+    wantImages: state.mode === "article" && $("clip-images").checked && ex.images?.length > 0,
+  };
+}
+
+async function configFingerprint() {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([state.serverUrl, state.token])));
+  return Array.from(new Uint8Array(digest)).join("-");
+}
+
+async function openVideoTab(form) {
+  const id = crypto.randomUUID();
+  const key = "video-" + id;
+  delete form.ex.posts;
+  await chrome.storage.session.set({ [key]: {
+    form, tabId: state.tabId, account: await configFingerprint(),
+    target: form.convId ? $("conv-select").selectedOptions[0].textContent : form.newTitle,
+  } });
+  try {
+    await chrome.tabs.create({ url: chrome.runtime.getURL("video.html#" + id) });
+  } catch (err) {
+    await chrome.storage.session.remove(key);
+    throw err;
+  }
+}
+
+async function performClip(videoForm) {
   const statusEl = $("clip-status");
   hideMsg(statusEl);
   $("clip-done").classList.add("hidden");
   const btn = $("btn-clip");
+  const modes = $("clip-modes");
+  if (modes) modes.inert = true;
   btn.disabled = true;
 
   try {
-    const ex = { ...state.extracted };
-    const mode = state.mode;
-    if (!ex || !ex.url) throw new Error("没有可剪藏的网页信息");
-    const title = $("clip-title").value.trim() || ex.title || ex.url;
-    const note = $("clip-note").value.trim();
-    const selVal = $("conv-select").value;
-    let convId = selVal === "__new__" ? null : selVal;
-
-    const wantImages = mode === "article" && $("clip-images").checked && (ex.images || []).length > 0;
-    const newTitle = $("new-conv-title").value.trim() || title;
+    const form = videoForm || clipForm();
+    if (!videoForm && form.ex.videos?.length && $("x-video").checked) {
+      await openVideoTab(form);
+      return;
+    }
+    const { ex, mode, title, note, wantImages, newTitle, shot } = form;
+    if (shot) screenshot.lock(true);
+    let { convId } = form;
     // Keep only a digest, retry id and uploaded ids across popup restarts.
     const input = JSON.stringify([state.serverUrl, state.token, ex.url, title, note, convId, newTitle,
-      mode, ex.siteName, ex.author, mode === "article" ? ex.markdown : ex.selection || ex.markdown,
+      mode, ex.siteName, ex.author, shot ? shot.digest : mode === "article" ? ex.markdown : ex.selection || ex.markdown,
       wantImages ? ex.images.slice(0, 12) : []]);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
     const key = "clip-" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
@@ -291,13 +366,24 @@ async function performClip() {
     await saveProgress();
     const attachmentIds = pending.attachments;
 
-    if (!convId && wantImages) {
+    if (!convId && (wantImages || shot)) {
       showMsg(statusEl, "正在创建新会话…");
       const created = await apiReq("/api/clip/conversations", {
         method: "POST",
         body: { title: newTitle, request_id: pending.id + "-conversation" },
       });
       convId = created.id;
+    }
+
+    if (shot && !attachmentIds.length) {
+      showMsg(statusEl, "正在上传截图…");
+      const up = await apiReq(
+        `/api/clip/conversations/${encodeURIComponent(convId)}/upload?filename=${encodeURIComponent(shot.name)}`,
+        { method: "POST", body: shot.blob, contentType: "image/png" },
+      );
+      if (!up?.attachment_id) throw new Error("未收到截图附件编号，请重试。");
+      attachmentIds.push(up.attachment_id);
+      await saveProgress();
     }
 
     if (wantImages && convId && !pending.ready) {
@@ -354,10 +440,13 @@ async function performClip() {
     $("open-conv-link").href = state.serverUrl + "/" + hash;
     await chrome.storage.session.remove(key);
     $("clip-done").classList.remove("hidden");
+    return true;
   } catch (err) {
     showMsg(statusEl, `剪藏失败：${err.message}`, "err");
   } finally {
+    if (modes) modes.inert = false;
     btn.disabled = false;
+    if (!videoForm && state.mode === "screenshot") screenshot.lock(false);
   }
 }
 
@@ -366,58 +455,25 @@ async function init() {
   state.serverUrl = cleanBase(saved.serverUrl || "");
   state.token = (saved.token || "").trim();
   state.lastConvId = saved.lastConvId || "";
+  if (location.pathname.endsWith("/video.html")) {
+    return initVideo().catch((err) => showMsg($("clip-status"), err.message, "err"));
+  }
 
-  $("cfg-url").value = state.serverUrl;
-  $("cfg-token").value = state.token;
+  for (const id of ["btn-settings", "open-settings"]) {
+    $(id).addEventListener("click", () => chrome.runtime.openOptionsPage());
+  }
 
-  $("btn-settings").addEventListener("click", () => {
-    const inSetup = !$("view-setup").classList.contains("hidden");
-    if (inSetup && state.serverUrl && state.token) setView("clip");
-    else setView("setup");
-  });
-
-  $("btn-test").addEventListener("click", async () => {
-    const msg = $("setup-msg");
-    state.serverUrl = cleanBase($("cfg-url").value);
-    state.token = $("cfg-token").value.trim();
-    if (!state.serverUrl || !state.token) {
-      showMsg(msg, "请填写服务器地址与访问令牌", "err");
-      return;
-    }
-    showMsg(msg, "正在连接…");
-    try {
-      const res = await apiReq("/api/conversations?limit=1");
-      const cnt = (res && res.items) ? res.items.length : 0;
-      showMsg(msg, `连接成功（已可访问你的智能会话空间${cnt ? "" : "，当前尚无会话"}）`, "ok");
-    } catch (err) {
-      showMsg(msg, `连接失败：${err.message}`, "err");
-    }
-  });
-
-  $("btn-save-cfg").addEventListener("click", async () => {
-    const msg = $("setup-msg");
-    state.serverUrl = cleanBase($("cfg-url").value);
-    state.token = $("cfg-token").value.trim();
-    if (!state.serverUrl || !state.token) {
-      showMsg(msg, "请填写服务器地址与访问令牌", "err");
-      return;
-    }
-    await chrome.storage.local.set({ serverUrl: state.serverUrl, token: state.token });
-    hideMsg(msg);
-    setView("clip");
-    try { await loadConversations(); } catch (err) { showMsg($("clip-status"), `加载会话失败：${err.message}`, "err"); }
-  });
-
+  screenshot.init();
   document.querySelectorAll(".seg button").forEach((b) => {
     b.addEventListener("click", () => setMode(b.dataset.mode));
   });
   $("conv-filter").addEventListener("input", (e) => renderConversations(e.target.value));
   $("conv-select").addEventListener("change", syncNewConvInput);
-  $("btn-clip").addEventListener("click", performClip);
+  $("x-video").addEventListener("change", updateClipButton);
+  $("btn-clip").addEventListener("click", () => performClip());
 
   if (!state.serverUrl || !state.token) {
     setView("setup");
-    await extractCurrentTab();
     return;
   }
 

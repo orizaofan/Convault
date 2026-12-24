@@ -220,3 +220,24 @@ def test_session_expiry(client):
     assert client.get("/api/conversations").status_code == 200
     fake.advance(days=31)
     assert client.get("/api/conversations").status_code == 401
+
+
+def test_incremental_chat_counts_include_files_and_deletions(client):
+    cid = new_conversation(client, "计数同步")["id"]
+    first = send(client, cid, "first")
+    file = upload(client, cid, "data.txt", b"abc")
+    last = send(client, cid, "last", [file["id"]])
+    url = f"/api/conversations/{cid}"
+    messages = url + "/messages"
+    assert "counts" not in client.get(messages).json()
+    page = client.get(messages, params={"after_seq": 0, "limit": 1}).json()
+    assert page["has_more"] and page["items"][0]["seq"] == first["seq"]
+    assert page["counts"]["last_seq"] == last["seq"]
+    assert page["counts"]["message_count"] == 2
+    assert page["counts"]["attachment_count"] == 1 and page["counts"]["attachment_bytes"] == 3
+    client.delete("/api/messages/" + first["id"]).raise_for_status()
+    latest = client.get(messages, params={"after_seq": first["seq"]}).json()
+    assert latest["counts"]["message_count"] == 1
+    header = client.get(url).json()
+    assert latest["counts"] == {key: header[key] for key in latest["counts"]}
+    assert "counts" not in client.get(messages, params={"after_seq": last["seq"]}).json()

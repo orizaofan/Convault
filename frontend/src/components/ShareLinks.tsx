@@ -33,11 +33,13 @@ export function ShareSelectedDialog({
   conversationId,
   conversationTitle,
   messageIds,
+  onConsult,
   onClose,
 }: {
   conversationId: string;
   conversationTitle: string;
   messageIds: string[];
+  onConsult?: () => void;
   onClose: (created: boolean) => void;
 }) {
   const [hours, setHours] = useState(24);
@@ -112,6 +114,7 @@ export function ShareSelectedDialog({
       <div ref={box} tabIndex={-1} className="dialog share-selected-dialog" role="dialog" aria-modal="true" aria-label={tr("分享所选消息")}>
         <h2>{tr("分享所选的 {n} 条消息", { n: messageIds.length })}</h2>
         <div className="dialog-body">
+          {!made && onConsult && <button className="link-btn" disabled={busy} onClick={onConsult}>{tr("改为征询意见…")}</button>}
           <p className="muted">
             {tr("来自「{title}」：接收方只能查看选中的这 {n} 条消息，无法访问会话里其他消息和文件。", {
               title: conversationTitle,

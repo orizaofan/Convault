@@ -258,16 +258,33 @@ def _batches(rows, size=16):
         yield rows[start:start + size]
 
 
+# Keep every peer for live lease accounting, but only usable credentials can set a host limit.
+_HOST_LIMIT = """CASE WHEN t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > :now)
+                      THEN s.host_max_concurrent END AS host_max_concurrent"""
+
+
+def host_peers(db, host, *, standalone_schema=None):
+    prefix = f"{validate_tenant_schema(standalone_schema)}." if standalone_schema is not None else ""
+    # Shared agents are accounted for separately using their latest status across projects.
+    standalone = "AND t.token_prefix <> 'org-agent'" if standalone_schema is not None else ""
+    return db.execute(text(f"""
+        SELECT s.token_id, {_HOST_LIMIT} FROM {prefix}executor_status s
+        JOIN {prefix}api_tokens t ON t.id=s.token_id
+        WHERE s.host_id=:host {standalone}
+    """), {"host": host, "now": clock.now()}).all()
+
+
 def _latest_agent_status(conn, source_schema, source_id, pinned_projects):
     """Compare source and project aliases. Preserve source-first ties for equal timestamps."""
     candidates = [(source_schema, source_id), *((schema, tid) for _, schema, tid, _ in pinned_projects)]
     latest = None
     for batch in _batches(candidates):
-        queries, params = [], {}
+        queries, params = [], {"now": clock.now()}
         for i, (schema, tid) in enumerate(batch):
             sc = validate_tenant_schema(schema)
-            queries.append(f"SELECT {i} AS priority, reported_at, host_id, max_concurrent, host_max_concurrent "
-                           f"FROM {sc}.executor_status WHERE token_id=:tid{i}")
+            queries.append(f"SELECT {i} AS priority, s.reported_at, s.host_id, s.max_concurrent, {_HOST_LIMIT} "
+                           f"FROM {sc}.executor_status s JOIN {sc}.api_tokens t ON t.id=s.token_id "
+                           f"WHERE s.token_id=:tid{i}")
             params[f"tid{i}"] = tid
         query = " UNION ALL ".join(queries) + " ORDER BY reported_at DESC NULLS LAST, priority LIMIT 1"
         row = conn.execute(text(query), params).mappings().first()
@@ -412,13 +429,7 @@ def shared_host_usage(db, host):
 
     # Include standalone personal or project-local executors sharing this host in any involved schema.
     for schema in list(ids):
-        schema = validate_tenant_schema(schema)
-        local = db.execute(text(f"""
-            SELECT s.token_id, s.host_max_concurrent FROM {schema}.executor_status s
-            JOIN {schema}.api_tokens t ON t.id=s.token_id
-            WHERE s.host_id=:host AND t.token_prefix <> 'org-agent'
-        """), {"host": host}).all()
-        for tid, hlimit in local:
+        for tid, hlimit in host_peers(db, host, standalone_schema=schema):
             if (schema, tid) not in shared_source_tokens:
                 ids[schema].add(tid)
                 if hlimit:

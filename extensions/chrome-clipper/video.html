@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>视频归档 · Convault</title>
+  <link rel="stylesheet" href="popup.css" />
+  <link rel="stylesheet" href="video.css" />
+</head>
+<body>
+  <header class="brand"><img src="icons/icon32.png" width="24" height="24" alt="" />Convault 剪藏</header>
+  <main>
+    <h1>保存视频和帖子</h1>
+    <div class="source">
+      <strong id="title"></strong>
+      <div class="row"><span id="target"></span><a id="source" target="_blank" rel="noreferrer">查看原帖 ↗</a></div>
+    </div>
+    <fieldset id="editor" disabled>
+      <div id="videos" class="card"></div>
+      <div class="row" id="drive">
+        <span id="account"></span>
+        <a id="drive-settings" href="settings.html#drive" target="_blank" rel="noopener">前往设置 ↗</a>
+      </div>
+      <p id="consent">仅归档你有权保存的视频，完成前请保持此页打开。</p>
+    </fieldset>
+    <footer class="clip-footer">
+      <div id="clip-status" class="msg hidden" role="status"></div>
+      <button type="button" class="btn primary" id="btn-clip" disabled>保存至 Drive 并剪藏帖子</button>
+      <div id="clip-done" class="done-bar hidden">
+        <span>已归档到 Convault</span>
+        <a id="open-conv-link" href="#" target="_blank" rel="noreferrer">打开会话 ↗</a>
+      </div>
+    </footer>
+  </main>
+  <template id="video-template">
+    <section class="video-row">
+      <div class="row"><strong class="file-name"></strong><a class="original" target="_blank" rel="noreferrer">查看来源 ↗</a></div>
+      <select aria-label="视频来源">
+        <option value="direct">直接下载</option>
+        <option value="file">选择本地 MP4</option>
+        <option value="link">使用 Drive 链接</option>
+        <option value="skip">仅保留原帖链接</option>
+      </select>
+
+      <p class="no-direct hidden">此页未提供可直接下载的 MP4。可选择本地文件或已有的 Drive 链接。
+        <button type="button" class="skip-video">仅保留原帖链接</button>
+      </p>
+      <input type="file" accept="video/mp4,.mp4" aria-label="选择 MP4" class="hidden" />
+      <input type="url" placeholder="https://drive.google.com/file/d/…/view" aria-label="已有的网盘链接" class="hidden" />
+      <div class="progress" role="status"></div>
+    </section>
+  </template>
+  <script src="drive.js"></script>
+  <script src="x-media.js"></script>
+  <script src="video.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

@@ -77,6 +77,9 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
         assert.deepEqual(req.postDataJSON(), { duration_mode: 'limit', duration_unit: 'day', duration_value: 7 });
         participants[0].expires_at = agents[0].spaces[0].expires_at = deadline;
         return route.fulfill({ json: { ok: true, expires_at: deadline } });
+      } else if (req.method() === 'PATCH' && req.postDataJSON().policy) {
+        assert.deepEqual(req.postDataJSON(), { policy: { workspace_role: '核对数据来源' } });
+        participants[0].policy = agents[0].spaces[0].policy = req.postDataJSON().policy;
       } else if (req.method() === 'PATCH') agents[0].spaces[0].accepting_work = req.postDataJSON().accepting_work;
       else if (req.method() === 'DELETE') { agents[0].spaces = []; participants.length = 0; }
       await route.fulfill({ status: req.method() === 'POST' ? 201 : 200, json: { items: participants } });
@@ -137,10 +140,14 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
     assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     await issue.click();
     await panel.getByText('管理智能体', { exact: true }).click();
+    await panel.getByPlaceholder('例如，核对数据来源，标出待确认的差异').fill('核对数据来源');
+    await panel.getByRole('button', { name: '保存职责' }).click();
+    await panel.getByText('此空间的职责 · 核对数据来源', { exact: true }).waitFor();
     await panel.getByRole('button', { name: '退出空间', exact: true }).waitFor();
     await panel.getByRole('link', { name: '管理我的智能体' }).click();
     await page.getByRole('button', { name: '暂停此空间接活' }).click({ timeout: 10000 }).catch(async e => { console.error(page.url(), agents, errors, await page.locator('body').innerText()); throw e; });
     await page.getByRole('button', { name: '恢复此空间接活' }).waitFor();
+    assert.equal(await page.locator('.agent-space').getByPlaceholder('例如，核对数据来源，标出待确认的差异').inputValue(), '核对数据来源');
     await page.getByText('关注与待处理变化', { exact: true }).click();
     await page.getByRole('button', { name: '标记已读' }).click();
     await page.getByText('没有待处理变化', { exact: true }).waitFor();

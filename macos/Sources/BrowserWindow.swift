@@ -24,7 +24,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
         self.retryURL = server.url
         self.files = BrowserFiles(isTrustedURL: server.contains)
         configuration.userContentController.addUserScript(WKUserScript(
-            source: "window.__convaultNativeOffice = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            source: "window.__convaultNativeOffice = true; window.__convaultReturnCopy = true;", injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: configuration)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 800),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
@@ -142,8 +142,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
     }
 
     private func externalLink(_ action: WKNavigationAction) {
+        guard action.sourceFrame.isMainFrame else { return }
         if let url = action.request.url, LocalOfficeRequest.handles(url) {
-            guard action.sourceFrame.isMainFrame, trusts(action.sourceFrame.securityOrigin),
+            guard trusts(action.sourceFrame.securityOrigin),
                   let current = webView.url, server.contains(current), let window else { return }
             guard let request = LocalOfficeRequest(url, server: server) else {
                 let alert = NSAlert()
@@ -166,12 +167,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = action.request.url else { decisionHandler(.cancel); return }
+        if !action.sourceFrame.isMainFrame {
+            let local = url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc"
+            decisionHandler(action.targetFrame?.isMainFrame == false && local ? .allow : .cancel)
+            return
+        }
         if action.shouldPerformDownload {
             decisionHandler(files.accepts(url) && trusts(action.sourceFrame.securityOrigin) ? .download : .cancel)
         } else if server.contains(url) {
             if action.targetFrame?.isMainFrame == true { retryURL = url }
             decisionHandler(.allow)
-        } else if action.targetFrame?.isMainFrame == false && (url.absoluteString == "about:blank" || files.accepts(url)) {
+        } else if action.targetFrame?.isMainFrame == false && (url.absoluteString == "about:blank" || url.absoluteString == "about:srcdoc" || files.accepts(url)) {
             decisionHandler(.allow)
         } else {
             decisionHandler(.cancel)
@@ -185,7 +191,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                  decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
         guard let url = response.response.url,
-              files.accepts(url) || (!response.isForMainFrame && url.absoluteString == "about:blank")
+              files.accepts(url) || (!response.isForMainFrame && ["about:blank", "about:srcdoc"].contains(url.absoluteString))
         else { decisionHandler(.cancel); return }
         if let http = response.response as? HTTPURLResponse {
             if response.isForMainFrame && http.statusCode >= 500 {
@@ -233,7 +239,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-        guard action.targetFrame == nil, let url = action.request.url, server.contains(url),
+        guard action.sourceFrame.isMainFrame, action.targetFrame == nil, let url = action.request.url, server.contains(url),
               trusts(action.sourceFrame.securityOrigin) else {
             externalLink(action)
             return nil
@@ -252,7 +258,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
-        files.openPanel(webView, parameters: parameters, frame: frame, completion: completionHandler)
+        guard frame.isMainFrame, trusts(frame.securityOrigin) else { completionHandler(nil); return }
+        if parameters.allowsMultipleSelection || parameters.allowsDirectories {
+            files.openPanel(webView, parameters: parameters, frame: frame, completion: completionHandler)
+            return
+        }
+        webView.evaluateJavaScript("document.querySelector('input[data-cv-return]')?.dataset.cvReturn") { [weak self] value, _ in
+            guard let self else { completionHandler(nil); return }
+            let folder = (value as? String).flatMap { LocalOfficeFiles.suggestedDirectory(server: self.server, key: $0) }
+            self.files.openPanel(webView, parameters: parameters, frame: frame, directory: folder,
+                                 completion: completionHandler)
+        }
     }
     func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
         files.attach(download)

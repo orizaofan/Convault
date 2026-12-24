@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 const BASE=process.env.BASE_URL ?? 'http://127.0.0.1:18809';
 const browser=await ({chromium,webkit}[process.env.BROWSER ?? 'chromium']).launch();
-const ctx=await browser.newContext({viewport:{width:1440,height:950},locale:"zh-CN"});
+// Keep WebKit's service worker from bypassing the synthetic phase routes below.
+const ctx=await browser.newContext({viewport:{width:1440,height:950},locale:"zh-CN",serviceWorkers:'block'});
 const page=await ctx.newPage();
 const errors=[]; page.on('pageerror',e=>errors.push(e.message));
 await page.goto(BASE);
@@ -43,7 +44,7 @@ try {
   if(detailHold)await new Promise(r=>detailReleases.push(r));
   await route.fulfill({json:{...original,work_item:current}});
  });
- const header='.conv-header .conv-avatar svg.character',row=`.sidebar a[href="#/c/${cid}"] svg.character`,detail='.work-sub svg.character';
+ const header='.conv-header .conv-avatar svg.character',row=`.sidebar a[href="#/c/${cid}"] svg.character`,detail='.work-title-row svg.character';
  const setPhase=([code,status,state,label])=>{current={...original.work_item,status,updated_at:new Date(Date.now()+ ++n*1000).toISOString(),outstanding_inputs:code==='additions_pending'?1:0,phase:{code,new_result:code==='result_new',outstanding_inputs:code==='additions_pending'?1:0}};return {code,state,label}};
  setPhase(phases[0]);await page.evaluate(h=>{location.hash=h},`/c/${cid}/w/${wid}`);
  const tick=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
@@ -65,9 +66,12 @@ try {
   if(code==='cancelled') await cancelled.click();
   await page.locator(`.work-row svg[data-state="${state}"]`).waitFor();
   await page.locator('.work-row',{hasText:'Phase matrix'}).click();await check(state,label);
-  if(code.startsWith('waiting_')&&(code==='waiting_claim'||code==='waiting_capacity'))assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-mark`).count(),0);
+  if(code.startsWith('waiting_')&&(code==='waiting_claim'||code==='waiting_capacity'))assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-pill .task-orbit path`).count(),0);
   await page.locator('.sidebar .list-tabs').getByRole('button',{name:'任务',exact:true}).click();
   await page.locator(`.sidebar .work-item-row[href="#/c/${cid}/w/${wid}"] svg[data-state="${state}"]`).waitFor();
+  const mark=page.locator(`.sidebar .work-item-row[href="#/c/${cid}/w/${wid}"] .task-progress`);
+  if(code==='delivered') assert.equal(await mark.count(),0,'read history is quiet');
+  if(code==='result_new' || code==='additions_pending') await mark.waitFor();
   await page.locator('.sidebar .list-tabs').getByRole('button',{name:'会话',exact:true}).click();
   await page.getByRole('button',{name:'返回任务列表',exact:true}).click();
   if(code==='cancelled') await cancelled.click();
@@ -101,6 +105,7 @@ try {
  original.latest_result={...original.latest_result,seq:2,message_id:'msg-mock-r2',text:'Mock Round 2',round:2};original.results.push(original.latest_result);
  detailHold=false;for(const r of detailReleases)r();
  await page.getByText('Mock Round 2',{exact:true}).first().waitFor();await check('idle','已交付');
+ assert.equal(await page.locator('.work-sec[aria-label="最新结果"] h5 .tag').count(),0,'read result loses the new label');
  assert(seenIds.length>0 && seenIds.every(x=>x==='msg-mock-r2'));console.log('[MOCKED] PASS only the displayed new result is marked seen');
  // A task can be created and completed between two polls of an already-open conversation.
  await page.getByRole('button',{name:'关闭任务面板',exact:true}).click();

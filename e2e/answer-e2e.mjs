@@ -122,6 +122,8 @@ try {
   await shot(page, "answer-3-superseded");
   await bar.getByRole("button", { name: /Reply to question #\d+ instead/ }).click();
   await bar.getByText("Which time zone?").waitFor();
+  assert((await box.inputValue()) === `Friday ${STAMP}`, "rechecking the replacement keeps the draft");
+  assert((await answers(w1)).length === before, "switching questions never submits the old draft");
   await box.fill(`UTC+8 ${STAMP}`);
   await page.getByRole("button", { name: "Send answer" }).click();
   await bar.waitFor({ state: "detached" });
@@ -157,7 +159,7 @@ try {
   // (a) Nothing reaches the server: kept, nothing saved.
   await page.route("**/api/work-items/*/inputs", (route) => route.abort("connectionreset"));
   await page.getByRole("button", { name: "Send answer" }).click();
-  await page.getByText(/The answer was not delivered/).waitFor();
+  await page.getByText(/Answer unconfirmed/).waitFor();
   assert((await box.inputValue()) === merged && (await bar.count()) && (await answers(w2)).length === 0, "failed: text and binding kept, nothing saved");
   await page.unroute("**/api/work-items/*/inputs");
   // (b) The server saves it but the response is lost: the retry (same key) returns that answer, no second one.
@@ -169,7 +171,7 @@ try {
     await route.abort("connectionreset"); // the page never hears back
   });
   await page.getByRole("button", { name: "Send answer" }).click();
-  await page.getByText(/The answer was not delivered/).waitFor();
+  await page.getByText(/Answer unconfirmed/).waitFor();
   assert((await answers(w2)).length === 1 && (await box.inputValue()) === merged, "saved on the server; the page still holds the text");
   await page.getByRole("button", { name: "Send answer" }).click();
   await bar.waitFor({ state: "detached" });

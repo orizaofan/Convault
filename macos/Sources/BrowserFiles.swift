@@ -19,8 +19,11 @@ final class DownloadDestination {
             if let original, original[.type] as? FileAttributeType != .typeRegular {
                 throw CocoaError(.fileWriteInvalidFileName)
             }
+            // Foundation can create an empty placeholder at a missing "appropriateFor"
+            // URL. Ask for the same volume using the existing directory in that case.
+            let existing = original == nil ? selected.deletingLastPathComponent() : selected
             scratch = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
-                                      appropriateFor: selected, create: true)
+                                      appropriateFor: existing, create: true)
             incoming = scratch.appendingPathComponent(selected.lastPathComponent)
         } catch {
             if scoped { selected.stopAccessingSecurityScopedResource() }
@@ -104,7 +107,7 @@ final class BrowserFiles: NSObject, WKDownloadDelegate {
         return isTrustedURL(url)
     }
 
-    func openPanel(_ webView: WKWebView, parameters: WKOpenPanelParameters, frame: WKFrameInfo,
+    func openPanel(_ webView: WKWebView, parameters: WKOpenPanelParameters, frame: WKFrameInfo, directory: URL? = nil,
                    completion: @escaping ([URL]?) -> Void) {
         let origin = frame.securityOrigin
         var source = URLComponents()
@@ -117,6 +120,7 @@ final class BrowserFiles: NSObject, WKDownloadDelegate {
             return
         }
         let panel = NSOpenPanel()
+        if let directory { panel.directoryURL = directory }
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.canChooseFiles = !parameters.allowsDirectories

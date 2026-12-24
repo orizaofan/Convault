@@ -14,10 +14,13 @@ plutil -lint "$app/Contents/Info.plist"
 minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")
 for arch in arm64 x86_64; do
   xcrun --sdk macosx swiftc -O -whole-module-optimization -target "$arch-apple-macos$minimum" \
-    "$root"/macos/Sources/*.swift -o "$stage/Convault-$arch"
+    "$root"/macos/Sources/*.swift \
+    "$root"/ios/Shared/{CaptureAccess,Incoming,CaptureModel,TransferStore,TransferDelivery,Relay,RelayPairing}.swift -o "$stage/Convault-$arch"
 done
 lipo -create "$stage/Convault-arm64" "$stage/Convault-x86_64" -output "$app/Contents/MacOS/Convault"
-lipo "$app/Contents/MacOS/Convault" -verify_arch arm64 x86_64
+for arch in arm64 x86_64; do
+  lipo "$app/Contents/MacOS/Convault" -verify_arch "$arch"
+done
 xcrun --sdk macosx swift "$root/macos/make-icon.swift" "$root/frontend/public/icon-512.png" "$stage/Convault.iconset"
 iconutil -c icns "$stage/Convault.iconset" -o "$app/Contents/Resources/Convault.icns"
 

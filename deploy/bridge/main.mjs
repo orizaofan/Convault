@@ -80,6 +80,26 @@ async function startLegacy(entry) {
 }
 
 async function main() {
+  const tasks = process.argv.indexOf('--tasks');
+  if (tasks >= 0) {
+    const { startTaskRunner } = await import('./task-runner.mjs');
+    const stateDir = fs.realpathSync(process.argv[tasks+1]);
+    const check = process.argv.includes('--check');
+    const unlock = check ? () => {} : acquireLock(stateDir);
+    try {
+      const runner = await startTaskRunner(stateDir, check);
+      if (!runner) return;
+      let stopping = false;
+      const stop = async () => {
+        if (stopping) return;
+        stopping = true;
+        try { await runner.stop(); } finally { unlock(); }
+      };
+      process.on('SIGTERM', stop);
+      process.on('SIGINT', stop);
+    } catch (error) { unlock(); throw error; }
+    return;
+  }
   const config = JSON.parse(fs.readFileSync(path.join(dir, 'config.json'), 'utf8'));
   const entries = [];
   for (const item of config.legacy) {

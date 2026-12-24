@@ -54,7 +54,8 @@ export function collectDispatches(messages: Message[], items: WorkSummary[]) {
   return batches;
 }
 
-export default function DispatchCard({ batch, expanded, onToggle, onOpen }: {
+export default function DispatchCard({ batch, expanded, onToggle, onOpen, readOnly }: {
+  readOnly?: boolean;
   batch: Dispatch;
   expanded: boolean;
   onToggle: () => void;
@@ -83,7 +84,7 @@ export default function DispatchCard({ batch, expanded, onToggle, onOpen }: {
             <bdi title={item.executor?.name ?? undefined}>{item.executor?.name || tr("未指定执行者")}</bdi>
           </span>
           <span className="dispatch-title" title={item.title}>{item.title}</span>
-          <PhaseChip w={item} />
+          <PhaseChip w={item} readOnly={readOnly} />
         </button>
       ))}
       <footer>

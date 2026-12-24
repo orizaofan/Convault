@@ -165,7 +165,7 @@ export async function toggleDesktopNotify(): Promise<{ enabled: boolean; denied:
   return { enabled: false, denied: perm === "denied" };
 }
 
-export function notifyDesktop(title: string, body: string, hash?: string): void {
+export function notifyDesktop(title: string, body: string, hash?: string): Notification | undefined {
   if (!document.hidden || !desktopNotifyEnabled()) return;
   try {
     const n = new Notification(title, { body, icon: `${import.meta.env.BASE_URL}icon-192.png`, tag: "convault-attention" });
@@ -174,6 +174,7 @@ export function notifyDesktop(title: string, body: string, hash?: string): void 
       if (hash) window.location.hash = hash;
       n.close();
     };
+    return n;
   } catch {
     /* ignore browser restriction */
   }

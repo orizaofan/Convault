@@ -5,6 +5,7 @@ is marked out of date when the records move on; deleted sources erase what cited
 from __future__ import annotations
 
 import hashlib
+import json
 from datetime import datetime, timedelta, timezone
 
 from app.db import session_scope
@@ -77,6 +78,17 @@ def test_fresh_agent_continues_from_the_latest_result(client, anon):
     note_v = r["handoff_note"]
     assert note_v["current"] is False and "added after it was written" in note_v["out_of_date_because"][0]
     assert note_v["suggestions"] == [{"text": "可以试 12fps"}] and note_v["written_by"]["token_name"] == "Codex 笔记本"
+    compact = tool(anon, ex_b, "claim_work_item", work_item_id=wid, idempotency_key="rs-key-0009",
+                   context_mode="focused")
+    assert compact["replayed"] and compact["lease_token"] == cl["lease_token"]
+    ctx = compact["context"]
+    assert len(json.dumps(ctx)) < len(json.dumps(cl["context"]))
+    assert ctx["focus"]["latest_input"]["preview"] == "保留原来的配色，不要改。"
+    assert ctx["resume"]["handoff_note"] == note_v
+    assert not {"runs", "history", "results"} & ctx.keys()
+    for field in ("instructions", "materials", "current_run", "latest_result"):
+        assert ctx[field] == cl["context"][field]
+    assert tool(anon, ex_b, "get_work_item", work_item_id=wid)["results"] == cl["context"]["results"]
     # Materials are references: the fresh agent downloads the originals by id, nothing is re-uploaded.
     got = tool(anon, ex_b, "get_attachment", attachment_id=v1_id)
     assert got["sha256"] == hashlib.sha256(v1).hexdigest()

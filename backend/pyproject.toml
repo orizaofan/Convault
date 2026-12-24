@@ -19,6 +19,8 @@ dependencies = [
   "psutil>=7.2; sys_platform == 'darwin'",  # decoder memory supervision on macOS
   "google-auth>=2.30",
   "requests>=2.32",
+  "httpx2[http2]>=2.16,<3",
+  "pyjwt[crypto]>=2.10,<3",
   "oss2>=2.19",
   "boto3>=1.35",
   # content index (services/content_index.py): local text extraction and OCR, no network

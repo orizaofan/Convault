@@ -49,7 +49,13 @@ export function broadcastAuthChange(kind: "login" | "logout", userId: number | n
 export function clearUserBrowserStorage(): void {
   if (activeUserId == null) return;
   try {
-    const prefixes = ["convault.draft.", "convault.upload.", "convault.context-open."];
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith(`convault.collection.u${activeUserId}.`) ||
+          key.startsWith(`convault.board.u${activeUserId}.`) || key.startsWith(`convault.visits.u${activeUserId}.`)) sessionStorage.removeItem(key);
+    }
+  } catch { /* Session storage may be unavailable. */ }
+  try {
+    const prefixes = ["convault.draft.", "convault.upload.", "convault.context-open.", "convault.reading."];
     const currentPrefixes = prefixes.map((p) => `${p}u${activeUserId}.`);
     for (const key of Object.keys(localStorage)) {
       const matchCurrent = currentPrefixes.some((p) => key.startsWith(p));

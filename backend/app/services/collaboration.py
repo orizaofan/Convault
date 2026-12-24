@@ -9,9 +9,9 @@ from sqlalchemy import select
 from .. import clock
 from ..db import session_scope
 from ..events import publish_event
-from ..models import Attachment, Message, SpaceMember, User, WorkItem, WorkLink, WorkRun
+from ..models import Message, SpaceMember, User, WorkItem, WorkLink, WorkRun
 from ..security.permissions import PermissionDenied
-from . import work, work_links
+from . import review_sources, work, work_links
 from .conversations import Invalid, iso
 from .recorder import reserve_web_write
 
@@ -46,24 +46,15 @@ def _summary(db, w):
     return candidate if candidate and candidate.collaboration and candidate.conversation_id == w.conversation_id else None
 
 
-def evidence(db, w):
+def evidence(db, w, *, changes=None):
     result = db.get(Message, w.latest_result_message_id) if w.latest_result_message_id else None
     run = db.scalar(select(WorkRun).where(WorkRun.work_item_id == w.id,
         WorkRun.result_message_id == w.latest_result_message_id)) if result else None
     basis = work_links.run_basis(db, run) if run else []
-    input_messages = list(db.scalars(select(Message).where(
-        Message.work_item_id == w.id, Message.work['kind'].astext.in_(work.INPUT_KINDS)).order_by(Message.seq)))
-    inputs = [[m.id, work_links.fingerprint(m)] for m in input_messages]
-    material_ids = sorted({ref['id'] for m in input_messages for ref in (m.work or {}).get('refs', [])})
-    materials = []
-    for mid in material_ids:
-        if mid.startswith('att_'):
-            a = db.get(Attachment, mid)
-            materials.append([mid, [a.sha256, a.status] if a else None])
-        else:
-            materials.append([mid, work_links.fingerprint(db.get(Message, mid))])
-    # Include current dependency fingerprints, so a stale page cannot approve changed source material.
+    before = (w.collaboration or {}).get('review_sources')
     current = work_links.snapshot(db, w)
+    input_messages, materials, now = review_sources.load(db, w, current if before else None)
+    inputs = [[m.id, work_links.fingerprint(m)] for m in input_messages]
     payload = [w.latest_result_message_id, work_links.fingerprint(result), inputs, materials,
                basis, current, (w.collaboration or {}).get('omissions', [])]
     digest = hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest()
@@ -72,6 +63,14 @@ def evidence(db, w):
     stale = bool(w.latest_result_message_id) and (
         any(x['stale'] for x in basis) or any(x['blocked'] for x in current)
     )
+    if before:
+        if result:
+            now[result.id] = review_sources.message_row(result, 'summary')
+        differences = review_sources.changes(before, now)
+        if changes is not None:
+            changes.extend(differences)
+        # A source edited between claim and delivery invalidates even a freshly submitted result.
+        stale = stale or bool(differences)
     return digest, stale, basis
 
 
@@ -80,7 +79,8 @@ def describe(db, w, p=None):
     if final is None:
         return None
     cfg = final.collaboration
-    digest, stale, basis = evidence(db, final)
+    changes = []
+    digest, stale, basis = evidence(db, final, changes=changes)
     stale = stale or bool(final.latest_result_message_id and cfg.get('result_evidence') and cfg['result_evidence'] != digest)
     records = cfg.get('confirmations', [])
     accepted = next((x for x in reversed(records) if x['evidence'] == digest and x['user_id'] == cfg['reviewer_user_id']), None)
@@ -90,6 +90,8 @@ def describe(db, w, p=None):
     branches = [work.summary(db, branch) for bid in cfg['branch_ids']
                 if (branch := db.get(WorkItem, bid)) and branch.conversation_id == w.conversation_id]
     return {
+        'allow_rework': cfg.get('allow_rework'), 'rework': cfg.get('rework'),
+        **({'changes': changes, 'revision_request': _revision_request(db, final)} if p and p.kind == 'user' else {}),
         'planning': bool(cfg.get('planning')), 'candidates': cfg.get('candidates', []),
         'summary_work_item_id': final.id, 'summary_title': final.title,
         'reviewer_user_id': cfg['reviewer_user_id'], 'reviewer_name': cfg['reviewer_name'],
@@ -108,7 +110,7 @@ def describe(db, w, p=None):
 
 def create(settings, p, *, conversation_id, client_message_id, title, instructions, material_ids,
            branches, summary_executor_token_id, summary_instructions, reviewer_user_id=None, session=None,
-           grant_private=False, requirement_evidence=None, grant_access=True, caller_token_id=None):
+           grant_private=False, requirement_evidence=None, grant_access=True, caller_token_id=None, grant_token_ids=None):
     _human(p)
     uid = reviewer_user_id or p.user_id
     ids = [b['executor_token_id'] for b in branches]
@@ -117,6 +119,13 @@ def create(settings, p, *, conversation_id, client_message_id, title, instructio
     payload = dict(title=title, instructions=instructions, material_ids=material_ids, branches=branches,
                    summary_executor_token_id=summary_executor_token_id, summary_instructions=summary_instructions,
                    reviewer_user_id=uid, conversation_id=conversation_id, user_id=p.user_id)
+    grants = {summary_executor_token_id, *ids}
+    if grant_token_ids is not None:
+        if set(grant_token_ids) - grants:
+            raise Invalid('Grant recipients must be selected executors')
+        grants = set(grant_token_ids)
+        payload['grant_token_ids'] = sorted(grants)
+        payload['grant_private'] = grant_private
     if requirement_evidence:
         payload["requirement_evidence"] = requirement_evidence
     with (nullcontext(session) if session is not None else session_scope()) as db:
@@ -132,7 +141,8 @@ def create(settings, p, *, conversation_id, client_message_id, title, instructio
         final_data = work.create(settings, p, conversation_id=conversation_id, title=title,
             instructions=summary_instructions, objective=instructions, material_ids=material_ids,
             executor=summary_executor_token_id, session=db, suppress_wake=True, grant_private=grant_private,
-            requirement_evidence=requirement_evidence, grant_access=grant_access, caller_token_id=caller_token_id)
+            requirement_evidence=requirement_evidence, grant_access=grant_access and summary_executor_token_id in grants,
+            caller_token_id=caller_token_id)
         final = db.get(WorkItem, final_data['work_item']['work_item_id'])
         branch_ids = []
         for branch in branches:
@@ -140,7 +150,7 @@ def create(settings, p, *, conversation_id, client_message_id, title, instructio
                 instructions=instructions + '\n\n' + branch['instructions'], objective=instructions,
                 material_ids=material_ids, executor=branch['executor_token_id'], session=db,
                 grant_private=grant_private, requirement_evidence=requirement_evidence,
-                grant_access=grant_access, caller_token_id=caller_token_id)
+                grant_access=grant_access and branch['executor_token_id'] in grants, caller_token_id=caller_token_id)
             item = db.get(WorkItem, data['work_item']['work_item_id'])
             branch_ids.append(item.id)
             # Match ordinary parallel-work: only peer branches share a group.
@@ -248,3 +258,66 @@ def change_reviewer(settings, p, wid, reviewer_user_id):
                 from ..messaging.feishu_notify import work_notice
                 work_notice(db, w, 'review', f'{w.latest_result_message_id}:{reviewer_user_id}:{iso(w.updated_at)}')
         return describe(db, w, p)
+
+
+def _revision_request(db, final):
+    info = final.collaboration.get('revision_request')
+    if not info:
+        return None
+    message = db.get(Message, info['message_id'])
+    if message and message.conversation_id == final.conversation_id:
+        return dict(branch_id=info['branch_id'], seq=message.seq, reason=review_sources.excerpt(message.text))
+    return None
+
+
+def request_revision(settings, p, wid, *, client_message_id, result_message_id, evidence_token, branch_id, reason):
+    """Reopen the chosen delivery and its dependent synthesis in one transaction."""
+    from .webhooks import enqueue_wake
+
+    _human(p)
+    if not reason.strip():
+        raise Invalid('请说明修改原因 / A revision reason is required')
+    with session_scope() as db:
+        receipt = reserve_web_write(db, client_message_id, 'revise_delivery', dict(
+            task=wid, result=result_message_id, evidence=evidence_token, branch=branch_id, reason=reason, user=p.user_id))
+        final = work._item(db, None, wid, lock=True)
+        cfg = final.collaboration or {}
+        if not cfg or cfg.get('planning') or not p.allows(final.conversation_id):
+            raise Invalid('汇总任务不可用 / Synthesis task unavailable')
+        if receipt.result_id:
+            return describe(db, final, p)
+        branch = None
+        if branch_id:
+            if branch_id not in cfg['branch_ids'] or any(x['work_item_id'] == branch_id for x in cfg['omissions']):
+                raise Invalid('该分工不在此次汇总中 / Branch not used by this synthesis')
+            branch = work._item(db, None, branch_id, lock=True)
+            if (branch.conversation_id != final.conversation_id or branch.parallel_group_id != cfg.get('group_id', final.id)
+                    or not db.scalar(select(WorkLink.id).where(WorkLink.work_item_id == wid,
+                        WorkLink.source_work_item_id == branch.id, WorkLink.kind == 'depends_on'))):
+                raise Invalid('分工关系已变化 / Branch relationship changed')
+        conversation = work._conversation(db, None, final.conversation_id, lock=True)
+        if conversation.archived_at:
+            raise Invalid('请先恢复会话 / Restore this conversation first')
+        view = describe(db, final, p)
+        targets = [branch, final] if branch else [final]
+        if (final.latest_result_message_id != result_message_id or view['evidence'] != evidence_token
+                or any(t.status != 'completed' or not t.latest_result_message_id or not t.executor_token_id
+                       or work._outstanding(db, t) for t in targets)):
+            raise Invalid('成果或依据已变化，请重新核对。 / Result or evidence changed; review again.')
+        _, actor = work._actor(db, p, work.MANAGE_WORK)
+        for target in targets:
+            instructions = reason.strip()
+            if branch and target is final:
+                instructions = f'请在「{branch.title}」修订后更新汇总，保留其余交付。\n{instructions}'
+            msg = work._post(db, settings, target, None, 'follow_up', instructions)
+            held = work._resume_with_input(db, settings, p, target, actor, msg, instructions, [])
+            if target is targets[0]:
+                final.collaboration = {**cfg, 'revision_request': dict(branch_id=branch_id, message_id=msg.id)}
+                receipt.result_id = msg.id
+            db.flush()
+            publish_event(db, 'work', target.conversation_id, work_item_id=target.id, action='continued')
+            # The existing dependency wake path handles the synthesis once its source delivers.
+            if not held and not work_links.problem(db, target):
+                enqueue_wake(db, target.executor_token_id, 'work_answered', conversation_id=target.conversation_id,
+                             work_item_id=target.id, work_title=target.title)
+        return describe(db, final, p)

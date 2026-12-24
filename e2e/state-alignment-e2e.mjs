@@ -31,7 +31,7 @@ let row;
 const navigate=async(path)=>{await page.evaluate(h=>{location.hash=h},path);};
 const wait=async(fn,args,timeout=25000)=>page.waitForFunction(fn,args,{timeout});
 const state=async(expected,label,detail)=>{
- await wait(({header,row,expected,detail})=>[header,row,...(detail?['.work-sub svg.character']:[])].every(s=>document.querySelector(s)?.getAttribute('data-state')===(s==='.work-sub svg.character'?detail:expected)),{header,row,expected,detail});
+ await wait(({header,row,expected,detail})=>[header,row,...(detail?['.work-title-row svg.character']:[])].every(s=>document.querySelector(s)?.getAttribute('data-state')===(s==='.work-title-row svg.character'?detail:expected)),{header,row,expected,detail});
  if(label) assert((await page.locator(row).locator('..').locator('..').textContent()).includes(label),`sidebar label ${label}`);
  console.log('PASS',expected,label??'',detail?`detail=${detail}`:'');
 };
@@ -55,7 +55,7 @@ try {
  await navigate(`/c/${cid}`); await state('alert','未指定执行者');
  await api('POST',`/api/work-items/${wa}/continue`,{executor_token_id:a.id});
  await state('eclipse','待领取');
- assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-mark`).count(),0);
+ assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-pill .task-orbit path`).count(),0);
  let ra=await claim(a,wa); await state('orbit','进行中');
  await navigate(`/c/${cid}/w/${wa}`); await state('orbit','进行中','orbit');
  await mcp(a,'request_user_input',{run_id:ra,question:'Which date? '+stamp,idempotency_key:key()});
@@ -85,16 +85,22 @@ try {
  await api('DELETE',`/api/tokens/${b.id}`);await expectPhase(wb,'executor_revoked');
  await state('alert','执行者已失去权限','orbit');
  await api('POST',`/api/work-items/${wb}/cancel`,{});await state('orbit','进行中','orbit');
- await page.getByRole('button',{name:'关闭任务面板',exact:true}).click(); // do not auto-mark the next result seen
- await page.locator('.work-panel').waitFor({state:'hidden'});
+ // Stay in the task list so the chat reader cannot consume the remote-read fixture.
+ await page.getByRole('button',{name:'返回任务列表',exact:true}).click();
+ const mainRow=page.locator('.work-row',{hasText:'Main '+stamp});
+ await mainRow.waitFor();
  await page.evaluate(({header,row})=>{window.stateEvents=[];const record=()=>window.stateEvents.push({at:performance.now(),h:document.querySelector(header)?.dataset.state,r:document.querySelector(row)?.dataset.state});new MutationObserver(record).observe(document.querySelector('.layout'),{subtree:true,attributes:true,attributeFilter:['data-state']});record();},{header,row});
  const first=await submit(a,ra);await expectPhase(wa,'result_new');
  await wait(()=>window.stateEvents.some(x=>x.h==='burst'&&x.r==='burst'));
  await state('notify','新结果');
- // Reading from another client must clear a completed task's unread state without navigation.
+ // Check the reader's live event before the periodic fallback poll can mask regressions.
+ const seenAt=performance.now();
  await api('POST',`/api/work-items/${wa}/seen`,{result_message_id:first.result_message_id});
  await state('idle');
- console.log('PASS remote result-seen reaches all active surfaces');
+ await mainRow.locator('.task-progress').waitFor({state:'detached'});
+ const elapsed=performance.now()-seenAt;
+ assert(elapsed<5000, 'seen event should arrive before the fallback poll');
+ console.log('PASS remote result-seen reaches all active surfaces in', Math.round(elapsed), 'ms');
  await api('POST',`/api/work-items/${wa}/inputs`,{kind:'follow_up',text:'Add chart'});
  await expectPhase(wa,'additions_pending');await state('doubt','补充待处理');
  await api('POST',`/api/work-items/${wa}/continue`,{});ra=await claim(a,wa);await state('orbit','进行中');
@@ -103,8 +109,15 @@ try {
  await wait(()=>window.stateEvents.some(x=>x.h==='burst'&&x.r==='burst'));
  await state('notify','新结果');
  console.log('PASS second result in same task produces a fresh completion gesture');
+ await page.getByRole('button',{name:'关闭任务面板',exact:true}).click();
+ await page.locator(`[data-msg-id="${second.result_message_id}"]`).scrollIntoViewIfNeeded();
+ await state('idle');
+ await expectPhase(wa,'delivered');
+ assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-pill`).count(),0);
  await page.locator('.work-toggle').click();
- await page.locator('.work-row',{hasText:'Main '+stamp}).click();
+ await mainRow.waitFor();
+ assert.equal(await mainRow.locator('.task-progress').count(),0);
+ await mainRow.click();
  await state('idle',null,'idle');
  assert.equal((await overview(wa)).work_item.latest_result_message_id,second.result_message_id);
  assert((await page.evaluate(()=>window.stateEvents)).every(x=>[x.h,x.r].every(s=>['idle','eclipse','orbit','thinking','binary','doubt','alert','notify','burst'].includes(s))),'no invented activity states');

@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+minimum=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' macos/Info.plist)
+compiler=(xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macos$minimum" -module-cache-path "${CLANG_MODULE_CACHE_PATH:-$tmp/cache}")
+"${compiler[@]}" -typecheck macos/Sources/*.swift \
+    ios/Shared/{CaptureAccess,Incoming,CaptureModel,TransferStore,TransferDelivery,Relay,RelayPairing}.swift
+echo 'PASS  macOS app typecheck'
+run_test() {
+    local name=$1
+    shift
+    "${compiler[@]}" "$@" "macos/Tests/$name.swift" -o "$tmp/$name"
+    "$tmp/$name"
+}
+run_test FileTransfers macos/Sources/BrowserFiles.swift
+run_test LocalOfficeChecks macos/Sources/{ServerLocation,DesktopSession,LocalOfficeFiles}.swift
+run_test TaskMenuChecks macos/Sources/{ServerLocation,DesktopSession,TaskMenu}.swift
+# BatchCaptureChecks runs with the shared iOS code in ios/check.sh.

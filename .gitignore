@@ -3,6 +3,7 @@
 __pycache__/
 *.pyc
 node_modules/
+/.remotion/chrome-headless-shell/
 frontend/dist/
 .env
 data/

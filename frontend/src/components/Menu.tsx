@@ -1,9 +1,14 @@
-import { KeyboardEvent, ReactNode, RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { KeyboardEvent, ReactNode, RefObject, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { tr } from "../i18n";
 import Icon, { type IconName } from "./Icon";
+import { usePhoneSwipe } from "../usePhoneSwipe";
+import { useMobileBack } from "./useMobileBack";
 
 export interface MenuItem {
   label: string;
+  /** Stable message action for the optional iPhone layout. Labels remain presentation only. */
+  phoneAction?: string;
   icon?: IconName;
   onSelect: () => void;
   danger?: boolean; // shown last, after a divider, in the danger colour
@@ -23,6 +28,8 @@ export default function Menu({
   placement = "below",
   triggerClassName = "icon-btn menu-btn",
   triggerRef,
+  phoneMenu,
+  sheet = false,
 }: {
   label: string; // the button's accessible name, e.g. "会话操作"
   items: MenuItem[];
@@ -32,18 +39,42 @@ export default function Menu({
   placement?: "below" | "above"; // above: for a trigger at the bottom of the screen
   triggerClassName?: string;
   triggerRef?: RefObject<HTMLButtonElement>;
+  phoneMenu?: "message" | "account";
+  sheet?: boolean;
 }) {
+  const menuId = useId();
   const [open, setOpen] = useState(false);
   const ownRef = useRef<HTMLButtonElement>(null);
   const btn = triggerRef ?? ownRef;
   const menu = useRef<HTMLDivElement>(null);
   const layer = useRef<HTMLDivElement>(null);
 
+  function dismiss() {
+    setOpen(false);
+    btn.current?.focus({ preventScroll: true });
+  }
+  useMobileBack(open && sheet, dismiss, true);
+  const pull = usePhoneSwipe(label, open && sheet ? {
+    direction: "down", threshold: 64, travel: 108,
+    accept: el => el === layer.current || el.matches(".menu-grip"),
+    commit: dismiss,
+  } : null);
+
+  useLayoutEffect(() => {
+    if (!open || !btn.current) return;
+    // The trigger can scroll behind its own panel header/footer while still inside the viewport.
+    const visibility = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) setOpen(false);
+    });
+    visibility.observe(btn.current);
+    return () => visibility.disconnect();
+  }, [open, btn]);
+
   useLayoutEffect(() => {
     const anchor = btn.current;
     const popup = menu.current;
     const boundary = layer.current;
-    if (!open || !anchor || !popup || !boundary) return;
+    if (!open || sheet || !anchor || !popup || !boundary) return;
     const position = () => {
       const bounds = boundary.getBoundingClientRect();
       const trigger = anchor.getBoundingClientRect();
@@ -57,6 +88,22 @@ export default function Menu({
       style.minWidth = `${Math.min(bounds.width, Math.max(180, trigger.width))}px`;
       const height = popup.scrollHeight;
       const useAbove = placement === "above" ? height <= above || above >= below : height > below && above > below;
+      // A long desktop menu can fit beside the toolbar even when neither
+      // vertical gap is tall enough. Leave the toolbar itself clickable.
+      if (height > Math.max(above, below)) {
+        const toolbar = anchor.closest(".msg-actions")?.getBoundingClientRect();
+        if (toolbar) {
+          const width = popup.offsetWidth;
+          const right = toolbar.right + 6;
+          const left = toolbar.left - width - 6;
+          if (left >= bounds.left || right + width <= bounds.right) {
+            style.maxHeight = `${bounds.height}px`;
+            style.left = `${(left >= bounds.left ? left : right) - bounds.left}px`;
+            style.top = `${Math.max(0, Math.min(trigger.top - bounds.top, bounds.height - height))}px`;
+            return;
+          }
+        }
+      }
       style.maxHeight = `${Math.min(bounds.height, useAbove ? above : below)}px`;
       const size = popup.getBoundingClientRect();
       const left = (align === "start" ? trigger.left : trigger.right - size.width) - bounds.left;
@@ -65,31 +112,26 @@ export default function Menu({
       style.top = `${Math.max(0, Math.min(top, bounds.height - size.height))}px`;
     };
     position();
-    // The trigger can scroll behind its own panel header/footer while still inside the viewport.
-    const visibility = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) setOpen(false);
-    });
-    visibility.observe(anchor);
     const observer = new ResizeObserver(position);
     observer.observe(boundary);
     observer.observe(anchor);
     document.addEventListener("scroll", position, true);
     return () => {
       observer.disconnect();
-      visibility.disconnect();
       document.removeEventListener("scroll", position, true);
     };
-  }, [open, btn, align, placement]);
+  }, [open, btn, align, placement, sheet]);
 
   useEffect(() => {
     if (!open) return;
     menu.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+    if (sheet) return; // Dismiss on backdrop click, after the tap has finished.
     const away = (e: PointerEvent) => {
       if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
-  }, [open, btn]);
+  }, [open, btn, sheet]);
 
   function onKey(e: KeyboardEvent<HTMLDivElement>) {
     const list = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
@@ -97,11 +139,14 @@ export default function Menu({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      setOpen(false);
-      btn.current?.focus({ preventScroll: true });
+      dismiss();
     } else if (e.key === "Tab") {
-      setOpen(false);
-      btn.current?.focus({ preventScroll: true });
+      if (!sheet) return dismiss();
+      // Keep keyboard navigation on the sheet, including its separate Cancel button.
+      e.preventDefault();
+      const controls = [...e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")];
+      const current = controls.indexOf(document.activeElement as HTMLButtonElement);
+      controls[(current + (e.shiftKey ? -1 : 1) + controls.length) % controls.length]?.focus();
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       list[(i + (e.key === "ArrowDown" ? 1 : list.length - 1)) % list.length]?.focus();
@@ -118,12 +163,13 @@ export default function Menu({
     <button
       key={it.label}
       role="menuitem"
+      data-phone-action={it.phoneAction}
+      data-danger={it.danger || undefined}
       className={it.danger ? "danger" : ""}
       aria-label={it.ariaLabel}
       disabled={it.disabled}
       onClick={() => {
-        setOpen(false);
-        btn.current?.focus({ preventScroll: true }); // the action may move focus on (an editor, a dialog)
+        dismiss(); // the action may move focus on (an editor, a dialog)
         it.onSelect();
       }}
     >
@@ -137,6 +183,8 @@ export default function Menu({
         type="button"
         className={triggerClassName}
         onClick={() => setOpen((v) => !v)}
+        data-phone-action={phoneMenu}
+        aria-controls={open ? menuId : undefined}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={label}
@@ -145,12 +193,26 @@ export default function Menu({
         {children}
       </button>
       {open && createPortal(
-        <div className="menu-layer" ref={layer}>
-          <div className="menu" role="menu" aria-label={label} ref={menu} onKeyDown={onKey}>
+        <div className={sheet ? "menu-layer menu-sheet" : "menu-layer"} ref={layer}
+          onTouchStart={pull}
+          data-phone-part={sheet && phoneMenu === "message" ? "message-sheet" : undefined}
+          role={sheet ? "dialog" : undefined}
+          aria-modal={sheet || undefined}
+          aria-label={sheet ? label : undefined}
+          onKeyDown={onKey}
+          onClick={(event) => {
+            if (sheet && event.target === event.currentTarget) {
+              event.stopPropagation();
+              dismiss();
+            }
+          }}>
+          <div key={sheet ? "sheet" : "popup"} className="menu" role="menu" id={menuId} data-phone-menu={phoneMenu === "message" ? "1" : undefined} aria-label={label} ref={menu}>
+            {sheet && <span className="menu-grip" aria-hidden />}
             {safe.map(render)}
             {safe.length > 0 && danger.length > 0 && <div className="menu-sep" role="separator" />}
             {danger.map(render)}
           </div>
+          {sheet && <button type="button" className="menu-cancel" data-phone-action="cancel" onClick={dismiss}>{tr("取消")}</button>}
         </div>,
         document.getElementById("root")!,
       )}

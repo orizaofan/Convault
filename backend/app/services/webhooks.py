@@ -589,6 +589,8 @@ def _record_delivery(
             message_id=body_data.get("message_id"),
             summary={
                 "status": status,
+                # A delayed retry can finish after a new assignment to the same executor.
+                "occurred_at": body_data.get("occurred_at"),
                 **({"coalesced_count": body_data["coalesced_count"]} if body_data.get("coalesced_count") else {}),
             },
             emit_sse=bool(body_data.get("work_item_id")),

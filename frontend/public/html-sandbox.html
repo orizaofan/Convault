@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; worker-src 'none'; frame-src about:">
+<title>Convault · HTML</title>
+<style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style>
+<body>
+<script>
+  // Only a sandboxed shell can receive a document, once. The child never gets
+  // this port, a download URL, credentials, or access to a Convault API.
+  const launch = location.hash.slice(1);
+  if (self !== parent && self.origin === "null" && /^[a-f0-9]{32}$/.test(launch)) {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = event => {
+      channel.port1.close();
+      if (typeof event.data !== "string") return;
+      const frame = document.createElement("iframe");
+      frame.title = "HTML";
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.referrerPolicy = "no-referrer";
+      frame.srcdoc = event.data;
+      document.body.append(frame);
+    };
+    parent.postMessage("convault-html-ready-v2:" + launch, new URL(location.href).origin, [channel.port2]);
+  }
+</script>

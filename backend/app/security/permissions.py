@@ -47,8 +47,8 @@ SHARED_SPACE_TOOLS = frozenset({
     "get_attachment_upload", "complete_attachment_upload", "renew_upload_capability",
     "start_file_transfer", "continue_file_transfer", "get_file_transfer", "cancel_attachment_upload",
     "find_work_items", "get_work_item", "list_my_work", "report_executor_status", "assess_work_item",
-    "decline_work_item", "claim_work_item", "report_work_progress", "release_work_item", "write_handoff_note",
-    "request_user_input", "submit_work_result", "submit_collaboration_plan",
+    "decline_work_item", "claim_work_item", "read_work_history", "read_work_attachment", "report_work_progress", "release_work_item", "write_handoff_note",
+    "request_user_input", "submit_work_result", "submit_collaboration_plan", "return_branch_for_revision",
     "get_requirement_brief", "submit_requirement_brief_draft", "respond_requirement_brief",
 })
 

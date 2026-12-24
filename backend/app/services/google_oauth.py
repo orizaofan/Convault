@@ -7,7 +7,7 @@ Security invariants:
     short-lived (10 min), `HttpOnly`, `SameSite=Lax`, HMAC-SHA256-signed cookie keyed from
     `GOOGLE_CLIENT_SECRET`, preventing login CSRF and OAuth account-linking CSRF across workers.
   * Invite-only preserved: unknown Google `sub` values can register a new account ONLY when
-    redeeming a valid signup invitation (`cvr_...`) OR matching `GOOGLE_ALLOWED_EMAILS` /
+    redeeming a valid signup invitation (standalone or combined with project access) OR matching `GOOGLE_ALLOWED_EMAILS` /
     `GOOGLE_ALLOWED_DOMAINS` (with `email_verified=True`).
 """
 
@@ -32,8 +32,8 @@ from sqlalchemy.exc import IntegrityError
 from .. import clock
 from ..config import Settings
 from ..db import control_session, tenant_schema_for
-from ..models import SignupInvitation, User, new_tenant_key
-from ..security import constant_time_eq, hash_password, random_token, sha256_hex
+from ..models import User, new_tenant_key
+from ..security import constant_time_eq, hash_password, random_token
 from ..security.auth import app_origin
 from .avatars import sync_google_picture_best_effort
 from .conversations import Invalid, NotFound
@@ -42,7 +42,7 @@ from .users import (
     INVITE_SECRET_RE,
     USERNAME_RE,
     InviteGone,
-    _invite_state,
+    signup_invitation,
     _notify_provisioner,
     _wait_or_provision,
     preview_signup_invite,
@@ -386,24 +386,8 @@ def authenticate_or_register_google(
                 raise InviteGone("请使用管理员提供的注册邀请 / a signup invitation is required")
             quota: int | None = None
             if clean_invite:
-                if not INVITE_SECRET_RE.fullmatch(clean_invite):
-                    raise NotFound("注册邀请不存在 / signup invitation not found")
-                inv = db.scalar(
-                    select(SignupInvitation)
-                    .where(SignupInvitation.token_hash == sha256_hex(clean_invite))
-                    .with_for_update()
-                )
-                if inv is None:
-                    raise NotFound("注册邀请不存在 / signup invitation not found")
-                st_inv = _invite_state(inv)
-                if st_inv != "open":
-                    raise InviteGone(
-                        {
-                            "expired": "该注册邀请已过期 / invitation expired",
-                            "revoked": "该注册邀请已被撤销 / invitation revoked",
-                            "used": "该注册邀请已被使用完 / invitation used up",
-                        }[st_inv]
-                    )
+                inv = signup_invitation(db, clean_invite)
+                assert inv is not None
                 quota = inv.default_quota_bytes
                 inv.use_count += 1
             if quota is None:

@@ -1,0 +1,162 @@
+// Run against a disposable local project with the same accounts as live-board-e2e.
+import assert from "node:assert/strict";
+import { chromium, webkit } from "playwright";
+
+const { BASE_URL: base, BOARD_TEST_SPACE_ID: sid, ADMIN_PASSWORD, BOARD_MEMBER, BOARD_MEMBER_PASSWORD, SHOTS_DIR } = process.env;
+assert(sid && ADMIN_PASSWORD && BOARD_MEMBER && BOARD_MEMBER_PASSWORD);
+assert(["localhost", "127.0.0.1", "[::1]"].includes(new URL(base).hostname));
+const browsers = [], errors = [];
+const button = (p, name) => p.getByRole("button", {name, exact:true});
+const saved = p => p.locator(".drawing-status").filter({hasText:"已保存"}).waitFor();
+const share = p => button(p, "发送选区到对话");
+const shot = (p, label) => SHOTS_DIR && p.screenshot({animations:"disabled",path:SHOTS_DIR+"/"+label+".png"});
+
+async function login(engine, username, password, width) {
+  const browser = await engine.launch();
+  browsers.push(browser);
+  const p = await browser.newPage({ viewport:{width,height:860}, locale:"zh-CN",
+    isMobile:width<500, hasTouch:width<500, serviceWorkers:"block" });
+  p.setDefaultTimeout(9000);
+  p.on("pageerror", e => errors.push(e.message));
+  await p.goto(base);
+  await p.locator('input[autocomplete="username"]').fill(username);
+  await p.getByLabel("密码").fill(password);
+  await button(p,"登录").click();
+  await p.locator(".sidebar").waitFor();
+  return p;
+}
+
+async function draw(p, tool, x, y, w, h) {
+  const box = await p.locator(".drawing-stage canvas").last().boundingBox();
+  await p.locator('label:has([data-testid="toolbar-'+tool+'"])').first().click();
+  await p.mouse.move(box.x+x, box.y+y);
+  await p.mouse.down();
+  await p.mouse.move(box.x+x+w, box.y+y+h, {steps:12});
+  await p.mouse.up();
+  await share(p).waitFor();
+}
+
+let a, b, path, headers;
+try {
+  a = await login(chromium, process.env.ADMIN_USERNAME || "admin", ADMIN_PASSWORD, 1310);
+  b = await login(webkit, BOARD_MEMBER, BOARD_MEMBER_PASSWORD, Number(process.env.PHONE_WIDTH || 402));
+  headers = {"X-CSRF-Token":(await a.context().cookies(base)).find(c=>c.name.includes("cv_csrf")).value, "X-Convault-Space":sid};
+  const result = await a.request.post(base+"/api/conversations", {data:{title:"试点流程评审"},headers});
+  assert(result.ok());
+  const cid = (await result.json()).id;
+  path = base+"/api/conversations/"+cid;
+  const url = base+"/#/w/"+sid+"/c/"+cid;
+  await a.goto(url+"/boards");
+  await b.goto(url);
+  await saved(a);
+  await b.getByLabel("消息内容").waitFor();
+  if (await button(b,"稍后阅读").count()) await button(b,"稍后阅读").click();
+  await draw(a,"rectangle",302,180,183,114);
+  await saved(a);
+  await a.context().setOffline(true);
+  await a.getByText("正在连接白板…").waitFor();
+  await draw(a,"diamond",545,290,198,134);
+  await a.getByText("离线 · 1 项未同步").waitFor();
+  assert(await share(a).isDisabled());
+  await a.context().setOffline(false);
+  await saved(a);
+  await a.keyboard.press("Enter");
+  const label = a.locator(".drawing-stage textarea").first();
+  await label.fill("人工复核");
+  await label.press("Escape");
+  await share(a).waitFor();
+  await saved(a);
+  await shot(a,"selection-desktop");
+  await share(a).click();
+  const dialog = a.locator(".board-share");
+  await dialog.locator("img").waitFor();
+  await dialog.getByRole("textbox").fill("这里是否需要复核？");
+  await shot(a,"preview-desktop");
+  let dropped = false;
+  await a.route("**/api/conversations/"+cid+"/messages*", async route => {
+    if (route.request().method() !== "POST" || dropped) return route.continue();
+    dropped = true;
+    const res = await route.fetch();
+    assert.equal(res.status(),201);
+    await route.abort();
+  });
+  await button(dialog,"发送").click();
+  await button(dialog,"重试").click();
+  await button(a,"查看当前白板").waitFor();
+  await button(b,"查看当前白板").waitFor();
+  const messages = async () => (await (await a.request.get(path+"/messages",{headers})).json()).items;
+  const posts = await messages();
+  assert.equal(posts.length,1);
+  const post = posts[0];
+  assert.equal(post.board_snapshot.ids.length,2);
+  assert(post.board_snapshot.version > 2);
+  assert.equal(post.text,"这里是否需要复核？");
+  const image = post.attachments[0];
+  assert(image.image_width < 540 && image.image_width > 190);
+  const readImage = async () => (await a.request.get(base+"/api/attachments/"+image.id+"/content",{headers})).body();
+  const original = await readImage();
+  await b.locator(".thumb img").first().evaluate(img=>img.decode());
+  const draft = b.getByLabel("消息内容");
+  await draft.fill("草稿，稍后补充流程说明");
+  await draft.evaluate(el => el.setSelectionRange(3, 3));
+  await shot(b,"chat-phone");
+  await b.locator(".thumb").first().click();
+  await b.locator(".viewer img").first().waitFor();
+  await button(b,"关闭预览").click();
+  await button(b,"查看当前白板").click();
+  await saved(b);
+  await b.waitForTimeout(350);
+  await shot(b,"focus-phone");
+  await draw(b,"ellipse",150,509,115,78);
+  await saved(b);
+  await shot(b,"selection-phone");
+  await share(b).click();
+  const mobile = b.locator(".board-share");
+  await mobile.locator("img").waitFor();
+  await mobile.getByRole("textbox").fill("增加这一步");
+  await shot(b,"preview-phone");
+  await button(mobile,"发送").click();
+  await b.locator(".board-snapshot").nth(1).waitFor();
+  assert.equal(await draft.inputValue(),"草稿，稍后补充流程说明");
+  assert.equal(await draft.evaluate(el => el.selectionStart),3);
+  assert.deepEqual(await readImage(),original);
+  await a.reload();
+  await a.locator(".board-snapshot").nth(1).waitFor();
+  await shot(a,"chat-desktop");
+  assert.equal(await a.getByLabel("消息内容").inputValue(),"");
+  await button(a,"查看当前白板").first().click();
+  await saved(a);
+  await a.locator(".drawing-stage canvas").last().click({position:{x:500,y:360}});
+  await a.keyboard.press("ControlOrMeta+a");
+  await share(a).waitFor();
+  await share(a).click();
+  await dialog.locator("img").waitFor();
+  const peer = await login(chromium, BOARD_MEMBER, BOARD_MEMBER_PASSWORD, 1310);
+  await peer.goto(url+"/boards");
+  await saved(peer);
+  if (await button(peer,"稍后阅读").count()) await button(peer,"稍后阅读").click();
+  await peer.locator(".drawing-stage canvas").last().click({position:{x:500,y:370}});
+  await peer.keyboard.press("ControlOrMeta+a");
+  await share(peer).waitFor();
+  await peer.keyboard.press("Backspace");
+  await dialog.getByText("选区已变化，请取消后重新选择。").waitFor();
+  assert(await button(dialog,"发送").isDisabled());
+  await button(dialog,"取消").click();
+  await peer.close();
+  await a.getByText("和会话成员一起画").waitFor();
+  await saved(a);
+  await button(b,"查看当前白板").first().click();
+  await b.getByText("原选区已删除，正在显示当前白板。").waitFor();
+  assert.deepEqual(await readImage(),original);
+  assert.equal((await messages()).length,2);
+  assert.deepEqual(errors,[]);
+  console.log("PASS offline gate, selected shape with label, retry, live phone and desktop, invalidated preview, retained PNG and deleted selection");
+} catch (error) {
+  if (a) await shot(a,"failed-desktop");
+  if (b) await shot(b,"failed-phone");
+  console.error(errors);
+  throw error;
+} finally {
+  if (path) await a.request.delete(path,{headers});
+  for (const browser of browsers) await browser.close();
+}

@@ -16,6 +16,49 @@ from .test_agent_collaboration import setup as agent_setup, task
 from .test_steward import configure
 
 
+def test_poll_supplies_independent_claim_and_result_arguments(client, anon):
+    _, ex, cid, _, _ = setup(client, anon)
+    wid = task(client, cid, ex['id'])
+    # Two devices sharing one credential must not receive the same lease via replay.
+    a, b = [tool(anon, ex, 'list_my_work')['items'][0]['claim_work_item_args'] for _ in range(2)]
+    assert a['work_item_id'] == b['work_item_id'] == wid
+    assert a['idempotency_key'] != b['idempotency_key']
+    assert 'error' in tool(anon, ex, 'claim_work_item', work_item_id=wid)
+    assert 'error' in tool(anon, ex, 'claim_work_item', work_item_id=wid, idempotency_key='bad')
+    first = tool(anon, ex, 'claim_work_item', **a, fenced=True)
+    assert first['attempt'] == 1 and not first['replayed']
+    assert 'already in progress' in tool(anon, ex, 'claim_work_item', **b, fenced=True)['error']
+    assert 'claim_work_item_args' not in tool(anon, ex, 'list_my_work')['items'][0]
+    retry = tool(anon, ex, 'claim_work_item', **a, fenced=True)
+    submit = first['submit_work_result_args']
+    assert retry['replayed'] and retry['submit_work_result_args'] == submit
+    assert submit['run_id'] == first['run_id'] and submit['idempotency_key'] != a['idempotency_key']
+    assert 'error' in tool(anon, ex, 'submit_work_result', **submit, summary='完成')
+    result = dict(**submit, lease_token=first['lease_token'], summary='完成')
+    saved = tool(anon, ex, 'submit_work_result', **result)
+    replay = tool(anon, ex, 'submit_work_result', **result)
+    assert replay['result_message_id'] == saved['result_message_id']
+    assert 'error' in tool(anon, ex, 'submit_work_result', **dict(result, summary='不同内容'))
+    assert len(client.get(f'/api/work-items/{wid}').json()['runs']) == 1
+
+
+def test_poll_offers_fresh_arguments_after_expiry_in_project(client, anon):
+    token, _, sid, cid, headers, grant = agent_setup(client)
+    wid = task(client, cid, grant['token_id'], headers)
+    fake = clock.FakeClock()
+    clock.set_clock(fake)
+    item = tool(anon, token, 'list_my_work')['items'][0]
+    assert item['space_id'] == sid and item['claim_work_item_args']['work_item_id'] == wid
+    first = tool(anon, token, 'claim_work_item', **item['claim_work_item_args'], lease_seconds=60)
+    fake.advance(seconds=601)
+    next_item = tool(anon, token, 'list_my_work')['items'][0]
+    assert next_item['current_run']['lease_expired']
+    assert next_item['claim_work_item_args'] != item['claim_work_item_args']
+    second = tool(anon, token, 'claim_work_item', **next_item['claim_work_item_args'])
+    assert second['attempt'] == 2
+    assert first['submit_work_result_args']['idempotency_key'] != second['submit_work_result_args']['idempotency_key']
+
+
 def test_retry_keeps_running_job_lease_valid(client, anon):
     intake, ex, cid, _, _ = setup(client, anon)
     wid = task(client, cid, ex['id'])
@@ -182,3 +225,35 @@ def test_handoff_request_stops_a_job_that_ignores_it(monkeypatch, helper, tmp_pa
                nice=0, heartbeat_run_id='wr_demo', server='https://review.invalid', heartbeat_interval=5)
     assert result['outcome'] == 'handoff_requested' and result['exit_code'] == 75, result
     assert time.monotonic() - started < 20
+
+
+def test_cancel_between_preview_and_claim_creates_no_run(client, anon):
+    _, ex, cid, _, _ = setup(client, anon)
+    wid = task(client, cid, ex['id'])
+    item = tool(anon, ex, 'list_my_work')['items'][0]
+    assert client.post(f'/api/work-items/{wid}/cancel', json={'reason': '撤回'}).is_success
+    reply = tool(anon, ex, 'claim_work_item', **item['claim_work_item_args'],
+                 expected_updated_at=item['updated_at'], fenced=True)
+    assert reply['claimed'] is False and reply['reassess'] is True
+    assert 'lease_token' not in reply and 'run_id' not in reply
+    assert client.get(f'/api/work-items/{wid}').json()['runs'] == []
+
+
+def test_two_devices_claim_same_preview_once(client, anon):
+    _, ex, cid, _, _ = setup(client, anon)
+    wid = task(client, cid, ex['id'])
+    item = tool(anon, ex, 'list_my_work')['items'][0]
+    barrier = Barrier(2)
+
+    def claim(device):
+        barrier.wait(timeout=5)
+        return tool(anon, ex, 'claim_work_item', work_item_id=wid, idempotency_key=f'claim-device-{device}',
+                    expected_updated_at=item['updated_at'], fenced=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        replies = list(pool.map(claim, (1, 2)))
+    winner, = [r for r in replies if r['claimed']]
+    other, = [r for r in replies if not r['claimed']]
+    assert winner['attempt'] == 1 and winner['lease_token']
+    assert other['reassess'] and 'lease_token' not in other and 'run_id' not in other
+    assert len(client.get(f'/api/work-items/{wid}').json()['runs']) == 1

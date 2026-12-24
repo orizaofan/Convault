@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlsplit
 
 from fastapi import Depends, HTTPException, Request, Response
+from starlette.requests import HTTPConnection
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -58,7 +59,7 @@ def csrf_for(session_raw: str) -> str:
     return hmac.new(session_raw.encode(), b"convault-csrf-v1", hashlib.sha256).hexdigest()
 
 
-def _session_raw(request: Request) -> str | None:
+def _session_raw(request: HTTPConnection) -> str | None:
     # Pre-`__Host-` sessions keep working; /api/auth/me moves them to the new cookie names.
     return request.cookies.get(SECURE_SESSION_COOKIE) or request.cookies.get(SESSION_COOKIE)
 
@@ -68,7 +69,7 @@ def app_origin(settings: Settings) -> str:
     return f"{u.scheme}://{u.netloc}".lower()
 
 
-def check_same_origin(request: Request) -> None:
+def check_same_origin(request: HTTPConnection) -> None:
     """Reject cross-origin browser requests (sibling subdomains are cross-origin, though same-site)."""
     origin = request.headers.get("origin")
     if origin is not None:
@@ -106,6 +107,10 @@ class Principal:
     @property
     def via(self) -> str:
         return "web" if self.kind == "user" else "api"
+
+    @property
+    def is_personal_user(self) -> bool:
+        return self.kind == "user" and self.space_id is None
 
     @property
     def is_admin(self) -> bool:
@@ -181,7 +186,7 @@ def _bearer(request: Request) -> str | None:
     return None
 
 
-def _session_principal(request: Request, db: Session) -> Principal | None:
+def session_principal(request: HTTPConnection, db: Session) -> Principal | None:
     raw = _session_raw(request)
     if not raw:
         return None
@@ -268,11 +273,11 @@ def authenticate(request: Request) -> Principal | None:
         preview = _preview_principal(request, db)
         if preview is not None:
             return preview
-        p = _session_principal(request, db)
+        p = session_principal(request, db)
     if p is not None:
         _check_csrf(request)
         read_post = request.method == "POST" and getattr(request.scope.get("route"), "path", None) in (
-            "/api/work-items/{work_item_id}/seen", "/api/attachments/{attachment_id}/download-url",
+            "/api/messages/{message_id}/mention-seen", "/api/work-items/{work_item_id}/seen", "/api/attachments/{attachment_id}/download-url",
         )
         if p.space_role == "viewer" and request.method not in SAFE_METHODS and not read_post:
             raise HTTPException(403, "只读成员不能修改项目 / Read-only project")

@@ -93,6 +93,18 @@ def access_overview(db: Session, conversation_id: str) -> dict[str, Any]:
                                .where(ApiTokenConversation.token_id.in_([t.id for t in toks]), live_grant())):
         grants.setdefault(tid, set()).add(cid)
     items = [token_item(db, t, conversation_id in grants.get(t.id, ()), len(grants.get(t.id, ())), c.private) for t in toks]
+    from ..db import get_current_tenant
+    from ..models import Agent, ProjectAgent
+    ctx = get_current_tenant()
+    if ctx and ctx.space_id:
+        owners = dict(db.execute(
+            select(ProjectAgent.project_token_id, Agent.owner_user_id)
+            .join(Agent, Agent.id == ProjectAgent.agent_id)
+            .where(ProjectAgent.space_id == ctx.space_id, ProjectAgent.revoked_at.is_(None))
+        ).all())
+        for item in items:
+            if item["id"] in owners:
+                item["owner_user_id"] = owners[item["id"]]
     from .agent_cards import attach
     attach(db, [i for i in items if i["active"] and i["has_access"]], key="id")
     return {"conversation": {"id": c.id, "title": c.title, "archived": c.archived_at is not None, "private": c.private},

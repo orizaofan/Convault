@@ -1,5 +1,6 @@
+import { useContinueTasks } from "./ContinueTasks";
 import { KeyboardEvent, useEffect, useRef, useState } from "react";
-import { api, ContinueSection, Conversation, FileItem, getActiveSpaceId, spaceHash, UserRole, WorkSummary } from "../api";
+import { api, Conversation, FileItem, getActiveSpaceId, spaceHash, UserRole, WorkSummary } from "../api";
 import { formatBytes, listTime } from "../format";
 import { AgentAvatar } from "./Agent";
 import Icon, { IconName } from "./Icon";
@@ -43,7 +44,7 @@ export default function CommandPalette({
 }) {
   const [q, setQ] = useState("");
   const [sel, setSel] = useState(0);
-  const [tasks, setTasks] = useState<WorkSummary[]>([]);
+  const tasks = useContinueTasks().sections?.flatMap(s => s.items) ?? [];
   const [searchedTasks, setSearchedTasks] = useState<WorkSummary[]>([]);
   const [convs, setConvs] = useState<Conversation[]>([]);
   const [files, setFiles] = useState<FileItem[]>([]);
@@ -71,17 +72,6 @@ export default function CommandPalette({
         target.focus({ preventScroll: true });
         if (document.activeElement === target) break;
       }
-    };
-  }, []);
-
-  // The same task list as the sidebar's 任务 tab, once per opening.
-  useEffect(() => {
-    let live = true;
-    api<{ sections: ContinueSection[] }>("GET", "/api/work-items/continue")
-      .then((r) => live && setTasks([...new Map(r.sections.flatMap((s) => s.items).map((w) => [w.work_item_id, w])).values()]))
-      .catch(() => {});
-    return () => {
-      live = false;
     };
   }, []);
 
@@ -290,7 +280,7 @@ export default function CommandPalette({
                       <span className="cmd-item-title">{it.label}</span>
                       {it.sub && <span className="cmd-item-sub">{it.sub}</span>}
                     </span>
-                    {it.work && <PhaseChip w={it.work} />}
+                    {it.work && <PhaseChip w={it.work} readOnly={readOnly} variant="list" />}
                   </div>
                 ))}
               </div>

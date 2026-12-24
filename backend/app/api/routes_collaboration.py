@@ -25,6 +25,7 @@ class CollaborationIn(BaseModel):
     summary_executor_token_id: str = Field(min_length=1, max_length=40)
     summary_instructions: str = Field(min_length=1, max_length=49000)
     reviewer_user_id: int | None = Field(default=None, gt=0)
+    grant_token_ids: list[str] | None = Field(default=None, max_length=6)
     grant_private: bool = False
 
 
@@ -72,6 +73,8 @@ def reviewer(wid: str, body: ReviewerIn, request: Request, p: Principal = Depend
 
 
 class CoordinatedIn(BaseModel):
+    attachment_ids: list[str] = Field(default_factory=list, max_length=work.MAX_MATERIALS)
+    allow_rework: bool | None = Field(default=None, strict=True)
     client_message_id: str = Field(min_length=1, max_length=100, pattern=r'\S')
     title: str = Field(default='', max_length=200)
     instructions: str = Field(min_length=1, max_length=9000)
@@ -91,3 +94,24 @@ def coordinated(conversation_id: str, body: CoordinatedIn, request: Request, p: 
         return start(settings_of(request), p, conversation_id=conversation_id, **body.model_dump())
     except IdempotencyConflict as exc:
         raise HTTPException(409, str(exc)) from exc
+
+
+class RevisionIn(ConfirmIn):
+    client_message_id: str = Field(min_length=1, max_length=100, pattern=r'\S')
+    branch_id: str | None = Field(default=None, min_length=1, max_length=40)
+    reason: str = Field(min_length=1, max_length=1000)
+
+
+@router.post('/api/work-items/{wid}/collaboration/revision')
+def revise(wid: str, body: RevisionIn, request: Request, p: Principal = Depends(require_user)):
+    try:
+        return collaboration.request_revision(settings_of(request), p, wid, **body.model_dump())
+    except IdempotencyConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@router.get('/api/messages/{mid}/conclusion')
+def conclusion(mid: str, p: Principal = Depends(require_user)):
+    from ..services import conclusions
+    with session_scope() as db:
+        return conclusions.details(db, p, mid)

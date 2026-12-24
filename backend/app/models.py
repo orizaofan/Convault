@@ -131,6 +131,19 @@ class WebSession(Base):
     user_agent: Mapped[str | None] = mapped_column(String(300))
 
 
+class IOSPushDevice(Base):
+    """A new row ID invalidates queued jobs when a device or login changes."""
+    __tablename__ = "ios_push_devices"
+    __table_args__ = {"schema": CORE_SCHEMA}
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ios"))
+    session_id: Mapped[str] = mapped_column(ForeignKey("core.web_sessions.id", ondelete="CASCADE"), unique=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    token_box: Mapped[str] = mapped_column(Text)
+    binding: Mapped[str] = mapped_column(String(36))
+    topic: Mapped[str] = mapped_column(String(255))
+    environment: Mapped[str] = mapped_column(String(16))
+
+
 class SignupInvitation(Base):
     """Admin-issued invitation link (`cvr_...`) to register a new isolated user account."""
 
@@ -467,6 +480,34 @@ class ShareLink(Base):
     last_opened_at: Mapped[datetime | None] = mapped_column(TS)
 
 
+class Consultation(Base):
+    __tablename__ = "consultations"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("cns"))
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"))
+    issuer_user_id: Mapped[int] = mapped_column(Integer)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    question: Mapped[str] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text)
+    message_ids: Mapped[list[str]] = mapped_column(JSONB)
+    image_ids: Mapped[list[str]] = mapped_column(JSONB)
+    capacity: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(TS, default=_now)
+    expires_at: Mapped[datetime] = mapped_column(TS)
+    closed_at: Mapped[datetime | None] = mapped_column(TS)
+    revoked_at: Mapped[datetime | None] = mapped_column(TS)
+    __table_args__ = (Index("ix_consultations_owner", "conversation_id", "issuer_user_id", "created_at"),)
+
+
+class ConsultationResponse(Base):
+    __tablename__ = "consultation_responses"
+    post_id: Mapped[str] = mapped_column(ForeignKey("consultations.id", ondelete="CASCADE"), primary_key=True)
+    number: Mapped[int] = mapped_column(Integer, primary_key=True)
+    receipt: Mapped[str] = mapped_column(String(64))
+    body: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(TS, default=_now)
+    __table_args__ = (UniqueConstraint("post_id", "receipt", name="uq_consultation_receipt"),)
+
+
 class ConversationIngestStream(Base):
     """A conversation-scoped external ingestion sink (`cvk_<tenant_key>_...`).
 
@@ -604,12 +645,23 @@ class Conversation(Base):
     )
 
 
+class PendingMention(Base):
+    """Only unread notices. The message itself retains the public addressees."""
+    __tablename__ = "pending_mentions"
+    user_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    message_id: Mapped[str] = mapped_column(ForeignKey("messages.id", ondelete="CASCADE"), primary_key=True)
+    __table_args__ = (Index("ix_pending_mentions_message", "message_id"),)
+
+
 class Message(Base):
     __tablename__ = "messages"
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("msg"))
     conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="RESTRICT"))
     seq: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text, default="")
+    correction_check: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    reference_message_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    mentioned_members: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
     mention_token_ids: Mapped[list[Any]] = mapped_column(JSONB, default=list, server_default="[]")
     text_fold: Mapped[str | None] = mapped_column(Text, Computed("cv_fold(text)", persisted=True))  # search (0021)
     created_at: Mapped[datetime] = mapped_column(TS, default=_now)  # ingestion time
@@ -685,6 +737,8 @@ class Message(Base):
         Index("ix_messages_req_brief", "conversation_id", "seq", postgresql_where=sa_text("requirement_brief IS NOT NULL")),
         Index("ix_messages_summary_requested", "conversation_id", "summary_requested_at",
               postgresql_where=sa_text("summary_requested_at IS NOT NULL")),
+        Index("ix_messages_correction", "conversation_id", "seq",
+              postgresql_where=sa_text("correction_check IS NOT NULL")),
         Index("ix_messages_reply_to", "reply_to_message_id",
               postgresql_where=sa_text("reply_to_message_id IS NOT NULL")),
         Index(
@@ -1466,6 +1520,29 @@ class WorkLink(Base):
     source_result_id: Mapped[str | None] = mapped_column(String(40))
     source_result_digest: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(TS, default=_now)
+
+
+class BoardCommit(Base):
+    """Minimal durable receipt, sufficient to retry after a lost acknowledgement."""
+
+    __tablename__ = "board_commits"
+    __table_args__ = (UniqueConstraint("conversation_id", "op_id"),)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    op_id: Mapped[str] = mapped_column(String(80))
+    author_id: Mapped[int] = mapped_column(Integer)
+
+
+class BoardElement(Base):
+    """Latest value per object. A null value is a versioned deletion, not an unused id."""
+
+    __tablename__ = "board_elements"
+    __table_args__ = (Index("ix_board_changes", "conversation_id", "seq"),)
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversations.id", ondelete="CASCADE"), primary_key=True)
+    element_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    seq: Mapped[int] = mapped_column(BigInteger)
+    revision: Mapped[str] = mapped_column(String(80))
+    value: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
 
 
 CORE_TABLE_NAMES: tuple[str, ...] = tuple(

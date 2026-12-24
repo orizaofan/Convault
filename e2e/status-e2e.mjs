@@ -1,6 +1,6 @@
 // One status for a conversation across the sidebar, 继续工作, the task strip and the inspector (QA-01,
 // 2026-11-14), and English counts and round sentences (QA-02), with synthetic data:
-// - two executors running: the sidebar says In progress, and 1 more running;
+// - two executors running: the sidebar says Claimed · In progress, and 1 more running;
 // - one of them revoked while its lease still runs: the sidebar says Executor access ended (with a mark,
 //   not colour alone), never In progress; 继续工作, the strip and the inspector say the same; the other one
 //   stays discoverable as 1 more running; the same after a reload and in Chinese;
@@ -91,12 +91,12 @@ try {
   await mcp(a.token, "report_work_progress", { run_id: ca.run_id, note: "halfway", lease_seconds: 600 });
   await mcp(b.token, "report_work_progress", { run_id: cb.run_id, note: "drafting", lease_seconds: 600 });
   const row = page.locator(".sidebar .conv-item", { hasText: title });
-  const pill = row.locator(".conv-work-pill");
+  const pill = row.locator(".conv-work-pill .task-progress");
   await page.reload();
-  await pill.filter({ hasText: /^In progress$/ }).waitFor();
-  assert((await row.locator(".conv-work-mark").count()) === 0, "running is not marked as attention");
-  assert((await row.locator(".conv-also").innerText()) === "1 more running", await row.innerText());
-  ok("two executors running: the sidebar says In progress · 1 more running");
+  await pill.filter({ hasText: /^Claimed · In progress$/ }).waitFor();
+  assert((await row.locator(".conv-work-pill .task-orbit path").count()) === 0, "running is not marked as attention");
+  assert((await row.locator(".conv-also").getAttribute("title")) === "1 more running", await row.innerText());
+  ok("two executors running: the sidebar says Claimed · In progress · 1 more running");
 
   // ------------------------------------------------------------ 3. one of them loses access mid-attempt
   await json("DELETE", `/api/tokens/${a.id}`);
@@ -105,10 +105,10 @@ try {
   assert(raw.status === "in_progress" && raw.phase.code === "executor_revoked", `the raw status is still in_progress: ${raw.status} / ${raw.phase?.code}`);
   const revokedSidebar = async (label, also) => {
     await pill.filter({ hasText: label }).waitFor();
-    const text = await row.locator(".conv-state").innerText();
+    const text = await row.locator(".conv-work-pill").innerText();
     assert(!/In progress|进行中$/.test((await pill.innerText()).trim()), `not in progress: ${text}`);
-    assert((await row.locator(".conv-work-mark").count()) === 1, `a mark besides colour: ${text}`);
-    assert((await row.locator(".conv-also").innerText()) === also, `the running one stays discoverable: ${text}`);
+    assert((await row.locator(".conv-work-pill .task-orbit path").count()) === 1, `a mark besides colour: ${text}`);
+    assert((await row.locator(".conv-also").getAttribute("title")) === also, `the running one stays discoverable: ${text}`);
     return text;
   };
   for (const reload of [false, true]) {
@@ -119,7 +119,7 @@ try {
   const home = page.locator(".return-view .work-item-row", { hasText: `Check figures ${STAMP}` });
   await home.locator(".work-status", { hasText: "Executor access ended" }).waitFor();
   const homeB = page.locator(".return-view .work-item-row", { hasText: `Draft notes ${STAMP}` });
-  await homeB.locator(".work-status", { hasText: "In progress" }).waitFor();
+  await homeB.locator(".work-status", { hasText: "Claimed · In progress" }).waitFor();
   await shot(page, "status-1-revoked-home");
   await page.goto(`${BASE}/#/c/${conv.id}`);
   await page.locator(".work-strip .work-card", { hasText: `Check figures ${STAMP}` }).locator(".work-status", { hasText: "Executor access ended" }).waitFor();
@@ -134,7 +134,7 @@ try {
   await page.evaluate(() => localStorage.setItem("cv_lang", "zh"));
   await page.reload();
   await revokedSidebar("执行者已失去权限", "另有 1 项进行中");
-  const zh = (await row.locator(".conv-state").textContent()).replace(/^!/, "");
+  const zh = (await row.locator(".conv-work-pill").textContent()).replace(/^!/, "");
   await panel.locator(".work-title-row .work-status", { hasText: "执行者已失去权限" }).waitFor();
   await page.evaluate(() => localStorage.setItem("cv_lang", "en"));
   await page.reload();
@@ -146,12 +146,13 @@ try {
   await mcp(d.token, "request_user_input", { run_id: cd.run_id, question: `Which date? ${STAMP}`, idempotency_key: key() });
   await page.goto(`${BASE}/#/`);
   await pill.filter({ hasText: "Waiting for your answer" }).waitFor();
-  assert((await row.locator(".conv-work-mark").count()) === 1 && (await row.locator(".conv-also").innerText()) === "1 more running", await row.innerText());
+  assert((await row.locator(".conv-work-pill .task-orbit path").count()) === 1 && (await row.locator(".conv-also").getAttribute("title")) === "1 more running", await row.innerText());
   ok("a question outranks the access problem; the running task is still mentioned");
 
   // ------------------------------------------------------------ 5. round sentences (QA-02)
   await mcp(b.token, "submit_work_result", { run_id: cb.run_id, summary: `notes ${STAMP}`, idempotency_key: key() });
   await page.goto(`${BASE}/#/c/${conv.id}/w/${wb}`);
+  await panel.locator(".progress-trigger").click();
   await panel.getByText(/delivered the round 1 result/).first().waitFor();
   const pt = await panel.innerText();
   assert(!/\dresult|Round \d[a-z]/.test(pt), pt.slice(0, 800));

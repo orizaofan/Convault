@@ -15,14 +15,14 @@ export default function Clamp({
   text,
   lines = 4,
   className = "",
-  renderOpen,
-  renderClosed,
+  children,
+  phonePreview,
 }: {
   text: string;
   lines?: number;
   className?: string;
-  renderOpen?: () => ReactNode;
-  renderClosed?: () => ReactNode;
+  children?: ReactNode;
+  phonePreview?: "instruction" | "question" | "result" | "body";
 }) {
   const [open, setOpen] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -32,8 +32,14 @@ export default function Clamp({
 
   useLayoutEffect(() => {
     const el = box.current;
-    if (el && !open) setOverflows(el.scrollHeight > el.clientHeight + 2);
-  }, [text, open, lines]);
+    if (!el || open) return;
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 2);
+    measure();
+    if (!children || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [text, open, lines, children]);
 
   useLayoutEffect(() => {
     const a = anchor.current;
@@ -52,8 +58,8 @@ export default function Clamp({
 
   return (
     <div className={`clamp-wrap ${className}`}>
-      <div ref={box} className={`clamp${open ? "" : " closed"}`} style={{ ["--lines" as string]: lines }}>
-        {open ? (renderOpen ? renderOpen() : text) : renderClosed ? renderClosed() : text}
+      <div data-phone-preview={phonePreview} ref={box} className={`clamp${open ? "" : " closed"}`} style={{ ["--lines" as string]: lines }}>
+        {children ?? text}
       </div>
       {(overflows || open) && (
         <button ref={btn} type="button" className="link-btn small clamp-toggle" onClick={toggle} aria-expanded={open}>

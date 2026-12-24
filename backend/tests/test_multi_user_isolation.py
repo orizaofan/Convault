@@ -370,6 +370,30 @@ def test_per_user_sse_event_isolation():
     asyncio.run(run())
 
 
+def test_seen_event_only_reaches_same_member_in_same_space():
+    from app.events import publish_event
+    from unittest.mock import Mock
+
+    async def run():
+        hub = EventHub(None)
+        loop = asyncio.get_running_loop()
+        personal = hub.subscribe(1, loop)
+        other_space = hub.subscribe(1, loop, space_id=20)
+        reader = hub.subscribe(1, loop, space_id=10)
+        peer = hub.subscribe(2, loop, space_id=10)
+        db = Mock(info={})
+        publish_event(db, "work", "c", space_id=10, user_id=1, action="seen")
+        hub.broadcast(db.execute.call_args.args[1]["pl"])
+        assert json.loads(await asyncio.wait_for(reader.get(), 1)) == {
+            "kind": "work", "action": "seen", "conversation_id": "c",
+        }
+        assert all(q.empty() for q in (personal, other_space, peer))
+        hub.broadcast(json.dumps({"_sid": 10, "kind": "message"}))
+        assert await asyncio.wait_for(reader.get(), 1) == await asyncio.wait_for(peer.get(), 1)
+
+    asyncio.run(run())
+
+
 # ------------------------------------------------------------ fair job queue
 
 

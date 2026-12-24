@@ -139,8 +139,9 @@ An external group gives each participant a separate workspace. Inviting a person
   and ‹ ›, GIF playback controls, the change note, who submitted it and when, the
   version list, 对比 (side by side at one scale; a switch on phones) and 下载原文件 (download original).
   SVG is shown only as a sanitized, isolated rasterization, never as markup. Files linked as
-  revisions show a quiet 版本 badge. Linking happens only when an executor declares it or you choose
-  标记为更早文件的新版本… (mark as a new version of an earlier file) in the viewer.
+  revisions show a quiet 版本 badge. An executor can declare the base. In the viewer, choose
+  交回修订版 to upload a local edit or 标记为更早文件的新版本… to link two existing uploads.
+  See [interactive files](interactive-files.md) for the local budget calculator and opt-in HTML sandbox.
 - **Panels**: drag the edge of the conversation list or of the right panel to resize them, or focus
   the edge and use ←/→. Enter or a double-click resets the width. Widths are remembered in this
   browser only.

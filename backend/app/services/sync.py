@@ -83,9 +83,12 @@ def _serialize_message(
     db: Session,
     p: Principal,
     m: Message,
-    preloaded_quotes: dict[str, dict[str, Any]] | None = None,
+    quotes: dict[str, dict[str, Any]],
+    avatars: dict[int, str],
+    senders: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
-    d = conv.message_dict(m, preloaded_quotes=preloaded_quotes)
+    d = conv.message_dict(m, preloaded_quotes=quotes, author_avatars=avatars, im_senders=senders,
+                          collection_sources=p.kind == "user")
     if m.forward and not p.allows(m.forward.get("source_conversation_id", "")):
         d["forward"] = fwd_svc.view(db, m, can_see_source=False)
     d["attachments"] = [
@@ -205,9 +208,12 @@ def sync_conversation(
         next_edited_after_seq = next_since_seq
 
     # Batch-preload quote previews once across new + edited rows (zero N+1 queries).
-    quotes = conv.preload_quotes(db, c.id, [*new_rows, *edited_rows])
-    new_messages = [_serialize_message(db, p, m, quotes) for m in new_rows]
-    edited_messages = [_serialize_message(db, p, m, quotes) for m in edited_rows]
+    rows = [*new_rows, *edited_rows]
+    quotes = conv.preload_quotes(db, c.id, rows)
+    avatars = conv.preload_author_avatars(db, rows)
+    senders = conv.preload_im_senders(db, rows)
+    new_messages = [_serialize_message(db, p, m, quotes, avatars, senders) for m in new_rows]
+    edited_messages = [_serialize_message(db, p, m, quotes, avatars, senders) for m in edited_rows]
 
     # Current active message seqs so client can prune deleted messages accurately.
     active_seqs = list(

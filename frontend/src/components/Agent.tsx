@@ -114,6 +114,11 @@ export function NoExecutors({ conversationId }: { conversationId: string }) {
   </>;
 }
 
+// Assigning work never grants new access in a shared space.
+export function canDispatch(agent: Executor) {
+  return canAssign(agent) && (!getActiveSpaceId() || agent.has_access);
+}
+
 export function useExecutors(conversationId: string) {
   const [list, setList] = useState<Executor[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -127,20 +132,26 @@ export function useExecutors(conversationId: string) {
       .catch(() => { if (live) setFailed(true); });
     return () => { live = false; };
   }, [conversationId, retry]);
-  return { list, failed, refresh: () => setRetry(v => v + 1) };
+  function refresh() {
+    // Do not let the previous directory be submitted while recommendations refresh.
+    setList(null);
+    setRetry(v => v + 1);
+  }
+  return { list, failed, refresh };
 }
 
 interface PickerProps {
   ids?: string[];
   conversationId: string;
   value: string;
-  onChange: (v: string) => void;
+  onChange: (v: string, needsGrant?: boolean) => void;
   label: string;
   keepLabel: string;
   exclude?: string;
   isPrivate?: boolean;
   grantPrivate?: boolean;
   onGrantPrivateChange?: (grant: boolean) => void;
+  showAccessNote?: boolean;
 }
 
 export function AgentPicker(props: PickerProps) {
@@ -157,7 +168,8 @@ export function AgentOptions({
   exclude,
   ids,
   isPrivate = false,
-  grantPrivate = true,
+  grantPrivate = false,
+  showAccessNote = true,
   onGrantPrivateChange,
   directory: { list, failed, refresh },
   suggested,
@@ -173,7 +185,7 @@ export function AgentOptions({
   const ownerNames = new Map(owners?.map(m => [m.user_id, m.username]));
   const chosen = shown.find((e) => e.token_id === value);
   const pickedList = ids ? shown.filter((e) => ids.includes(e.token_id)) : chosen ? [chosen] : [];
-  const needsPrivateGrant = isPrivate && !getActiveSpaceId() && pickedList.some((e) => !e.has_access);
+  const needsPrivateGrant = (isPrivate || showAccessNote) && !getActiveSpaceId() && pickedList.some((e) => !e.has_access);
   return (
     <fieldset className="agent-picker">
       <legend>{label}</legend>
@@ -189,7 +201,9 @@ export function AgentOptions({
       ))}
       {rows.map((x) => (
         <label key={x.token_id} className={`agent-option ${(ids ? ids.includes(x.token_id) : value === x.token_id) ? "on" : ""}`}>
-          <input type={ids ? "checkbox" : "radio"} name={name} value={x.token_id} disabled={!!ids && !ids.includes(x.token_id) && (ids.length >= 5 || !canAssign(x))} checked={ids ? ids.includes(x.token_id) : value === x.token_id} onChange={() => onChange(x.token_id)} aria-label={x.name} />
+          <input type={ids ? "checkbox" : "radio"} name={name} value={x.token_id}
+            disabled={!ids?.includes(x.token_id) && ((ids?.length ?? 0) >= 5 || !canDispatch(x))}
+            checked={ids ? ids.includes(x.token_id) : value === x.token_id} onChange={() => onChange(x.token_id, !x.has_access && !getActiveSpaceId())} aria-label={x.name} />
           <span className="bot-choice">
             <AgentLine
               id={x.token_id}
@@ -222,24 +236,24 @@ export function AgentOptions({
       {needsPrivateGrant && onGrantPrivateChange && (
         <label className="check small" style={{ marginTop: 6 }}>
           <input type="checkbox" checked={grantPrivate} onChange={(e) => onGrantPrivateChange(e.target.checked)} />
-          <span>{tr("同时将此私密会话单独授权给所选执行者")}</span>
+          <span>{isPrivate ? tr("同时将此私密会话单独授权给所选执行者") : tr("授权所选执行者访问整个会话及附件")}</span>
         </label>
       )}
-      {ids && <div className="muted small work-access-note">{suggested
+      {showAccessNote && ids && <div className="muted small work-access-note">{suggested
         ? tr("仅使用已有授权，不新增会话访问权限。")
         : getActiveSpaceId()
         ? tr("保留空间内的原授权范围。各持有者独立决定是否接单，结果汇入本会话。")
         : isPrivate
           ? tr("此会话为私密会话；勾选上方确认后将一并授权所选执行者访问本会话。")
           : tr("指派会授权所有选中的执行者读取本会话的消息、附件和各方结果。各持有者独立决定是否接单。")}</div>}
-      {chosen && (getActiveSpaceId()
+      {showAccessNote && chosen && (getActiveSpaceId()
         ? <div className="muted small work-access-note">{chosen.legacy_space_scope
             ? tr("「{name}」保留原授权范围。指派不会扩大权限，是否接单由持有者决定。", { name: chosen.name })
             : tr("「{name}」可读取本空间全部会话和附件。指派后，由持有者决定是否接单。", { name: chosen.name })}</div>
         : <div className="muted small work-access-note">{chosen.has_access
             ? tr("「{name}」已经可以访问整个会话：全部消息、文件和其他任务，并以它自己的权限在此会话中工作，直到你在设置中撤销。", { name: chosen.name })
             : isPrivate
-              ? tr("「{name}」尚未获得此私密会话授权；保持勾选上方选项即可在指派时一步完成授权。", { name: chosen.name })
+              ? tr("「{name}」尚未获得此私密会话授权；勾选后可访问整个会话及附件。", { name: chosen.name })
               : tr("指派后，「{name}」可读取这个会话的全部消息、文件和其他任务，并以它自己的权限在此会话中工作，直到你在设置中撤销。", { name: chosen.name })}
           {chosen.has_webhook
             ? tr(" {v}", { v: tr("指派后将通过 Webhook 自动唤醒。") })

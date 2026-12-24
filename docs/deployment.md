@@ -73,6 +73,17 @@ TLS in a reverse proxy. A ready-to-use nginx template with `/dl/` token log reda
 - `FORWARDED_ALLOW_IPS=<proxy IP>` so `X-Forwarded-For` is trusted only from the proxy
 - A proxy body limit large enough for `UPLOAD_MAX_CHUNK_BYTES` (32 MiB by default). Whole-file requests may need more. Disable request and response buffering for streaming traffic where appropriate.
 
+For live drawing, run the tenant migrations through `t0020_boards` or later. Keep a single ASGI
+worker for the web app, since connected participants share an in-process room. Existing proxies
+must also forward WebSocket upgrades on `/api/conversations/{id}/board/live` as in the nginx
+template. Leave the browser Origin intact. For Vite development use the frontend origin as
+`PUBLIC_BASE_URL`.
+
+The nginx example uses a named upstream, `convault_web`. Adjust its server port to match
+`CONVAULT_PORT`. It reuses up to 16 idle upstream connections per nginx worker for 60 seconds.
+When adapting an existing proxy, apply both the upstream block and the matching `proxy_pass`.
+Keep the idle timeout shorter than the app's HTTP keep-alive (75 seconds in the Dockerfile).
+
 Apply changed settings with `docker compose up -d`. With an HTTPS base URL, `COOKIE_SECURE=auto` sets secure cookies. Test sign-in, a file transfer and an MCP request through the external URL. If an upstream times out during an export, poll `get_export_status` with shorter waits.
 
 ## Health checks

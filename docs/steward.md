@@ -113,6 +113,23 @@ a due pass and without the cooling period.
   each outcome and each change. Changes can be undone (撤销) like a pass's changes, as long as nothing
   changed them since. The sidebar order does not change.
 
+## Check related drafts in a personal conversation
+
+Quote one text message, write the corrected fact in up to 500 characters and select
+**Check related drafts (核对关联影响)** before sending. The checkbox starts off for each
+reply and appears only when the conversation is in scope for an active Steward with
+suggestions enabled. Changing the quoted source clears the selection.
+
+The Steward reviews up to eight linked drafts or completed task results. Suggestions
+appear on your reply. The review leaves the originals unchanged and sends no extra
+chat message. Editing a source invalidates dependent suggestions. To withdraw a check,
+quote the correction and reply with `撤回更正`.
+
+Web clients send a boolean `check_correction` on quoted replies and edits. Send
+`false` for ordinary replies. Omitting the field preserves language-based detection
+for older clients. The server rechecks scope and permissions independently of the
+`can_check_correction` display hint.
+
 ## What you see
 
 - **Status:** paused, due and waiting for the executor, running, or the next due time; the last summary.

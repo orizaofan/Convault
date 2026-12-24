@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from .. import clock
 from ..db import session_scope, get_current_tenant
-from ..models import WorkItem, WorkRun, User, SpaceMember, Message, IdempotencyRecord
+from ..models import WorkItem, WorkRun, User, SpaceMember, Message, IdempotencyRecord, WebWriteReceipt
 from ..security import add_token_conversation, explicit_conversation_ids, lock_token
 from ..security.auth import Principal
 from ..security.permissions import PermissionDenied
@@ -17,7 +17,7 @@ PLANNING_PROMPT = ('\n\n协调要求：根据目标和资料，为每个候选�
 
 def start(settings, p, *, conversation_id, client_message_id, title, instructions, material_ids,
           executor_token_ids, coordinator_token_id=None, reviewer_user_id=None, grant_private=False, requirement_evidence=None,
-          grant_token_ids=None):
+          grant_token_ids=None, allow_rework=None, attachment_ids=None):
     collaboration._human(p)
     if not 2 <= len(executor_token_ids) <= 5 or len(set(executor_token_ids)) != len(executor_token_ids):
         raise Invalid('Choose 2–5 distinct participants')
@@ -27,6 +27,13 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
     payload = dict(conversation_id=conversation_id, title=title, instructions=instructions, material_ids=material_ids,
         executor_token_ids=executor_token_ids, coordinator_token_id=coordinator, reviewer_user_id=reviewer_user_id,
         user_id=p.user_id)
+    if attachment_ids:
+        refs = [*material_ids, *attachment_ids]
+        if len(refs) > work.MAX_MATERIALS or len(set(refs)) != len(refs):
+            raise Invalid('Too many or duplicate collaboration materials')
+        payload['attachment_ids'] = attachment_ids
+    if allow_rework is not None:
+        payload["allow_rework"] = allow_rework
     # Older clients assigned manually. A recommended participant must already have
     # access when we lock it, even if a different participant needs a new grant.
     grants = set(executor_token_ids if grant_token_ids is None else grant_token_ids)
@@ -40,7 +47,18 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
     with session_scope() as db:
         work._prepare_assignment_locks(db, p, executor_token_ids, conversation_id=conversation_id,
                                        client_message_id=client_message_id, grant_access=bool(grants))
-        receipt = rec.reserve_web_write(db, client_message_id, 'coordinated_work', payload)
+        try:
+            receipt = rec.reserve_web_write(db, client_message_id, 'coordinated_work', payload)
+        except rec.IdempotencyConflict:
+            # A draft sent before the checkbox shipped may be retried after a reload.
+            # Replay only a completed legacy receipt. Never change the original plan.
+            if allow_rework is not False:
+                raise
+            receipt = db.get(WebWriteReceipt, client_message_id)
+            legacy = {k: v for k, v in payload.items() if k != 'allow_rework'}
+            if (not receipt or not receipt.result_id
+                    or receipt.request_sha256 != rec._digest('coordinated_work', legacy)):
+                raise
         c = work._conversation(db, None, conversation_id, lock=True)
         if receipt.result_id:
             return {'saved': True, 'replayed': True, **work.overview(db, settings, work._item(db, None, receipt.result_id))}
@@ -70,6 +88,15 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
         candidates = [{'token_id': tid, 'name': resolved[tid].name} for tid in executor_token_ids]
         from .agent_cards import attach
         candidates = attach(db, candidates)
+        if attachment_ids:
+            # Bind once, after replay and access checks, in the planning transaction.
+            # The coordinator and each branch reference the same original files.
+            from .conversations import post_message
+            post_message(db, conversation_id, "协作材料", attachment_ids,
+                         author_user_id=p.user_id, author_name=p.username,
+                         max_chars=settings.max_message_chars,
+                         max_attachments=settings.max_attachments_per_message)
+            material_ids = [*material_ids, *attachment_ids]
         data = work.create(settings, p, conversation_id=conversation_id,
             title=title.strip() or instructions.strip().split('\n')[0][:60], objective=instructions,
             instructions=instructions + PLANNING_PROMPT,
@@ -78,7 +105,7 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
         root = db.get(WorkItem, data['work_item']['work_item_id'])
         root.collaboration = dict(planning=True, candidates=candidates, branch_ids=[], omissions=[], confirmations=[],
             creator_user_id=p.user_id, reviewer_user_id=reviewer.id, reviewer_name=reviewer.username,
-            objective=instructions, material_ids=material_ids)
+            objective=instructions, material_ids=material_ids, allow_rework=allow_rework)
         receipt.result_id = root.id
         db.flush()
         return {'saved': True, 'replayed': False, **work.overview(db, settings, root)}
@@ -143,12 +170,12 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
             raise Invalid('New user input arrived; call report_work_progress and incorporate it before dispatch')
         objective = '\n\n'.join(m.text.removesuffix(PLANNING_PROMPT) for m in inputs)[:8000]
         raw_material_ids = list(dict.fromkeys(ref['id'] for m in inputs for ref in (m.work or {}).get('refs', [])))
-        material_ids = []
-        for mid in raw_material_ids:
-            if len(material_ids) >= work.MAX_MATERIALS:
-                break
-            if work._source_ok(db, root, mid):
-                material_ids.append(mid)
+        if len(raw_material_ids) > work.MAX_MATERIALS:
+            raise Invalid('Too many collaboration materials')
+        if set(cfg.get('material_ids') or []) - set(raw_material_ids) or any(
+                not work._source_ok(db, root, mid) for mid in raw_material_ids):
+            raise Invalid('协作材料已失效，请核对原件 / Collaboration material is no longer available')
+        material_ids = raw_material_ids
         ctx = get_current_tenant()
         uid = cfg['creator_user_id']
         user = db.get(User, uid)
@@ -174,7 +201,10 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
             requirement_evidence=requirement_evidence, grant_access=False, caller_token_id=tok.id)
         final_id = result['work_item']['work_item_id']
         final = db.get(WorkItem, final_id)
-        final.collaboration = {**final.collaboration, 'planner_work_item_id':root.id, 'planner_token_id':tok.id}
+        final.collaboration = {**final.collaboration, 'planner_work_item_id':root.id, 'planner_token_id':tok.id,
+                               'allow_rework':cfg.get('allow_rework'),
+                               'original_executors':{bid:db.get(WorkItem, bid).executor_token_id
+                                                     for bid in final.collaboration['branch_ids']}}
         plan_text = '已分配协作任务：\n' + '\n'.join(f"- {b['title']}：{b['instructions']}" for b in branches)
         message = work._post(db, settings, root, tok, 'result', plan_text[:settings.recorder_max_note_chars], run_id=run.id)
         run.inputs_through_seq = max((m.seq for m in inputs), default=0)
@@ -186,4 +216,75 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
         publish_event(db, 'work', root.conversation_id, work_item_id=root.id, action='collaboration_planned')
         db.flush()
         return found(db, tok, final_id, False)
+    return rec._idempotent(write, replay)
+
+
+def return_branch(settings, p, *, run_id, branch_work_item_id, text, idempotency_key, lease_token=None):
+    """Reopen one authorized delivery, yield synthesis and enqueue the wake in one commit."""
+    from . import work_links, webhooks
+
+    op = 'return_branch_for_revision'
+    key = rec._check_key(idempotency_key)
+    digest = rec._digest(op, dict(run_id=run_id, branch_work_item_id=branch_work_item_id, text=text))
+    if not text.strip() or len(text) > 4000:
+        raise Invalid('Provide a correction of 1–4000 characters')
+
+    def receipt(db, tok, wid, replayed):
+        work._item(db, tok, wid)
+        return dict(saved=True, released=True, replayed=replayed, run_id=run_id,
+                    summary_work_item_id=wid, branch_work_item_id=branch_work_item_id)
+
+    def replay(db):
+        tok = work._executor(db, p)
+        wid = rec._replay(db, tok, key, op, digest)
+        if not wid:
+            raise Invalid('Retry the same revision request')
+        return receipt(db, tok, wid, True)
+
+    def write(db):
+        tok = work._executor(db, p)
+        prior = rec._replay(db, tok, key, op, digest)
+        if prior:
+            return receipt(db, tok, prior, True)
+        summary, _ = work._lock_run_item_first(db, tok, run_id)
+        prior = rec._replay(db, tok, key, op, digest)
+        if prior:
+            return receipt(db, tok, prior, True)
+        cfg = summary.collaboration or {}
+        if (cfg.get('allow_rework') is not True or cfg.get('planner_token_id') != tok.id
+                or cfg.get('rework') or branch_work_item_id not in cfg.get('branch_ids', [])
+                or any(x['work_item_id'] == branch_work_item_id for x in cfg.get('omissions', []))):
+            raise Invalid('This synthesis has no remaining authorization to revise this branch')
+        branch = work._item(db, tok, branch_work_item_id, lock=True)
+        work._conversation(db, tok, summary.conversation_id, lock=True)
+        _, run, summary = work._current(db, p, run_id, lease_token=lease_token)
+        if (summary.handoff_request or work._outstanding(db, summary) or run.lease_expires_at <= clock.now()
+                or branch.conversation_id != summary.conversation_id or branch.parallel_group_id != cfg['group_id']
+                or not branch.executor_token_id or branch.executor_token_id != cfg['original_executors'].get(branch.id)
+                or branch.status != 'completed' or not branch.latest_result_message_id or work._outstanding(db, branch)):
+            raise Invalid('Assignment or inputs changed. Review the latest work')
+        basis = work_links.run_basis(db, run)
+        if (not any(x['kind'] == 'depends_on' and x['source_work_item_id'] == branch.id for x in basis)
+                or any(x['stale'] or x['blocked'] for x in basis)):
+            raise Invalid('Delivery changed. Review the latest work')
+
+        msg = work._post(db, settings, branch, tok, 'follow_up', text.strip())
+        actor = {'kind': 'token', 'token_id': tok.id, 'token_name': tok.name}
+        now = clock.now()
+        branch.status = 'pending'
+        branch.updated_at = now
+        work._event(branch, 'continued', actor, summary_work_item_id=summary.id)
+        _, held = work._apply_inbound_signals_and_gate(db, settings, p, branch, msg, texts=(text.strip(),), refs=[])
+        summary.collaboration = {**cfg, 'rework': {'branch_work_item_id': branch.id,
+            'source_result_id': branch.latest_result_message_id, 'message_id': msg.id}}
+        summary.next_step = '已退回一次。收到修订件后重新下载、复核并按最新版本汇总。'
+        work._finish_release(db, tok, run, summary, now, 'Branch returned for revision')
+        rec._remember(db, tok, key, op, digest, summary.id)
+        db.flush()
+        publish_event(db, 'work', branch.conversation_id, work_item_id=branch.id, action='continued', returned_by=summary.id)
+        if not held:
+            webhooks.enqueue_wake(db, branch.executor_token_id, 'work_answered',
+                                  conversation_id=branch.conversation_id, work_item_id=branch.id, work_title=branch.title)
+        return receipt(db, tok, summary.id, False)
+
     return rec._idempotent(write, replay)

@@ -31,6 +31,7 @@ PUBLIC = {
     ("GET", "/healthz"),
     ("GET", "/readyz"), ("GET", "/agent/convault_workspace.py"), ("GET", "/agent/executor/{name}"),
     ("GET", "/api/im/webhooks/{connection_id}"), ("POST", "/api/im/webhooks/{connection_id}"),
+    ("GET", "/p/{key}"), ("GET", "/p/{key}/images/{index}"), ("POST", "/p/{key}"),
     ("GET", "/s/{secret}"), ("GET", "/s/{secret}/files/{attachment_id}"),
     ("GET", "/i/{secret}"), ("POST", "/api/invitations/accept"),
     ("GET", "/share-target"), ("POST", "/share-target"),
@@ -118,6 +119,10 @@ def test_every_route_has_the_intended_access_level(app):
     # Sanity check that the newer routers are actually covered.
     assert ("GET", "/api/steward") in seen
     assert ("POST", "/api/conversations/{conversation_id}/share-links") in seen
+    posts = "/api/conversations/{cid}/consultations"
+    for method, suffix in (("GET", ""), ("POST", ""), ("GET", "/{pid}"), ("DELETE", "/{pid}"),
+                           ("POST", "/{pid}/close"), ("POST", "/{pid}/compare")):
+        assert seen[method, posts + suffix] == "user"
     assert ("POST", "/api/conversations/{conversation_id}/invitations") in seen
     assert ("GET", "/api/admin/users") in seen
     assert ("POST", "/api/spaces") in seen

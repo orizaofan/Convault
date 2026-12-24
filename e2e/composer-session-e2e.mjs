@@ -92,6 +92,65 @@ async function ordinaryMessage(page) {
   assert.equal(next.reply_to_message_id, second.id);
 }
 
+async function delayedSpaceReceipt(page) {
+  const space = { id: 7, name: '复核组', status: 'ready', role: 'member', archived: false };
+  await mockApi(page, { '/api/spaces': list([space]), '/api/spaces/7': space, [prefix + '/schedules']: list([]) });
+  await page.goto(chat);
+  await editor(page).fill('私人会话里发出的消息');
+  const ack = await holdPost(page, prefix + '/messages', { ...first, seq: 3, id: 'sent' });
+  await page.locator('.composer .send').click();
+  await ack.requested;
+  // Reuse the same synthetic conversation ID across spaces to catch mis-scoped writes.
+  await page.goto(base + '/#/w/7/c/' + conversation.id);
+  await page.waitForFunction(() => document.querySelector('.mobile-back')?.getAttribute('href')?.includes('/w/7'));
+  assert.equal(await editor(page).inputValue(), '');
+  await editor(page).fill('项目草稿');
+  ack.release();
+  await page.waitForFunction(k => localStorage.getItem(k) === null, draftKey);
+  assert.equal(await editor(page).inputValue(), '项目草稿');
+  await page.reload();
+  assert.equal(await editor(page).inputValue(), '项目草稿');
+}
+
+async function blockedStorage(page) {
+  await openChat(page);
+  await page.evaluate(key => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k, v) {
+      if (k === key) throw new DOMException('full', 'QuotaExceededError');
+      return original.call(this, k, v);
+    };
+  }, draftKey);
+  await editor(page).fill('只在当前页面');
+  await page.getByText('本机暂存失败，请勿离开').waitFor();
+  assert.equal(await editor(page).inputValue(), '只在当前页面');
+}
+
+async function uploadLookupFailure(page) {
+  await openChat(page);
+  let sessions = 0, lookups = 0, attempts = 0;
+  const uploadSession = { upload_id: 'resume', status: 'pending', received_bytes: 0 };
+  await page.route('**' + prefix + '/upload-sessions', route => {
+    sessions++;
+    return route.fulfill({ json: uploadSession });
+  });
+  await page.route('**/api/upload-sessions/resume', route => {
+    if (++lookups === 1) return route.fulfill({ status: 503, json: { detail: 'retry lookup' } });
+    return route.fulfill({ json: { ...uploadSession, status: 'ready' } });
+  });
+  await page.route('**/api/upload-sessions/resume/complete', route => {
+    if (++attempts <= 2) return route.abort('failed');
+    return route.fulfill({ json: { attachment: { ...file, id: 'resume-file', message_id: null } } });
+  });
+  await page.locator('.composer input[type=file]').setInputFiles({ name: 'resume.txt', mimeType: 'text/plain', buffer: Buffer.alloc(0) });
+  const retry = page.locator('.pending-actions').getByRole('button', { name: '重试' });
+  await retry.click();
+  await page.locator('.pending.error').filter({ hasText: 'retry lookup' }).waitFor();
+  await retry.click();
+  await page.locator('.pending.done').waitFor();
+  assert.deepEqual([sessions, lookups, attempts], [1, 2, 3]);
+}
+
 async function failedMessage(page) {
   await openChat(page);
   const attempts = [];
@@ -137,11 +196,11 @@ async function revisitedMessage(page) {
 async function quickAssign(page) {
   await openChat(page);
   await page.route('**' + prefix + '/executors', route => route.fulfill({
-    json: { executors: [{ token_id: 'example', name: '校对员', presence: 'connected' }] },
+    json: { executors: [{ token_id: 'example', name: '校对员', permissions: ['read', 'execute_work'], presence: 'connected' }] },
   }));
   await editor(page).fill('@');
   await page.getByRole('option', { name: /校对员/ }).waitFor();
-  await editor(page).press('Enter');
+  await page.getByRole('option', { name: /校对员/ }).tap();
   await page.locator('.assign-bar').waitFor();
   await editor(page).fill('task instructions');
   const ack = await holdPost(page, prefix + '/work-items', {});
@@ -176,6 +235,73 @@ async function answer(page) {
   assert.equal(await editor(page).inputValue(), 'new notes');
   assert.equal(await page.locator('.reply-bar').count(), 0);
   assert.match(await page.locator('.aside-bar').innerText(), /original message draft/);
+}
+
+async function cancelStandaloneAnswer(page) {
+  await openChat(page);
+  await page.evaluate(id => {
+    localStorage.setItem('convault.draft.u1.reply:' + id, JSON.stringify({ at: Date.now(),
+      v: { workId: 'wi_review', questionId: 'question', name: '校对员', seq: 1, text: 'Which edition?', title: 'Review' } }));
+  }, conversation.id);
+  await page.reload();
+  await page.locator('.reply-bar').waitFor();
+  const picker = await page.locator('.composer input[type=file]').elementHandle();
+  await editor(page).fill('只答这个问题');
+  await page.getByRole('button', {name: '取消回复（草稿保留）'}).tap();
+  assert.equal(await editor(page).inputValue(), '');
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('convault.draft.u1.answer:wi_review:question')).v), '只答这个问题');
+  assert.equal(await picker.evaluate(input => input.isConnected), false);
+  await page.reload();
+  assert.equal(await editor(page).inputValue(), '');
+  assert.equal(await page.locator('.reply-bar').count(), 0);
+}
+
+// Use the same bytes, name, size and modification time. The two messages need
+// independent upload sessions even if the first completion response is late.
+async function overlappingAnswerUpload(page) {
+  await openChat(page);
+  await page.evaluate(id => {
+    const save = (key, v) => localStorage.setItem('convault.draft.u1.' + key + ':' + id, JSON.stringify({ at: Date.now(), v }));
+    save('reply', { workId: 'wi_review', questionId: 'question', name: '校对员', seq: 1, text: 'Which edition?', title: 'Review' });
+    save('aside', 'original message draft');
+    save('message', 'answer draft');
+  }, conversation.id);
+  await page.reload();
+  await page.locator('.reply-bar').waitFor();
+  let sessions = 0;
+  await page.route('**' + prefix + '/upload-sessions', route => route.fulfill({
+    json: { upload_id: 'overlap-' + ++sessions, status: 'pending', received_bytes: 0 },
+  }));
+  await page.route('**/api/upload-sessions/overlap-*/chunks/0', route =>
+    route.fulfill({ json: { received_bytes: 4 } }));
+  const completed = n => ({ attachment: { ...file, id: 'att_overlap_' + n, message_id: null,
+    original_name: '周报.txt', size_bytes: 4 } });
+  const firstUpload = await holdPost(page, '/api/upload-sessions/overlap-1/complete', completed(1));
+  await page.route('**/api/upload-sessions/overlap-2/complete', route => route.fulfill({ json: completed(2) }));
+  const choose = () => page.locator('.composer input[type=file]').evaluate(input => {
+    const dt = new DataTransfer();
+    dt.items.add(new File(['east'], '周报.txt', { type: 'text/plain', lastModified: 456 }));
+    input.files = dt.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  try {
+    const pending = page.waitForRequest('**/api/upload-sessions/overlap-1/complete');
+    await choose();
+    await pending;
+    await page.getByRole('button', {name: '取消回复（草稿保留）'}).click();
+    assert.equal(await editor(page).inputValue(), 'original message draft');
+    await choose();
+    await page.locator('.pending.done').waitFor();
+    assert.equal(sessions, 2);
+  } finally {
+    firstUpload.release();
+  }
+  const key = 'convault.draft.u1.uploads:' + conversation.id;
+  await page.waitForFunction(key => JSON.parse(localStorage.getItem(key)).v.filter(r => r.attachment).length === 2, key);
+  const entries = await page.evaluate(key => JSON.parse(localStorage.getItem(key)).v, key);
+  assert.equal(entries.find(r => r.answer === 'answer:wi_review:question').attachment.id, 'att_overlap_1');
+  assert.equal(entries.find(r => !r.answer).attachment.id, 'att_overlap_2');
+  assert.equal(await page.locator('.pending.done').count(), 1);
 }
 
 async function crossTabReceipt(page) {
@@ -285,7 +411,7 @@ async function proxyChunk401(page) {
 async function revisitedAssignment(page) {
   await openChat(page);
   await page.route('**' + prefix + '/executors', r => r.fulfill({
-    json: { executors: [{ token_id: 'agent', name: '校对员', presence: 'connected' }] },
+    json: { executors: [{ token_id: 'agent', name: '校对员', permissions: ['read', 'execute_work'], presence: 'connected' }] },
   }));
   await quote(page, 1);
   await editor(page).fill('@');
@@ -310,9 +436,9 @@ async function revisitedAssignment(page) {
   await page.locator('.assign-bar').waitFor();
   await page.getByLabel('移除引用 #1').waitFor();
   release();
-  await page.getByText(/派单失败/).waitFor();
+  await page.getByText(/尚未收到派单回执/).waitFor();
   await page.reload();
-  await page.getByText(/派单失败/).waitFor();
+  await page.getByText(/尚未收到派单回执/).waitFor();
   await page.locator('.composer .send').click();
   await page.waitForFunction(() => document.querySelector('.composer textarea')?.value === '');
   assert.deepEqual(attempts[0], attempts[1]);
@@ -323,7 +449,7 @@ async function revisitedAssignment(page) {
 
 async function retryContinuedTask(page) {
   await mockApi(page);
-  const executor = { token_id: 'agent', name: '校对员', presence: 'connected' };
+  const executor = { token_id: 'agent', name: '校对员', permissions: ['read', 'execute_work'], presence: 'connected' };
   const work = { work_item_id: 'work_resume', title: 'review', status: 'completed', conversation_id: conversation.id,
     created_at: conversation.created_at, updated_at: conversation.updated_at, executor, outstanding_inputs: 0 };
   const quoted = { ...first, work: { work_item_id: work.work_item_id, kind: 'result', material_ids: [], run_id: null } };
@@ -351,7 +477,7 @@ async function retryContinuedTask(page) {
   await page.locator('.assign-bar').filter({ hasText: '继续任务' }).waitFor();
   await editor(page).fill('Continue review');
   await page.locator('.composer .send').click();
-  await page.getByText(/派单失败/).waitFor();
+  await page.getByText(/尚未收到派单回执/).waitFor();
   await page.reload();
   await page.locator('.assign-bar').filter({ hasText: '继续任务' }).waitFor();
   await page.locator('.pending.done').waitFor();
@@ -419,7 +545,7 @@ async function logout(page) {
 for (const engine of [webkit, chromium]) {
   const browser = await engine.launch();
   try {
-    for (const check of [ordinaryMessage, failedMessage, revisitedMessage, quickAssign, answer, crossTabReceipt, proxy401, renewedSession, proxyChunk401, revisitedAssignment, retryContinuedTask, attachmentProbe, logout]) {
+    for (const check of [delayedSpaceReceipt, blockedStorage, uploadLookupFailure, ordinaryMessage, failedMessage, revisitedMessage, quickAssign, answer, cancelStandaloneAnswer, overlappingAnswerUpload, crossTabReceipt, proxy401, renewedSession, proxyChunk401, revisitedAssignment, retryContinuedTask, attachmentProbe, logout]) {
       const context = await browser.newContext({ ...devices['iPhone 17 Pro'], locale: 'zh-CN', serviceWorkers: 'block' });
       const page = await context.newPage();
       page.setDefaultTimeout(6000);

@@ -42,7 +42,7 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .project_links import conversation_url
-from ..models import Attachment, AttachmentContent, AttachmentTextChunk, Conversation, Message
+from ..models import Attachment, AttachmentContent, AttachmentTextChunk, Conversation, Message, WorkItem
 from .conversations import INLINE_IMAGE_MIMES, Invalid, iso, text_by_type
 from .fold_table import FROM, TO
 
@@ -132,11 +132,14 @@ class SearchRequest:
     include_archived: bool = False
     cursor: str | None = None
     limit: int = DEFAULT_LIMIT
+    adopted_only: bool = False
 
 
 def _digest(terms: list[str], r: SearchRequest, types: list[str], lo, hi) -> str:  # noqa: ANN001
-    key = json.dumps([[_fold(t) for t in terms], r.conversation_id, types, iso(lo), iso(hi), bool(r.include_archived)],
-                     ensure_ascii=False)
+    fields = [[_fold(t) for t in terms], r.conversation_id, types, iso(lo), iso(hi), bool(r.include_archived)]
+    if r.adopted_only:
+        fields.append('adopted')
+    key = json.dumps(fields, ensure_ascii=False)
     return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
@@ -212,6 +215,8 @@ def search(db: Session, r: SearchRequest, *, only_ids: Collection[str] | None, b
     unknown = set(r.types or ()) - set(TYPES)
     if unknown:
         raise Invalid(f"unknown result type(s): {', '.join(sorted(unknown))} (use {', '.join(TYPES)})")
+    if r.adopted_only:
+        types = ['message']
     limit = max(1, min(int(r.limit or DEFAULT_LIMIT), MAX_LIMIT))
     lo, hi = parse_time(r.date_from, end=False), parse_time(r.date_to, end=True)
     if lo and hi and lo >= hi:
@@ -280,8 +285,17 @@ def search(db: Session, r: SearchRequest, *, only_ids: Collection[str] | None, b
             q = (select(Message.id, Message.seq, Message.conversation_id, Conversation.title, Conversation.archived_at,
                         ts.label("ts"), *_excerpt_cols(Message.text, Message.text_fold, terms, width))
                  .join(Conversation, Conversation.id == Message.conversation_id)
-                 .where(*conv_conds, *matches(Message.text_fold), *window(ts, Message.id, rank))
-                 .order_by(ts.desc(), Message.id.desc()).limit(limit + 1))
+                 .where(*conv_conds, *window(ts, Message.id, rank)))
+            if r.adopted_only:
+                recorded = func.jsonb_build_array(func.jsonb_build_object('result_message_id', Message.id))
+                q = q.join(WorkItem, (WorkItem.id == Message.work_item_id) &
+                           (WorkItem.conversation_id == Message.conversation_id)).where(
+                    Message.work['kind'].astext == 'result',
+                    WorkItem.collaboration['confirmations'].bool_op('@>')(recorded),
+                    or_(and_(*matches(Message.text_fold)), and_(*matches(func.cv_fold(WorkItem.title)))))
+            else:
+                q = q.where(*matches(Message.text_fold))
+            q = q.order_by(ts.desc(), Message.id.desc()).limit(limit + 1)
             for row in db.execute(q):
                 ex, before, after = _excerpt(row.ex, row.ex_start, row.ex_len)
                 rows.append((row.ts, rank, row.id, {

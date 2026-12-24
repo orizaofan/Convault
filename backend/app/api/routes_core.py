@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from typing import Annotated
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -31,10 +32,11 @@ from ..security.auth import (
 from ..services import archive_preview as zip_svc
 from ..services import attachments as att_svc
 from ..services.avatars import avatar_url_for
+from ..services.boards import BoardSnapshot
 from ..services import content_index as idx_svc
 from ..services import conversations as conv
 from ..services import deletion as del_svc
-from ..services import recorder
+from ..services import collections, corrections, member_mentions, recorder
 from ..services import office_preview as office_svc
 from ..services import steward as stw_svc
 from ..security.permissions import READ
@@ -196,6 +198,7 @@ def change_password(body: PasswordIn, p: Principal = Depends(require_user), db: 
 
 @router.get("/api/conversations")
 def list_conversations(
+    include_mentions: bool = False,
     q: str | None = None,
     archived: str = Query("exclude", pattern="^(exclude|include|only)$"),
     cursor: str | None = None,
@@ -214,6 +217,8 @@ def list_conversations(
         "items": [{**conv.conversation_dict(c), "last_message": last.get(c.id)} for c in rows],
         "next_cursor": nxt,
         "archived_count": archived_count,
+        **({"mention": member_mentions.next_notice(db, p.user_id, p.space_id)}
+           if include_mentions and p.kind == "user" and p.space_id and p.user_id else {}),
     }
 
 
@@ -237,9 +242,16 @@ def create_conversation(body: ConversationIn, _: Principal = Depends(require_use
     return conv.conversation_dict(conversation)
 
 
+def _conversation_detail(db: Session, p: Principal, conversation: Conversation) -> dict:
+    data = conv.conversation_dict(conversation, detail=True)
+    if p.is_personal_user and corrections.can_offer(db, conversation):
+        data["can_check_correction"] = True
+    return data
+
+
 @router.get("/api/conversations/{conversation_id}")
 def get_conversation(conversation_id: str, p: Principal = Depends(require_reader), db: Session = DB):
-    return conv.conversation_dict(visible_conversation(db, p, conversation_id), detail=True)
+    return _conversation_detail(db, p, visible_conversation(db, p, conversation_id))
 
 
 @router.get("/api/conversations/{conversation_id}/sync")
@@ -278,7 +290,7 @@ class ConversationPatch(BaseModel):
 
 @router.patch("/api/conversations/{conversation_id}")
 def patch_conversation(conversation_id: str, body: ConversationPatch, request: Request,
-                       _: Principal = Depends(require_user), db: Session = DB):
+                       p: Principal = Depends(require_user), db: Session = DB):
     c = conv.get_conversation(db, conversation_id)
     if body.title is not None:
         c = conv.rename_conversation(db, conversation_id, body.title)
@@ -291,7 +303,7 @@ def patch_conversation(conversation_id: str, body: ConversationPatch, request: R
         c = conv.set_auto_index(db, conversation_id, body.auto_index)
         if body.auto_index and not was:
             idx_svc.request_index(db, settings_of(request), conversation_id)
-    return conv.conversation_dict(c, detail=True)
+    return _conversation_detail(db, p, c)
 
 
 @router.delete("/api/conversations/{conversation_id}")
@@ -312,12 +324,14 @@ def list_messages(
     p: Principal = Depends(require_reader),
     db: Session = DB,
 ):
-    visible_conversation(db, p, conversation_id)
-    rows, has_more = conv.list_messages(db, conversation_id, after_seq=after_seq, before_seq=before_seq, limit=limit)
+    conversation = visible_conversation(db, p, conversation_id)
+    rows, has_more = conv.message_page(db, conversation, after_seq=after_seq, before_seq=before_seq, limit=limit)
     quotes = conv.preload_quotes(db, conversation_id, rows)
     avatars = conv.preload_author_avatars(db, rows)
     im_senders = conv.preload_im_senders(db, rows)
-    items = [conv.message_dict(m, preloaded_quotes=quotes, author_avatars=avatars, im_senders=im_senders) for m in rows]
+    items = [conv.message_dict(m, preloaded_quotes=quotes, author_avatars=avatars, im_senders=im_senders,
+                               collection_sources=p.kind == "user",
+                               include_correction=p.is_personal_user) for m in rows]
     for d, m in zip(items, rows):  # 第 n 轮 on task results (computed, nothing stored)
         if d["work"] and d["work"]["kind"] == "result":
             d["work"]["round"] = (rev_svc.result_round(db, m) or {}).get("number")
@@ -325,14 +339,45 @@ def list_messages(
             from ..services import forwards as fwd_svc
 
             d["forward"] = fwd_svc.view(db, m, can_see_source=False)
-    return {"items": items, "has_more": has_more}
+    if p.kind == "user" and p.space_id and p.user_id:
+        member_mentions.annotate(db, p.user_id, p.space_id, items)
+    page = {"items": items, "has_more": has_more}
+    # The next statement may see a newer commit than the conversation read.
+    # Only attach totals covering the entire page, otherwise the UI rechecks.
+    if (p.kind == "user" and after_seq is not None and before_seq is None
+            and rows and conversation.last_seq >= rows[-1].seq):
+        page["counts"] = {
+            "last_seq": conversation.last_seq, "message_count": conversation.message_count,
+            "attachment_count": conversation.attachment_count, "attachment_bytes": conversation.attachment_bytes,
+            "updated_at": conv.iso(conversation.updated_at), "last_message_at": conv.iso(conversation.last_message_at),
+        }
+    return page
 
 
-class MessageIn(BaseModel):
+@router.post("/api/messages/{message_id}/mention-seen")
+def mark_mention_seen(message_id: str, p: Principal = Depends(require_user), db: Session = DB):
+    if p.space_id and p.user_id:
+        member_mentions.seen(db, p.user_id, p.space_id, message_id)
+    return {"ok": True}
+
+
+class CorrectionOption(BaseModel):
+    check_correction: bool = Field(default=False, strict=True)
+
+    @property
+    def correction_request(self) -> bool | None:
+        # Only clients that omit the field entirely use legacy language detection.
+        return self.check_correction if "check_correction" in self.model_fields_set else None
+
+
+class MessageIn(CorrectionOption):
+    board_snapshot: BoardSnapshot | None = None
     text: str = ""
     attachment_ids: list[str] = Field(default_factory=list)
     client_message_id: str | None = Field(default=None, max_length=100)
     reply_to_message_id: str | None = Field(default=None, max_length=40)
+    reference_message_ids: list[Annotated[str, Field(min_length=1, max_length=40)]] = Field(default_factory=list, max_length=19)
+    mention_user_ids: list[Annotated[int, Field(strict=True, gt=0, le=2147483647)]] = Field(default_factory=list, max_length=8)
     mention_token_ids: list[str] = Field(default_factory=list, max_length=20)
 
 
@@ -340,10 +385,15 @@ class MessageIn(BaseModel):
 def post_message(conversation_id: str, body: MessageIn, request: Request, p: Principal = Depends(require_user),
                  db: Session = DB):
     s = settings_of(request)
+    if body.board_snapshot:
+        visible_conversation(db, p, conversation_id)
     msg, created = conv.post_message(
         db, conversation_id, body.text, body.attachment_ids, client_message_id=body.client_message_id,
+        board_snapshot=body.board_snapshot,
         reply_to_message_id=body.reply_to_message_id,
         mention_token_ids=body.mention_token_ids,
+        reference_message_ids=body.reference_message_ids,
+        mention_user_ids=body.mention_user_ids,
         author_user_id=p.user_id if p.space_id is not None else None,
         author_name=p.username if p.space_id is not None else None,
         max_chars=s.max_message_chars, max_attachments=s.max_attachments_per_message,
@@ -352,9 +402,30 @@ def post_message(conversation_id: str, body: MessageIn, request: Request, p: Pri
         from ..services.uploads import mark_attached
 
         mark_attached(db, [a.id for a in msg.attachments])
+        if p.is_personal_user and msg.reply_to_message_id:
+            corrections.consider(db, msg, requested=body.correction_request)
     quotes = conv.preload_quotes(db, conversation_id, [msg])
-    data = conv.message_dict(msg, preloaded_quotes=quotes)
+    data = conv.message_dict(msg, preloaded_quotes=quotes, include_correction=p.is_personal_user)
     return data if created else JSONResponse(data, status_code=200)
+
+
+@router.post("/api/collections/preview")
+def preview_collection(body: collections.Selection, p: Principal = Depends(require_user), db: Session = DB):
+    if p.space_id is not None:
+        raise HTTPException(403, "personal space only")
+    return collections.preview(db, body.items)
+
+
+@router.post("/api/collections")
+def collect_messages(body: collections.Submit, request: Request, p: Principal = Depends(require_user), db: Session = DB):
+    if p.space_id is not None:
+        raise HTTPException(403, "personal space only")
+    try:
+        return collections.save(db, settings_of(request), store_of(request), p, body)
+    except recorder.IdempotencyConflict as exc:
+        raise HTTPException(409, {"code": "already_saved"}) from exc
+    except collections.SelectionChanged as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 class ForwardIn(BaseModel):
@@ -388,12 +459,38 @@ def conversation_visibility(conversation_id: str, _: Principal = Depends(require
     return fwd_svc.destination_visibility(db, conversation_id)
 
 
+@router.get("/api/conversations/{conversation_id}/boards")
+def list_boards(
+    conversation_id: str,
+    before_seq: int | None = Query(None, ge=1),
+    limit: int = Query(40, ge=1, le=100),
+    p: Principal = Depends(require_user),
+    db: Session = DB,
+):
+    """Find shared board cards in history without loading message pages or contacting the provider."""
+    visible_conversation(db, p, conversation_id)
+    # The reserved Markdown title records an explicit share. The client validates the full URL
+    # and label before making any candidate clickable. Edits and deletions need no second write.
+    stmt = select(Message.seq, Message.text).where(
+        Message.conversation_id == conversation_id,
+        Message.text.like('[%](https://excalidraw.com% "Excalidraw")'),
+    )
+    if before_seq is not None:
+        stmt = stmt.where(Message.seq < before_seq)
+    rows = db.execute(stmt.order_by(Message.seq.desc()).limit(limit + 1)).all()
+    return {
+        "items": [{"seq": row.seq, "text": row.text} for row in rows[:limit]],
+        "has_more": len(rows) > limit,
+    }
+
+
 @router.get("/api/conversations/{conversation_id}/pins")
 def list_pins(conversation_id: str, p: Principal = Depends(require_reader), db: Session = DB):
     """Pinned messages, oldest first (the full message, so the UI can show and locate it)."""
     visible_conversation(db, p, conversation_id)
     rows = conv.pinned_messages(db, conversation_id)
-    items = [conv.message_dict(m) for m in rows]
+    items = [conv.message_dict(m, collection_sources=p.kind == "user",
+                               include_correction=p.is_personal_user) for m in rows]
     if p.kind == "token":
         from ..services import forwards as fwd_svc
 
@@ -408,11 +505,11 @@ class PinIn(BaseModel):
 
 
 @router.put("/api/messages/{message_id}/pin")
-def pin_message(message_id: str, body: PinIn, _: Principal = Depends(require_user), db: Session = DB):
-    return conv.message_dict(conv.set_pinned(db, message_id, body.pinned))
+def pin_message(message_id: str, body: PinIn, p: Principal = Depends(require_user), db: Session = DB):
+    return conv.message_dict(conv.set_pinned(db, message_id, body.pinned), include_correction=p.is_personal_user)
 
 
-class MessageEdit(BaseModel):
+class MessageEdit(CorrectionOption):
     text: str
     base_revision: int = Field(ge=0)
 
@@ -425,10 +522,11 @@ def edit_message(message_id: str, body: MessageEdit, request: Request, p: Princi
     m = conv.edit_message(
         db, message_id, body.text, body.base_revision,
         max_chars=settings_of(request).max_message_chars,
+        check_correction=body.correction_request,
         actor_user_id=p.user_id,
         can_moderate=p.can_manage_space,
     )
-    return conv.message_dict(m)
+    return conv.message_dict(m, include_correction=p.is_personal_user)
 
 
 @router.delete("/api/messages/{message_id}")
@@ -441,12 +539,13 @@ def delete_message(message_id: str, p: Principal = Depends(require_user), db: Se
 def request_message_summary(
     message_id: str,
     include_conversation: bool = Query(False),
-    _: Principal = Depends(require_user),
+    p: Principal = Depends(require_user),
     db: Session = DB,
 ):
     """Ask the Steward to write a concise summary for this message (original text is never altered)."""
     try:
-        return conv.message_dict(stw_svc.request_message_summary(db, message_id, include_conversation=include_conversation))
+        m = stw_svc.request_message_summary(db, message_id, include_conversation=include_conversation)
+        return conv.message_dict(m, include_correction=p.is_personal_user)
     except stw_svc.StewardOutOfScope as e:
         raise HTTPException(
             status_code=409,
@@ -455,9 +554,9 @@ def request_message_summary(
 
 
 @router.delete("/api/messages/{message_id}/summary")
-def clear_message_summary(message_id: str, _: Principal = Depends(require_user), db: Session = DB):
+def clear_message_summary(message_id: str, p: Principal = Depends(require_user), db: Session = DB):
     """Remove the Steward summary or cancel a pending summary request on this message."""
-    return conv.message_dict(stw_svc.clear_message_summary(db, message_id))
+    return conv.message_dict(stw_svc.clear_message_summary(db, message_id), include_correction=p.is_personal_user)
 
 
 # ------------------------------------------------------------- file drawer
@@ -562,6 +661,7 @@ def search(
     date_from: str | None = Query(None, max_length=40),
     date_to: str | None = Query(None, max_length=40),
     include_archived: bool = False,
+    adopted_only: bool = False,
     cursor: str | None = Query(None, max_length=500),
     limit: int = Query(search_svc.DEFAULT_LIMIT, ge=1, le=search_svc.MAX_LIMIT),
     p: Principal = Depends(require_reader),
@@ -570,11 +670,16 @@ def search(
     """Titles, descriptions, message text, attachment filenames and indexed file contents the caller may
     read (docs/search.md)."""
     req = search_svc.SearchRequest(
-        query=q, conversation_id=conversation_id or None,
+        query=q, conversation_id=conversation_id or None, adopted_only=adopted_only,
         types=[t for t in (types or "").split(",") if t] or None,
         date_from=date_from, date_to=date_to, include_archived=include_archived, cursor=cursor, limit=limit,
     )
+    if adopted_only and p.kind != "user":
+        raise HTTPException(403, "Adoption history requires a workspace member")
     r = visible_search(db, p, req, settings_of(request).public_base_url)
+    if p.kind == "user":
+        from ..services.conclusions import annotate
+        annotate(db, r["items"])
     for item in r["items"]:
         item["excerpt_parts"] = search_svc.excerpt_parts(item["excerpt"], r["terms"])
     return r
@@ -1021,6 +1126,23 @@ async def event_stream(request: Request, p: Principal = Depends(require_user)):
 @router.get("/api/attachments/{attachment_id}/revisions")
 def attachment_revisions(attachment_id: str, p: Principal = Depends(require_reader), db: Session = DB):
     return rev_svc.family(db, p, attachment_id)
+
+
+class ReturnRevisionIn(BaseModel):
+    attachment_id: str = Field(min_length=1, max_length=40)
+    revises_attachment_id: str = Field(min_length=1, max_length=40)
+    client_message_id: str = Field(min_length=8, max_length=100)
+
+
+@router.post("/api/conversations/{conversation_id}/revisions", status_code=201)
+def return_revision(conversation_id: str, body: ReturnRevisionIn, request: Request,
+                    p: Principal = Depends(require_user), db: Session = DB):
+    """Publish one staged file and its explicit parent as a single retriable write."""
+    message, created = rev_svc.return_copy(
+        db, p, settings_of(request), conversation_id, body.attachment_id, body.revises_attachment_id,
+        body.client_message_id)
+    return JSONResponse({"message_id": message.id, "attachment_id": body.attachment_id,
+                         "revises_attachment_id": body.revises_attachment_id}, status_code=201 if created else 200)
 
 
 class RevisionLinkIn(BaseModel):

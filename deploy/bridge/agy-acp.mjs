@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { openWork } from './agy-work.mjs';
+import { assignedPrompt } from './work-prompts.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERIFY_PROMPT = '这是用户授权的 agy webhook ACP 唤醒联调。不要调用任何工具，不读写文件、不处理任务、不发送外部消息。只回复 AGY_WEBHOOK_WAKE_OK。';
@@ -14,7 +15,7 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
   if (config.transport !== 'acp') throw fail('Only the official ACP transport is enabled');
   let sessionId = store.get('conversationId');
   if (sessionId && !UUID.test(sessionId)) throw fail('Invalid saved ACP session');
-  const kind = store.db.prepare('SELECT kind FROM agy_kinds WHERE id=?').get(event.id)?.kind;
+  const kind = config.isolatedTask ? 'task' : store.db.prepare('SELECT kind FROM agy_kinds WHERE id=?').get(event.id)?.kind;
   const verification = kind === 'test' || kind === 'bridge.verification';
   const yolo = (kind === 'wake' || kind === 'task') && config.assignedWork === true && config.dangerouslySkipPermissions === true;
   let mcpServers = verification ? [] : (config.mcpServers ?? []);
@@ -56,7 +57,7 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
   const terminate = () => {
     const kill = signal => {
       if (closed) return;
-      try { if (child?.pid) process.kill(-child.pid, signal); else child?.kill(signal); }
+      try { if (child?.pid && !config.managedTask) process.kill(-child.pid, signal); else child?.kill(signal); }
       catch { child?.kill(signal); }
     };
     kill('SIGTERM');
@@ -126,10 +127,14 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
   };
   try {
     if (!verification && config.assignedWork) {
-      work = await openWork(config,event.id,sessionId,entry=>{
+      const options=config.isolatedTask ? {...config,onStopped:(reason,network)=>{
+        record('work',{status:'workflow_stopped',reason});
+        abort(Object.assign(fail(reason),{network}));
+      }} : config;
+      work = await openWork(options,event.id,sessionId,entry=>{
         record('work',entry);
         store.set('lastWork',JSON.stringify(entry));
-      },remote,store,kind==='task' && Date.now()-event.received>5000,kind==='task');
+      },remote,store,kind==='task' && Date.now()-event.received>5000,kind==='task',true);
       // A single agent turn can finish multiple tasks before older wakes drain.
       if (!work) return;
       mcpServers=[work.server];
@@ -138,8 +143,9 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
     const args = ['acp'];
     if (yolo) args.push('--dangerously-skip-permissions');
     child = spawnFn(config.agyExecutable, args, {
-      cwd: config.workspace, env, shell: false, detached: true, stdio: ['pipe', 'pipe', 'pipe']
+      cwd: config.workspace, env, shell: false, detached: !config.managedTask, stdio: ['pipe', 'pipe', 'pipe']
     });
+    work?.clientStarted(child);
     child.once('error', () => abort(fail('Could not start the official ACP server')));
     child.once('close', (code, signal) => {
       closed = true;
@@ -175,7 +181,12 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
     });
     if (init?.protocolVersion !== 1) throw fail('Unsupported ACP protocol version');
     if (mcpServers.length && init.agentCapabilities?.mcpCapabilities?.http !== true) throw fail('Official ACP server does not support HTTP MCP');
+    // Older ACP clients give up on tool registration during session/new or
+    // session/load if the upstream catalog is still loading. Process startup
+    // and the ACP handshake still overlap discovery.
+    if (work) await work.catalogReady;
     const params = { cwd: config.workspace, mcpServers };
+    let thoughtLevel;
     if (sessionId) {
       if (init.agentCapabilities?.loadSession !== true) throw fail('ACP server cannot load the saved session');
       const loaded = await rpc('session/load', { ...params, sessionId });
@@ -184,14 +195,31 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
       const session = await rpc('session/new', params);
       if (!UUID.test(session?.sessionId ?? '')) throw fail('Invalid new ACP session ID');
       sessionId = session.sessionId;
+      thoughtLevel=session.configOptions?.find(o=>o.id==='thought_level' && o.type==='select');
       store.set('conversationId', sessionId);
     }
     await rpc('session/set_mode', { sessionId, modeId: config.mode });
-    const prompt=work ? config.wakePrompt + '\n本轮任务工具说明（优先于通用步骤）：list_my_work 若已返回 assessment，直接依据它判断是否领取，无需再评估同一项。仅处理 claimable。领取后若 context.collaboration.planning 为 true，请先报告进展，再用 submit_collaboration_plan 按 candidates 各分一项互补任务，不能用 submit_work_result 代替分工。提交成功即结束规划轮。返回 next_assignment 时已查询并评估本人分支，自主判断，适合就直接 claim_work_item，否则按规则处理；没有该字段再查 list_my_work。依赖未齐不要等待，等系统再次唤醒。普通执行与最终汇总仍用 submit_work_result。交修订件时 upload_ids 用本轮 upload_id，revisions 中 revises_attachment_id 用 context.latest_result.files 的原附件 ID，另交独立文件可省略 revisions。收到 saved:false 必须根据提示修正。汇总验算不合格时，仅在用户明确授权的分支和次数内调用 return_branch_for_revision，传 run_id、branch_work_item_id、text。成功自动释放汇总，立即结束，切勿等待或再提交。新版交付后会重新唤醒，必须下载最新原件验算并完成汇总。汇总优先直接复制领取返回的 branch_files[].attachment_id 调用 get_attachment，禁止混用旧轮或消息ID。downloaded:false 时按提示更正重试。不能退回或无法交付时务必 request_user_input 说明原因。' : config.wakePrompt;
+    const offer=await work?.preparePrompt(sessionId);
+    if (offer?.resume) {
+      record('work',{status:'resume_offered',work_item_id:offer.resume});
+      const value=config.recoveryThoughtLevel;
+      if (value && thoughtLevel?.currentValue!==value && thoughtLevel?.options?.some(o=>o.value===value)) {
+        await rpc('session/set_config_option',{sessionId,configId:'thought_level',value});
+        record('work',{status:'recovery_thought_level',value});
+      }
+    }
+    const prompt=work ? assignedPrompt(config.wakePrompt,work.server.name,offer) : config.wakePrompt;
     promptSent = true;
-    const result = await rpc('session/prompt', {
-      sessionId, prompt: [{ type: 'text', text: verification ? VERIFY_PROMPT : prompt }]
-    });
+    const sendPrompt=text=>rpc('session/prompt',{sessionId,prompt:[{type:'text',text}]});
+    let result = await sendPrompt(verification ? VERIFY_PROMPT : prompt);
+    if (config.isolatedTask && config.resumeTask && result?.stopReason==='end_turn' && !approvalBlocked) {
+      const retry=await work.retryUnclaimed();
+      if (retry) {
+        record('work',{status:'resume_unclaimed',work_item_id:retry.resume});
+        result=await sendPrompt('刚才尚未收到签收回执，请检查工具名和参数。'+
+          assignedPrompt(config.wakePrompt,work.server.name,retry));
+      }
+    }
     if (approvalBlocked) throw fail('ACP requested user approval or an unavailable client capability; inspect before retrying');
     if (result?.stopReason !== 'end_turn') throw fail('ACP did not confirm end_turn; inspect local run log');
     try { await work?.confirm(); }

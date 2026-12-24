@@ -1,10 +1,14 @@
+import { observeResults } from "./visibleResults";
+import { useContinueTasks } from "./ContinueTasks";
+import { useLatestRefresh } from "../useLatestRefresh";
 import { useActionCooldown, useSingleAction } from "../useActionCooldown";
 import { RouteVisible } from "../layout";
+import DispatchReview from "./DispatchReview";
 import CollaborationPlan, { useTeamMembers } from "./CollaborationPlan";
 import CollaborationStatus from "./CollaborationStatus";
 import { validCollaboration } from "../collaboration";
 import WorkRelations from "./WorkRelations";
-import { useContext, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useId, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, getActiveSpaceId, Message, ToolTraceItem, ToolTraceResponse, WorkAction, WorkEntry, WorkFile, WorkMaterial, WorkOverview, WorkPhase, WorkStatus, WorkSummary, WorkRead, url } from "../api";
 import { formatBytes, formatDateTime, uuid } from "../format";
 import { confirmDialog, notify } from "./Dialog";
@@ -15,8 +19,8 @@ import ConversationPanel from "./ConversationPanel";
 import Menu from "./Menu";
 import Clamp from "./Clamp";
 import { RunnerSetup } from "./RunnerSetup";
-import { canAssign, recommendTeam } from "../recommendTeam";
-import { AgentAvatar, AgentLine, AgentPicker, AgentOptions, useExecutors, presenceText } from "./Agent";
+import { recommendTeam } from "../recommendTeam";
+import { AgentAvatar, AgentPicker, AgentOptions, canDispatch, useExecutors, presenceText } from "./Agent";
 import { highestRiskSeverity, RiskSignalCallout, severityTagClass } from "./RiskSignals";
 import { tr, tk, localized, localizeServerText } from "../i18n";
 import { getStorageUserId, scopedPrefix } from "../storageScope";
@@ -24,6 +28,7 @@ import { readDraftEntry, writeDraft } from "../drafts";
 import type { WorkDraft } from "../newWorkDraft";
 import { dominantTask, phaseOf, taskMotion } from "../characters/motion";
 import ScheduleSection from "./ScheduleSection";
+import WorkProgress, { type PhaseItem, type ProgressVariant, progressStamp, withLatestReceipt } from "./WorkProgress";
 import TraceWaterfall from "./TraceWaterfall";
 import { isSseLive, subscribeEvents } from "../events";
 
@@ -73,6 +78,8 @@ interface Props {
   onOpenDraft: () => void;
   submitting: boolean;
   createError: string;
+  uploadsBlocked?: boolean;
+  uploadSection?: ReactNode;
   onCreate: (recommended?: WorkDraft) => void;
   attach: Message[]; // picked with 添加到任务: sent as materials with the next input
   onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void;
@@ -104,27 +111,33 @@ function waitingLine(wt: NonNullable<WorkOverview["work_item"]["waiting"]>, name
 }
 
 /** What is going on, for the user (the MCP overview's next_actions are written for agents). */
-function statusLine(ov: WorkOverview): string {
-  const w = ov.work_item;
+function statusLine(ov: WorkOverview, w: WorkSummary, readOnly: boolean): string {
   const name = w.executor?.name ? tr("「{name}」", { name: w.executor.name }) : "";
   const r = ov.current_run;
   const late = ov.not_yet_incorporated_seqs.length;
   const round = ov.latest_result?.round ?? ov.results.length;
-  if (w.phase && (w.status === "pending" || w.status === "completed")) {
-    if (w.status === "pending" && w.waiting && w.waiting.code !== "awaiting_agent_owner") return waitingLine(w.waiting, name);
-    if (w.phase.code === "unassigned") return tr("还没有指定执行者：在下方选择执行者。");
-    return phaseLine(w.phase, w.executor?.name, round);
+  if (w.phase) {
+    if (w.phase.code === "waiting_executor" && !w.phase.wake_receipt && !getActiveSpaceId()) {
+      const n = w.executor?.name ?? tr("执行者");
+      return w.phase.executor_presence === "connected"
+        ? tr("{n} 最近连接过，但没有作为执行端轮询；它开始轮询后才会处理。", { n })
+        : tr("等待 {n} 连接，连接后开始处理。", { n });
+    }
+    // The user is looking at the result now. Opening it does not mean accepting it.
+    const shown = w.phase.code === "result_new" ? { ...w, phase: { ...w.phase, code: "delivered" as const } } : w;
+    const line = progressLine(shown, readOnly, round);
+    return w.phase.code === "running" && late ? line + " " + tr("有 {late} 条补充尚未被采纳。", { late }) : line;
   }
   switch (w.status) {
     case "pending":
+      if (readOnly) return phaseBadge(w, true)[0];
       if (w.waiting && w.waiting.code !== "awaiting_agent_owner") return waitingLine(w.waiting, name);
       return name ? tr("等待{name}领取。", { name }) : tr("还没有指定执行者：在下方选择执行者后「继续」。");
     case "in_progress":
-      if (w.phase?.code === "executor_revoked") return phaseLine(w.phase, w.executor?.name);
       if (r?.lease_expired) return tr("{name}自 {v} 起没有心跳，可能已中断。执行者可以重新领取（它会被告知上次的操作结果未知），你也可以取消。", { name, v: formatDateTime(r.heartbeat_at) });
       return tr("{name}正在执行（第 {v} 次，最近心跳 {v2}）。{v3}", { name, v: r?.attempt ?? 1, v2: formatDateTime(r?.heartbeat_at), v3: late ? tr("有 {late} 条补充尚未被采纳。", { late }) : "" });
     case "waiting_for_user":
-      return tr("执行者在等你回答下面的问题。");
+      return readOnly ? tr("等待成员回答") : tr("执行者在等你回答下面的问题。");
     case "completed":
       return late
         ? tr("这一轮已完成；还有 {late} 条补充要求待处理。", { late })
@@ -179,16 +192,35 @@ export const ACTION_LABEL: Record<WorkAction, string> = localized({
   setup_executor: tk("查看原因"),
 });
 
-export function PhaseChip({ w }: { w: Pick<WorkSummary, "status" | "phase"> }) {
-  if (!w.phase || !Array.isArray(PHASE[w.phase.code])) return <StatusChip status={w.status} />;
-  const [label, tone] = PHASE[w.phase.code];
-  const live = w.phase.code === "running";
-  return (
-    <span className={`work-status ${tone}${live ? " is-live" : ""}`}>
-      {live && <span className="live-dot" aria-hidden />}
-      {label}
-    </span>
-  );
+export function needsMyApproval(w: PhaseItem, readOnly = false) {
+  if (readOnly || w.status !== "pending") return false;
+  const gate = w.waiting?.code === "awaiting_agent_owner" ? w.waiting :
+    w.phase?.code === "awaiting_agent_owner" ? w.phase : null;
+  return gate?.owner_user_id != null && gate.owner_user_id === getStorageUserId();
+}
+
+export function phaseBadge(w: PhaseItem, readOnly: boolean): [string, WorkStatus] {
+  const ph = w.phase;
+  if (needsMyApproval(w, readOnly)) return [tr("需要你放行"), "waiting_for_user"];
+  if (w.status === "waiting_for_user" && readOnly) return [tr("等待成员回答"), "pending"];
+  if (!ph || !Array.isArray(PHASE[ph.code])) return [STATUS_LABEL[w.status], w.status];
+  if (ph.code === "waiting_claim" || ph.code === "waiting_executor") {
+    if (ph.wake_receipt) return ph.wake_receipt.ok
+      ? [tr("通知已送达 · 待领取"), "pending"] : [tr("唤醒失败 · 待领取"), "failed"];
+  }
+  if (ph.code === "running" && ph.claimed_at) return [tr("已领取 · 进行中"), "in_progress"];
+  if (ph.code === "waiting_capacity") return [tr("名额已满 · 排队中"), "pending"];
+  return PHASE[ph.code];
+}
+
+export function PhaseChip({ w, readOnly = false, variant }: {
+  w: PhaseItem; readOnly?: boolean; variant?: ProgressVariant | "list";
+}) {
+  // Completed history is still accessible, but a read delivery needs no list badge.
+  if (variant === "list" && w.status === "completed" &&
+      (!w.phase || (w.phase.code === "delivered" && !w.phase.new_result))) return null;
+  const [label, tone] = phaseBadge(w, readOnly);
+  return <WorkProgress w={w} label={label} tone={tone} variant={variant === "list" ? "mark" : variant} />;
 }
 
 // A conversation with tasks shows one status in lists (2026-11-14, QA-01): the most actionable one, in the
@@ -197,33 +229,63 @@ export function PhaseChip({ w }: { w: Pick<WorkSummary, "status" | "phase"> }) {
 // show nothing.
 
 export interface ConversationStatus {
-  label: string;
+  item: WorkSummary;
   /** A sentence for the tooltip and screen readers. */
   line: string;
   tone: "attention" | "result" | "running" | "waiting";
   /** Other tasks really being worked on (phase running), so they stay discoverable under an attention state. */
   alsoRunning: number;
 }
-export function conversationStatus(tasks: WorkSummary[]): ConversationStatus | null {
+export function conversationStatus(tasks: WorkSummary[], readOnly = false): ConversationStatus | null {
   const top = dominantTask(tasks);
   if (!top) return null;
   const code = phaseOf(top);
   if (!code || !Array.isArray(PHASE[code])) return null;
   const running = new Set(tasks.filter((w) => w.work_item_id !== top!.work_item_id && phaseOf(w) === "running").map((w) => w.work_item_id)).size;
+  const waiting = !needsMyApproval(top, readOnly) && (
+    code === "waiting_capacity" || code === "owner_paused" || code === "waiting_dependency" ||
+    code === "awaiting_agent_owner" || (code === "waiting_claim" && top.phase?.wake_receipt?.ok !== false) ||
+    (code === "waiting_executor" && top.phase?.wake_receipt?.ok === true)
+  );
   return {
-    label: PHASE[code][0],
-    line: top.phase ? phaseLine(top.phase, top.executor?.name) : PHASE[code][0],
-    tone: code === "running" ? "running" : code === "result_new" ? "result" : code === "waiting_claim" || code === "waiting_capacity" ? "waiting" : "attention",
+    item: top,
+    line: progressLine(top, readOnly),
+    tone: code === "running" ? "running" : code === "result_new" ? "result" : waiting || readOnly ? "waiting" : "attention",
     alsoRunning: running,
   };
 }
 
+export function liveProgress(w: WorkSummary) {
+  return w.status === "in_progress" && w.phase?.code === "running" && w.excerpt?.kind === "progress"
+    ? w.excerpt.text : null;
+}
+
 /** One sentence for the user. The executor's delivery is never presented as the user's acceptance. */
-export function phaseLine(ph: WorkPhase, executor: string | null | undefined, round?: number | null): string {
+export function progressLine(w: WorkSummary, readOnly = false, round: number | null | undefined = w.excerpt?.round): string {
+  const ph = w.phase;
+  if (!ph) return phaseBadge(w, readOnly)[0];
+  const executor = w.executor?.name;
   const name = executor ? tr("「{executor}」", { executor }) : tr("执行者");
+  if (ph.code === "awaiting_agent_owner" || w.waiting?.code === "awaiting_agent_owner") {
+    const reason = w.waiting?.reason || ph.reason;
+    return needsMyApproval(w, readOnly)
+      ? tr("{name}正等待你确认放行（{reason}）。放行后本地执行端将按完整能力处理。", {
+          name, reason: reason ? localizeServerText(reason) : tr("已启用持有者放行策略"),
+        })
+      : tr("等待{name}的持有者确认放行后开始执行。", { name });
+  }
+  if (ph.code === "waiting_executor" || ph.code === "waiting_claim") {
+    const n = executor ?? tr("执行者");
+    if (ph.wake_receipt) return ph.wake_receipt.ok
+      ? tr("「{n}」的唤醒通知已送达，等待执行端领取任务。", { n })
+      : tr("「{n}」唤醒失败，尚未领取任务。", { n });
+    if (ph.code === "waiting_claim" && (ph.executor_wake === "webhook" || w.executor?.has_webhook))
+      return tr("等待「{n}」的唤醒回执或任务领取。", { n });
+  }
   const nth = round ? tr("第 {round} 轮", { round }) : "";
   switch (ph.code) {
     case "needs_answer":
+      if (readOnly) return tr("{name}正在等待可编辑此项目的成员回答。", { name });
       return ph.question_expires_at
         ? tr("{name}在等你回答问题（期限：{time}）。", { name, time: formatDateTime(ph.question_expires_at) })
         : tr("{name}在等你回答问题。", { name });
@@ -233,16 +295,20 @@ export function phaseLine(ph: WorkPhase, executor: string | null | undefined, ro
     case "result_new":
       return round ? tr("{name}交付了第 {round} 轮结果，你还没看过。", { name, round }) : tr("{name}交付了结果，你还没看过。", { name });
     case "delivered":
+      if (readOnly) return tr("{name}已交付结果。", { name });
       return round
         ? tr("{name}已交付第 {round} 轮结果。需要修改就写明要求并继续，之前的结果都会保留。", { name, round })
         : tr("{name}已交付结果。需要修改就写明要求并继续，之前的结果都会保留。", { name });
     case "failed":
+      if (readOnly) return tr("{name}报告执行失败。", { name });
       return tr("{name}报告执行失败。可以补充说明后继续，或换一个执行者。", { name });
     case "running":
       return tr("{name}正在执行{v}。", { name, v: ph.heartbeat_at ? tr("，最近心跳 {v}", { v: formatDateTime(ph.heartbeat_at) }) : "" });
     case "stalled":
+      if (readOnly) return tr("{name}停止报告进展，等待执行者重新领取。", { name });
       return tr("{name}{v}没有心跳，可能已中断。它可以重新领取，你也可以换执行者。", { name, v: ph.heartbeat_at ? tr("自 {v} 起", { v: formatDateTime(ph.heartbeat_at) }) : "" });
     case "executor_revoked":
+      if (readOnly) return tr("执行者已失去权限");
       return tr("{name}的访问权限已被吊销或过期，无法继续这次执行。请换执行者，或取消任务。", { name });
     case "unassigned":
       return tr("还没有指定执行者。");
@@ -252,28 +318,21 @@ export function phaseLine(ph: WorkPhase, executor: string | null | undefined, ro
     }
     case "owner_paused":
       return tr("持有者已暂停接新任务，可在「我的智能体」恢复。");
-    case "awaiting_agent_owner":
-      return ph.owner_user_id != null && ph.owner_user_id === getStorageUserId()
-        ? tr("{name}正等待你确认放行（{reason}）。放行后本地执行端将按完整能力处理。", {
-            name,
-            reason: ph.reason ? localizeServerText(ph.reason) : tr("已启用持有者放行策略"),
-          })
-        : tr("等待{name}的持有者确认放行后开始执行。", { name });
     case "waiting_dependency":
       return tr("等待上游任务完成，或更新已过期的评审依据。");
     case "executor_unavailable":
+      if (readOnly) return tr("执行者不可用");
       return tr("{name}的令牌已吊销或过期，请换一个执行者。", { name });
     case "waiting_capacity":
-      if (getActiveSpaceId()) return tr("{name}暂时没有空闲执行名额。", { name });
-      return tr("{name}正在处理别的任务（同时只做 {v} 个），空出后会领取。", { name, v: ph.reason?.match(/limit is (\d+)/)?.[1] ?? 1 });
+      return tr("{name}正在处理别的任务，等待空出执行名额。", { name });
     case "waiting_executor":
-      if (getActiveSpaceId()) return ph.reason || tr("等待{name}领取任务。是否接单由持有者决定。", { name });
+      if (getActiveSpaceId()) return tr("等待{name}连接执行端。是否接单由持有者决定。", { name });
       return tr("已指派给{name}，它{v}；它的电脑上定时运行起来之后，任务才会开始。", { name, v: presenceText(ph.executor_presence, ph.executor_last_poll_at) });
     case "waiting_claim":
-      if (getActiveSpaceId()) return ph.reason || tr("等待{name}领取任务。是否接单由持有者决定。", { name });
+      if (getActiveSpaceId()) return tr("等待{name}领取任务。是否接单由持有者决定。", { name });
       return tr("等待{name}下次轮询时领取（{v}）。", { name, v: presenceText(ph.executor_presence, ph.executor_last_poll_at) });
     case "cancelled":
-      return tr("已取消。写明要求后继续即可重新开始。");
+      return readOnly ? tr("已取消") : tr("已取消。写明要求后继续即可重新开始。");
   }
 }
 
@@ -367,38 +426,67 @@ function Materials({ items, onLocate, onOpen }: { items: WorkMaterial[]; onLocat
   );
 }
 
-function CreateForm({ conversationId, isPrivate, draft, onDraft, submitting, createError, onCreate }: Pick<Props, "conversationId" | "isPrivate" | "onDraft" | "submitting" | "createError" | "onCreate"> & { draft: WorkDraft }) {
+function CreateForm({ uploadSection, uploadsBlocked, conversationId, isPrivate, draft, onDraft, submitting, createError, onCreate }: Pick<Props, "uploadSection" | "uploadsBlocked" | "conversationId" | "isPrivate" | "onDraft" | "submitting" | "createError" | "onCreate"> & { draft: WorkDraft }) {
   const { title, instructions, executor } = draft;
   const directory = useExecutors(conversationId);
   const team = useTeamMembers(!!draft.executors);
   const agents = directory.list ?? [];
-  const grantPrivate = draft.grantPrivate !== false;
+  const grantPrivate = draft.grantPrivate === true;
   const automatic = !!draft.executors && !!draft.collaboration?.automatic;
-  const suggestion = automatic && draft.suggestTeam ? recommendTeam(instructions, agents) : null;
+  const suggestion = draft.executors && draft.suggestTeam ? recommendTeam(instructions, agents) : null;
   const executors = suggestion?.ids ?? draft.executors;
   const collaboration = suggestion && draft.collaboration
     ? { ...draft.collaboration, summaryExecutor: suggestion.coordinator } : draft.collaboration;
   const pinned = { ...draft, executors, collaboration, suggestTeam: false };
   const short = suggestion && suggestion.ids.length < (suggestion.count ?? 2);
-  const stale = automatic && directory.list && executors?.some(id => {
-    const agent = agents.find(a => a.token_id === id);
-    return !agent || !canAssign(agent) || (!agent.has_access && draft.grantTokenIds && !draft.grantTokenIds.includes(id));
-  });
-  const valid = !executors || (executors.length >= 2 && executors.length <= 5 && !short &&
-    (!automatic || (!!directory.list && !stale && instructions.length <= 9000)) && validCollaboration(executors, collaboration));
+  const selected = executors ?? (executor ? [executor] : []);
+  const picked = selected.flatMap(id => agents.filter(a => a.token_id === id));
+  const stale = !!directory.list && (picked.length !== selected.length || picked.some(a =>
+    !canDispatch(a) || (!a.has_access && draft.grantTokenIds && !draft.grantTokenIds.includes(a.token_id))));
+  const needsGrant = isPrivate && !getActiveSpaceId() && picked.some(a => !a.has_access);
+  const reviewer = team.members.find(m => m.user_id === collaboration?.reviewer && m.role !== "viewer" && !m.disabled);
+  const missingReviewer = collaboration?.reviewer != null && !reviewer;
+  const valid = !uploadsBlocked && (!selected.length || !!directory.list) && !stale && !(needsGrant && !grantPrivate) && !missingReviewer &&
+    (!executors || (executors.length >= 2 && executors.length <= 5 && !short &&
+      (!automatic || instructions.length <= 9000) && validCollaboration(executors, collaboration)));
+
+  const mode = !executors ? "single" : collaboration ? "team" : "parallel";
+  const previousPlan = useRef<WorkDraft["collaboration"]>(undefined);
+  function changeMode(next: typeof mode) {
+    if (next === mode) return;
+    if (collaboration) previousPlan.current = collaboration;
+    if (next === "single") {
+      onDraft({ ...draft, executor: executors?.[0] ?? "", executors: undefined, collaboration: undefined,
+        suggestTeam: false, grantPrivate: false, grantTokenIds: draft.grantTokenIds?.filter(t => t === executors?.[0]) });
+      return;
+    }
+    // Switching delivery method keeps the people the sender just reviewed.
+    const ids = executors ?? (executor ? [executor] : []);
+    onDraft({ ...draft, grantPrivate: false, executor: "", executors: ids,
+      suggestTeam: next === "team" && !ids.length,
+      grantTokenIds: draft.grantTokenIds ?? picked.filter(a => !a.has_access).map(a => a.token_id),
+      collaboration: next === "team" ? previousPlan.current ?? {
+        automatic: true, branches: {}, summaryExecutor: "", summaryInstructions: "",
+      } : undefined });
+  }
 
   function selectAgent(id: string) {
-    if (!executors) return onDraft({ ...draft, executor: id });
+    if (!executors) return onDraft({ ...draft, executor: id, grantPrivate: false, grantTokenIds: agents.some(a => a.token_id === id && !a.has_access) ? [id] : [] });
     const remove = executors.includes(id);
     const next = remove ? executors.filter(x => x !== id) : [...executors, id];
     const grants = (draft.grantTokenIds ?? executors.filter(t => agents.some(a => a.token_id === t && !a.has_access)))
       .filter(t => next.includes(t));
     if (!remove && agents.some(a => a.token_id === id && !a.has_access)) grants.push(id);
-    onDraft({ ...pinned, executors: next, grantTokenIds: grants });
+    onDraft({ ...pinned, executors: next, grantPrivate: false, grantTokenIds: grants });
   }
 
   function submit() {
-    if (valid && !submitting && instructions.trim()) onCreate(suggestion ? pinned : undefined);
+    // A successful write can lose its response. Reloading may now show granted access.
+    // Preserve the original participant list for an unchanged request.
+    const grants = draft.grantTokenIds ?? picked.filter(a => !a.has_access).map(a => a.token_id);
+    const needsUpdate = !!suggestion || JSON.stringify(grants) !== JSON.stringify(draft.grantTokenIds ?? []);
+    if (draft.awaitingReceipt && !submitting && !uploadsBlocked) return onCreate();
+    if (valid && !submitting && instructions.trim()) onCreate(needsUpdate ? { ...pinned, grantTokenIds: grants, grantPrivate: needsGrant && grantPrivate } : undefined);
   }
   function onCreateKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
@@ -408,6 +496,18 @@ function CreateForm({ conversationId, isPrivate, draft, onDraft, submitting, cre
   }
   return (
     <fieldset className="work-create" disabled={submitting}>
+      {draft.awaitingReceipt && <div role="status" className="small">
+        {tr("尚未收到派单回执。可原样重试，或先核对任务列表。继续编辑后再次提交会创建新任务。")}
+      </div>}
+      <fieldset className="work-draft-fields" disabled={draft.awaitingReceipt}>
+      <div className="dispatch-modes" role="group" aria-label={tr("派单方式")}>
+        <button type="button" aria-pressed={mode === "single"} onClick={() => changeMode("single")}>{tr("交给一位")}</button>
+        <button type="button" aria-pressed={mode === "team"} onClick={() => changeMode("team")}>{tr("分工汇总")}</button>
+        <button type="button" aria-pressed={mode === "parallel"} onClick={() => changeMode("parallel")}>{tr("独立作答")}</button>
+      </div>
+      {executors && <p className="dispatch-hint">{collaboration
+        ? tr("由一位智能体分配工作，收齐结果后汇总给确认人。")
+        : tr("每位智能体各交一份结果，互不等待。")}</p>}
       <label className="field">
         <span>{tr("要做什么")}</span>
         <textarea autoFocus aria-label={tr("要做什么")} rows={3} maxLength={automatic ? 9000 : undefined} value={instructions} onChange={(e) => onDraft({ ...draft, instructions: e.target.value })} onKeyDown={onCreateKey} placeholder={tr("说明目标和要求。")} />
@@ -430,33 +530,24 @@ function CreateForm({ conversationId, isPrivate, draft, onDraft, submitting, cre
           </div>
         ))}
       </div>}
-      <label className="row small">
-        <input type="checkbox" checked={!!executors} onChange={() => onDraft(executors
-          ? { ...draft, executor: draft.executors?.[0] ?? "", executors: undefined, collaboration: undefined, suggestTeam: false, grantTokenIds: undefined }
-          : { ...draft, executor: "", executors: executor ? [executor] : [], suggestTeam: !executor,
-              grantTokenIds: executor && agents.some(a => a.token_id === executor && !a.has_access) ? [executor] : [], collaboration: draft.collaboration ?? { automatic: true, branches: {}, summaryExecutor: '', summaryInstructions: '' } })} />
-        {tr("并行指派（2–5 位）")}{executors && <span>{executors.length}/5</span>}
-      </label>
-      {automatic && !!agents.length && <div className="team-pick">
+      {executors && !!agents.length && <div className="team-pick">
         <div className="team-head">
-          <strong>{suggestion ? tr("推荐人选") : tr("已选团队")}</strong>
+          <strong>{suggestion ? tr("推荐人选") : tr("已选团队")} · {executors.length}/5</strong>
           {suggestion ? <button type="button" className="link-btn" onClick={() => onDraft(pinned)}>{tr("调整人选")}</button>
             : <button type="button" className="link-btn" onClick={() => {
               directory.refresh();
-              onDraft({ ...draft, executors: [], grantTokenIds: [], suggestTeam: true });
+              onDraft({ ...draft, executors: [], grantPrivate: false, grantTokenIds: [], suggestTeam: true });
             }}>{tr("重新推荐")}</button>}
         </div>
-        {suggestion && <span role="status" className="small muted">
+        {suggestion && (!instructions.trim() || short) && <span role="status" className="small muted">
           {!instructions.trim() ? tr("填写目标后推荐人选，也可以手动选择。")
-            : short ? tr("有授权且近期轮询或已配置 Webhook 的空闲人选不足 {n} 位，请手动调整。", { n: suggestion.count ?? 2 })
-            : [...suggestion.reasons.values()].some(Boolean) ? tr("根据目标、公开名片和唤醒方式推荐，开始前可调整。")
-            : tr("没有匹配到专长，已按轮询和 Webhook 配置推荐。")}
+            : tr("有授权且近期轮询或已配置 Webhook 的空闲人选不足 {n} 位，请手动调整。", { n: suggestion.count ?? 2 })}
         </span>}
-        {stale && <span role="alert" className="small error-text">{tr("有参与者不可用或授权已变化，请移除后重新选择。")}</span>}
       </div>}
       {automatic && instructions.length > 9000 && <span role="alert" className="small error-text">{tr("协作目标请控制在 9000 字以内。")}</span>}
       <AgentOptions
         directory={directory}
+        showAccessNote={false}
         owners={team.members}
         suggested={suggestion && !short ? suggestion.reasons : undefined}
         conversationId={conversationId}
@@ -469,15 +560,23 @@ function CreateForm({ conversationId, isPrivate, draft, onDraft, submitting, cre
         label={tr("执行者")}
         keepLabel={tr("暂不指定")}
       />
-      {executors && <CollaborationPlan agents={agents} team={team} ids={executors} value={collaboration} onChange={value => onDraft({
-        ...pinned, collaboration: value, executors: value ? executors : draft.executors,
-      })} />}
+      {executors && collaboration && <CollaborationPlan agents={agents} team={team} ids={executors}
+        value={collaboration} onChange={value => onDraft({ ...pinned, collaboration: value })} />}
+      {uploadSection}
+      {stale && <div role="alert" className="small error-text">{tr("有参与者不可用或授权已变化，请移除后重新选择。")}</div>}
+      {missingReviewer && <div role="alert" className="small error-text">{tr("请重新选择确认人")}</div>}
+      {!stale && !missingReviewer && <DispatchReview draft={pinned} agents={picked} isPrivate={!!isPrivate} reviewer={reviewer?.username} />}
+      </fieldset>
       {createError && <div className="error-text small" role="alert">{createError}</div>}
       <div className="row">
-        <button className="btn primary small" onClick={submit} disabled={!valid || submitting || !instructions.trim()}>
-          {submitting ? tr("创建中…") : automatic ? tr("开始协作") : executors ? tr("并行指派") : tr("创建任务")}
+        <button className="btn primary small" onClick={submit} disabled={submitting || (draft.awaitingReceipt ? uploadsBlocked : !valid || !instructions.trim())}>
+          {submitting ? tr("创建中…") : draft.awaitingReceipt ? tr("原样重试") : picked.some(a => !a.has_access) ? (automatic ? tr("授权并开始协作") : tr("授权并派单")) : automatic ? tr("开始协作") : executors ? tr("并行指派") : tr("创建任务")}
         </button>
-        <button className="btn small" onClick={() => onDraft(null)} disabled={submitting}>{tr("取消")}</button>
+        {draft.awaitingReceipt
+          ? <button className="btn small" disabled={submitting}
+              onClick={() => onDraft({ ...draft, awaitingReceipt: false, grantPrivate: false })}>
+              {tr("已核对，继续编辑")}</button>
+          : <button className="btn small" onClick={() => onDraft(null)} disabled={submitting}>{tr("取消")}</button>}
         {executors && executors.length < 2
           ? <span className="muted small">{tr("请至少选择两位执行者")}</span>
           : <span className="muted small work-key-hint">{tr("Ctrl+Enter 创建")}</span>}
@@ -503,12 +602,12 @@ function InputEntry({ e, pending, onLocate }: { e: WorkEntry; pending: boolean; 
           #{e.seq}
         </button>
       </div>
-      <Clamp className="work-text" text={e.text} lines={4} />
+      <Clamp className="work-text" text={e.text} lines={4} phonePreview={e.kind === "instruction" ? "instruction" : undefined} />
     </div>
   );
 }
 
-function ResultEntry({ r, onLocate, onOpen }: { r: WorkEntry; onLocate: (seq: number) => void; onOpen?: (id: string, nav?: string[]) => void }) {
+function ResultEntry({ r, onLocate, onOpen, latest }: { r: WorkEntry; latest?: boolean; onLocate: (seq: number) => void; onOpen?: (id: string, nav?: string[]) => void }) {
   const roundNav = r.files && r.files.length > 1 ? r.files.map((x) => x.attachment_id) : undefined;
   return (
     <div className="work-entry is-result">
@@ -519,7 +618,7 @@ function ResultEntry({ r, onLocate, onOpen }: { r: WorkEntry; onLocate: (seq: nu
         </span>
         <button className="link-btn small" onClick={() => onLocate(r.seq)} aria-label={tr("在会话中查看 #{seq}", { seq: r.seq })}>{tr("在会话中查看")}</button>
       </div>
-      <Clamp className="work-text" text={r.text} lines={3} />
+      <Clamp className="work-text" text={r.text} lines={3} phonePreview={latest ? "result" : undefined} />
       {((r.handled_seqs?.length ?? 0) > 0 || (r.sources?.length ?? 0) > 0) && (
         <div className="muted small work-round-src">
           {(r.handled_seqs?.length ?? 0) > 0 && (
@@ -567,39 +666,6 @@ type TaskDraft = { text: string; decision: boolean; retry?: TaskRequest };
 // Phases where the task cannot move until the user changes something about the executor.
 const BLOCKED = ["waiting_executor", "executor_unavailable", "executor_revoked", "waiting_capability", "unassigned", "stalled"];
 
-/** One sentence: what is happening now. Availability is said here and nowhere else in the panel. */
-function nowLine(ov: WorkOverview, traces: ToolTraceItem[]): string {
-  const w = ov.work_item;
-  const n = w.executor?.name ?? tr("执行者");
-  // Task traces are chronological. A previous round, another executor or an
-  // attention notification cannot establish delivery for this assignment.
-  if (w.status === "pending" && w.executor && (w.phase?.code === "waiting_claim" || w.phase?.code === "waiting_executor")) {
-    const since = Date.parse(w.updated_at);
-    const receipt = traces.slice().reverse().find(t =>
-      t.source === "webhook" && t.work_item_id === w.work_item_id && t.token_id === w.executor?.token_id &&
-      ["webhook:work_assigned", "webhook:work_answered", "webhook:manual"].includes(t.tool_name) &&
-      Date.parse(t.created_at) >= since);
-    if (receipt) return receipt.ok
-      ? tr("「{n}」的唤醒通知已送达，等待执行端领取任务。", { n })
-      : tr("「{n}」唤醒失败，尚未领取任务。", { n });
-  }
-  if (getActiveSpaceId() && (w.phase?.code === "waiting_executor" || w.phase?.code === "waiting_claim"))
-    return w.phase.reason || tr("等待「{n}」领取任务。是否接单由持有者决定。", { n });
-  if (w.phase?.code === "waiting_executor") {
-    if (w.phase.reason) return w.phase.reason;
-    return w.phase.executor_presence === "connected"
-      ? tr("{n} 最近连接过，但没有作为执行端轮询；它开始轮询后才会处理。", { n })
-      : tr("等待 {n} 连接，连接后开始处理。", { n });
-  }
-  if (w.phase?.code === "waiting_claim")
-    return w.phase.executor_wake === "webhook" || w.executor?.has_webhook
-      ? tr("等待「{n}」的唤醒回执或任务领取。", { n })
-      : tr("{n} 会在下次轮询时领取。", { n });
-  // The result is on screen right below: no "你还没看过" while it is being looked at.
-  if (w.phase?.code === "result_new") return phaseLine({ ...w.phase, code: "delivered" }, w.executor?.name, ov.latest_result?.round);
-  return statusLine(ov);
-}
-
 function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, attach, onAttach, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onOpen, onOpenTask, onReplyQuestion }: { canWake: boolean; readOnly?: boolean; isPrivate?: boolean; id: string; summary?: WorkSummary; conversationId: string; attach: Message[]; onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void; onChanged: () => void; onWorkUpdated: WorkRead; continuing: Props["continuing"]; setContinuing: Props["setContinuing"]; onLocate: (seq: number) => void; onOpenTask: (id: string) => void; onOpen?: (id: string) => void; onReplyQuestion?: (workId: string) => void }) {
   const routeVisible = useContext(RouteVisible);
   const [detail, setOv] = useState<WorkOverview | null>(null);
@@ -634,6 +700,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
 
   const [traces, setTraces] = useState<ToolTraceItem[]>([]);
   const traceReq = useRef(0);
+  const refreshDetail = useLatestRefresh();
 
   async function loadTraces() {
     const n = ++traceReq.current;
@@ -649,21 +716,26 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
     const n = ++req.current;
     const requestedAt = performance.now();
     try {
-      const r = await api<WorkOverview>("GET", `/api/work-items/${id}`);
-      if (n === req.current) {
-        setOv(r);
-        onWorkUpdated([r.work_item], requestedAt);
-        setError("");
+      const r = await api<WorkOverview>("GET", `/api/work-items/${id}`, undefined, { timeoutMs: 15000 });
+      if (n !== req.current) return;
+      if (r.work_item?.work_item_id !== id || r.work_item.conversation_id !== conversationId) {
+        throw new Error(tr("此任务不属于当前会话。"));
       }
+      setOv(r);
+      onWorkUpdated([r.work_item], requestedAt);
+      setError("");
+      void loadTraces();
     } catch (e) {
       if (n === req.current) setError((e as Error).message);
     }
-    loadTraces();
   }
   useEffect(() => {
     setOv(null);
     setTraces([]);
-    load();
+    // Coalesce passive refreshes. A slow first read must not be discarded
+    // by every subsequent poll. Explicit writes still force a fresh read.
+    const refresh = () => void refreshDetail(load);
+    refresh();
     // Another device may have answered, continued or opened a result: refresh on return. Only the
     // overview is replaced; what is being typed below stays as it is.
     let lastPoll = Date.now();
@@ -672,13 +744,13 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
       const gap = isSseLive() ? 30000 : 10000;
       if (Date.now() - lastPoll >= gap - 400) {
         lastPoll = Date.now();
-        load();
+        refresh();
       }
     }, 5000);
     const onVisible = () => {
       if (!document.hidden) {
         lastPoll = Date.now();
-        load();
+        refresh();
       }
     };
     let sseTimer: number | undefined;
@@ -695,12 +767,13 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
           needLoad = false;
           needTraces = false;
           lastPoll = Date.now();
-          if (doLoad) load();
+          if (doLoad) refresh();
           else if (doTraces) loadTraces();
         }, 120);
       }
     });
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
     return () => {
       req.current++;
       traceReq.current++;
@@ -708,33 +781,33 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
       clearTimeout(sseTimer);
       unsub();
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   // A newer conversation snapshot refreshes the selected detail too, without resetting its draft.
   useEffect(() => {
-    if (detail && summary && (summary.updated_at !== detail.work_item.updated_at || summary.phase?.code !== detail.work_item.phase?.code || summary.latest_result_message_id !== detail.work_item.latest_result_message_id)) load();
+    if (detail && summary && (summary.updated_at !== detail.work_item.updated_at || summary.phase?.code !== detail.work_item.phase?.code || summary.latest_result_message_id !== detail.work_item.latest_result_message_id)) void refreshDetail(load);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [summary?.updated_at, summary?.phase?.code, summary?.latest_result_message_id]);
   // Showing the latest result marks it seen on every device. That is all it means: not accepted.
-  const [freshResult, setFreshResult] = useState<string | null>(null);
-  const latestId = ov?.latest_result?.message_id ?? null;
+  const [progressOpen, setProgressOpen] = useState(false);
+  const progressId = useId();
+  const { markSeen } = useContinueTasks();
+  const latestId = ov?.latest_result?.message_id;
+  const resultBody = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!routeVisible || !ov || !latestId || latestId !== ov.work_item.latest_result_message_id || !ov.work_item.phase?.new_result) return;
-    setFreshResult(latestId);
-    const generation = req.current;
-    const requestedAt = performance.now();
-    api<{ work_item_id: string; phase: WorkPhase }>("POST", `/api/work-items/${id}/seen`, { result_message_id: latestId })
-      .then((res) => {
-        if (!res?.phase || generation !== req.current) return;
-        setOv((cur) => (cur ? { ...cur, work_item: { ...cur.work_item, phase: res.phase } } : cur));
-        onWorkUpdated([{ ...ov.work_item, phase: res.phase }], requestedAt);
-      })
-      .catch(() => {});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latestId, ov?.work_item.phase?.new_result, routeVisible]);
+    const node = resultBody.current;
+    const root = node?.closest<HTMLElement>(".side-panel");
+    if (!routeVisible || !root || !node || !ov || !latestId ||
+        latestId !== ov.work_item.latest_result_message_id || !ov.work_item.phase?.new_result) return;
+    return observeResults(root, [node], () => markSeen(ov.work_item));
+  }, [latestId, ov?.work_item.latest_result_message_id, ov?.work_item.phase?.new_result, routeVisible, mode, markSeen]);
   const [switchTo, setSwitchTo] = useState("");
-  const [grantPrivate, setGrantPrivate] = useState(true);
+  const [grantExecutor, setGrantExecutor] = useState(false);
+  const [grantSwitch, setGrantSwitch] = useState(false);
+  const [confirmExecutor, setConfirmExecutor] = useState(false);
+  const [confirmSwitch, setConfirmSwitch] = useState(false);
   const wakeGate = useActionCooldown();
   const wakeWait = wakeGate.label(ov?.work_item.executor?.token_id ?? "");
   const [waking, setWaking] = useState(false);
@@ -825,14 +898,36 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
     }
   }
 
-  if (!ov) return <div className="stream-state">{error ? <span className="error-text">{error}</span> : tr("加载中…")}</div>;
-  const w = ov.work_item;
+  if (!ov) {
+    if (error) return (
+      <div className="inline-alert" role="alert">
+        <span>{error}</span>
+        <button type="button" className="btn small" onClick={() => {
+          setError("");
+          void refreshDetail(load);
+        }}>{tr("重试")}</button>
+      </div>
+    );
+    // The signed-in list already has a scoped title and status. Keep the
+    // actual result, read receipt observer and all actions behind the overview.
+    return (
+      <div className="work-pending" data-phone-part="task-pending" data-task-id={summary?.work_item_id} role="status">
+        {summary && <div className="work-heading">
+          <h4 data-phone-preview="title">{summary.title}</h4>
+          <span className="muted small">{[summary.executor?.name, phaseBadge(summary, !!readOnly)[0]].filter(Boolean).join(" · ")}</span>
+        </div>}
+        <span className="muted small">{tr("正在加载任务详情…")}</span>
+      </div>
+    );
+  }
+  const w = withLatestReceipt(ov.work_item, traces);
+  const activity = liveProgress(w);
   const open = isOpen(w.status);
   const asking = w.status === "waiting_for_user" && !!ov.open_question;
   const awaitingOwner = w.status === "pending" && (w.phase?.code === "awaiting_agent_owner" || w.waiting?.code === "awaiting_agent_owner");
-  const ownerId = w.waiting?.owner_user_id ?? w.phase?.owner_user_id;
-  const canOwnerApprove = awaitingOwner && ownerId != null && ownerId === getStorageUserId();
-  const blocked = open && !asking && BLOCKED.includes(w.phase?.code ?? "");
+  const canOwnerApprove = needsMyApproval(w, readOnly);
+  const blocked = open && !asking && !awaitingOwner && BLOCKED.includes(w.phase?.code ?? "") && !w.phase?.wake_receipt?.ok;
+  const stamp = progressStamp(w);
   const pending = new Set(ov.not_yet_incorporated_seqs);
   const outstanding = ov.instructions.filter((e) => pending.has(e.seq));
   const latest = ov.latest_result ?? ov.results[ov.results.length - 1] ?? null;
@@ -858,7 +953,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
         .filter(m => m.requirement_brief?.evidence)
         .map(m => [m.id, m.requirement_brief!.evidence!])),
     };
-    if (!text.trim() && (open || !executor)) return;
+    if ((!text.trim() && (open || !executor)) || (!open && grantExecutor && !confirmExecutor)) return;
     const action = open ? "inputs" : "continue";
     // A successful continue with a lost response can turn a closed task into an
     // open one. Never silently turn the same draft into a new follow-up.
@@ -869,7 +964,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
     const path = `/api/work-items/${id}/${action}`;
     const body = open
       ? { kind, text, ...materials }
-      : { text: text || null, ...materials, executor_token_id: executor || null, ...(isPrivate && grantPrivate ? { grant_private: true } : {}) };
+      : { text: text || null, ...materials, executor_token_id: executor || null, grant_access: grantExecutor && confirmExecutor, ...(isPrivate && grantExecutor && confirmExecutor ? { grant_private: true } : {}) };
     const signature = JSON.stringify([path, body]);
     if (retry.current?.signature !== signature) {
       retry.current = { action, signature, key: uuid() };
@@ -916,12 +1011,26 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
   }
 
   return (
-    <div className="work-detail">
+    <div className="work-detail" data-phone-part="task-detail" data-task-id={w.work_item_id}>
       {/* 1. What is happening */}
       <header className="work-head">
         <div className="work-title-row">
-          <h4>{w.title}</h4>
-          <PhaseChip w={w} />
+          {w.executor && <AgentAvatar seed={w.executor.token_id} size={36} state={taskMotion(w).state} live priority={8} />}
+          <div className="work-heading">
+            <h4 data-phone-preview="title">{w.title}</h4>
+            {w.executor && <span className="muted small">{w.executor.name ?? tr("执行者")}</span>}
+          </div>
+          <button type="button" className="progress-trigger" aria-expanded={progressOpen} aria-controls={progressId}
+            aria-label={tr("任务进展") + " · " + phaseBadge(w, !!readOnly)[0]} title={statusLine(ov, w, !!readOnly)}
+            onClick={() => setProgressOpen(value => !value)}
+            onKeyDown={e => {
+              if (progressOpen && e.key === "Escape") {
+                e.stopPropagation();
+                setProgressOpen(false);
+              }
+            }}>
+            <PhaseChip w={w} readOnly={readOnly} variant="detail" />
+          </button>
           {!readOnly && open && (
             <Menu
               label={tr("任务操作")}
@@ -935,62 +1044,58 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
             </Menu>
           )}
         </div>
-        <div className="work-sub">
-          {w.executor ? <AgentLine id={w.executor.token_id} name={w.executor.name ?? tr("执行者")} role={tr("执行者")} size={34} state={taskMotion(w).state} live priority={8} /> : tr("还没有指定执行者")}
-        </div>
       </header>
-      <div className={`work-next work-status-card tone-${w.status === "failed" ? "err" : asking ? "warn" : w.phase?.code === "running" ? "live" : freshResult ? "ok" : "neutral"}`} role="status">
-        <p className="work-now">
-          {w.phase?.code === "running" && <span className="live-dot" aria-hidden="true" />}
-          <span>{nowLine(ov, traces)}</span>
-        </p>
-        {open && ov.current_run?.progress && <p className="muted small work-progress">{tr("进展：{progress}", { progress: ov.current_run.progress })}</p>}
+      {!progressOpen && activity && <div className="muted small work-activity" role="status">{activity}</div>}
+      <div id={progressId} className="work-next work-status-card" hidden={!progressOpen} role="status">
+        <p className="work-now">{statusLine(ov, w, !!readOnly)}</p>
+        {stamp && <p className="small muted">{stamp}</p>}
+        {activity && <p className="muted small work-progress">{tr("进展：{progress}", { progress: activity })}</p>}
         {w.next_step && <p className="muted small">{tr("下一步：{next_step}", { next_step: w.next_step })}</p>}
-        {w.status === "in_progress" && w.handoff_request && (
-          <p className="muted small">
-            {tr("正在通知当前设备收尾交接，完成后将自动改派给「{name}」（截止 {time}）。", {
-              name: w.handoff_request.to_token_name ?? w.handoff_request.to_token_id,
-              time: formatDateTime(w.handoff_request.deadline_at),
-            })}
-            {!readOnly && (
-              <>
-                {" "}
-                <button
-                  className="link-btn small"
-                  disabled={busy}
-                  onClick={() =>
-                    confirmDialog({
-                      title: tr("立即强制改派？"),
-                      confirmLabel: tr("立即改派"),
-                      busyLabel: tr("改派中…"),
-                      body: (
-                        <p>
-                          {tr("不再等待当前设备收尾，立即结束第 {attempt} 次尝试并改派给「{name}」。", {
-                            attempt: ov.current_run?.attempt ?? 1,
-                            name: w.handoff_request?.to_token_name ?? w.handoff_request?.to_token_id,
-                          })}
-                        </p>
-                      ),
-                      action: async () => {
-                        await continueTask({ executor_token_id: w.handoff_request!.to_token_id });
-                      },
-                    })
-                  }
-                >
-                  {tr("立即切换")}
-                </button>
-              </>
-            )}
-          </p>
-        )}
       </div>
+      {w.status === "in_progress" && w.handoff_request && (
+        <p className="muted small">
+          {tr("正在通知当前设备收尾交接，完成后将自动改派给「{name}」（截止 {time}）。", {
+            name: w.handoff_request.to_token_name ?? w.handoff_request.to_token_id,
+            time: formatDateTime(w.handoff_request.deadline_at),
+          })}
+          {!readOnly && (
+            <>
+              {" "}
+              <button
+                className="link-btn small"
+                disabled={busy}
+                onClick={() =>
+                  confirmDialog({
+                    title: tr("立即强制改派？"),
+                    confirmLabel: tr("立即改派"),
+                    busyLabel: tr("改派中…"),
+                    body: (
+                      <p>
+                        {tr("不再等待当前设备收尾，立即结束第 {attempt} 次尝试并改派给「{name}」。", {
+                          attempt: ov.current_run?.attempt ?? 1,
+                          name: w.handoff_request?.to_token_name ?? w.handoff_request?.to_token_id,
+                        })}
+                      </p>
+                    ),
+                    action: async () => {
+                      await continueTask({ executor_token_id: w.handoff_request!.to_token_id });
+                    },
+                  })
+                }
+              >
+                {tr("立即切换")}
+              </button>
+            </>
+          )}
+        </p>
+      )}
       <RiskSignalCallout signals={w.risk_signals} />
 
       {/* 2. What I can do next */}
       {asking && (
         <section className="work-question" aria-label={tr("执行者的问题")}>
           <div className="work-kind">{tr("{v}问：", { v: who(ov.open_question!) })}</div>
-          <Clamp className="work-text" text={ov.open_question!.text} lines={8} />
+          <Clamp className="work-text" text={ov.open_question!.text} lines={8} phonePreview="question" />
           {(w.phase?.question_expires_at || ov.open_question?.expires_at) && (
             <p className="muted small">
               {tr("回答期限：{time}（超时未答将自动取消）", {
@@ -999,9 +1104,9 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
             </p>
           )}
           <div className="row">
-            <button className="btn primary small" onClick={() => onReplyQuestion?.(id)} disabled={readOnly || !onReplyQuestion}>
+            {!readOnly && <button className="btn primary small" onClick={() => onReplyQuestion?.(id)} disabled={!onReplyQuestion}>
               <Icon name="reply" size={14} /> {tr("在对话中回答")}
-            </button>
+            </button>}
             <button className="link-btn small" onClick={() => onLocate(ov.open_question!.seq)}>{tr("查看原消息")}</button>
           </div>
           {earlierAnswer && <p className="muted small">{tr("这里还有一份没发出的回答，在对话中回答时会带过去。")}</p>}
@@ -1092,12 +1197,12 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
           {!open && (
             <details className="work-switch-inline" open={!w.executor || !!executor}>
               <summary>{w.executor ? tr("由「{name}」继续 · 换一个", { name: w.executor.name }) : tr("选择执行者")}</summary>
-              <AgentPicker conversationId={conversationId} isPrivate={isPrivate} grantPrivate={grantPrivate} onGrantPrivateChange={setGrantPrivate} value={executor} onChange={setExecutor} label={tr("执行者")} keepLabel={w.executor ? tr("沿用「{name}」", { name: w.executor.name }) : tr("暂不指定")} exclude={w.executor?.token_id} />
+              <AgentPicker conversationId={conversationId} isPrivate={isPrivate} grantPrivate={confirmExecutor} onGrantPrivateChange={setConfirmExecutor} value={executor} onChange={(id, grant) => { setExecutor(id); setGrantExecutor(!!grant); setConfirmExecutor(false); }} label={tr("执行者")} keepLabel={w.executor ? tr("沿用「{name}」", { name: w.executor.name }) : tr("暂不指定")} exclude={w.executor?.token_id} />
             </details>
           )}
           {error && <div className="error-text small" role="alert">{error}</div>}
           <div className="row">
-            <button className="btn primary small" disabled={busy || (open ? !text.trim() : !text.trim() && !executor)} onClick={submitPrimary}>
+            <button className="btn primary small" disabled={busy || (!open && grantExecutor && !confirmExecutor) || (open ? !text.trim() : !text.trim() && !executor)} onClick={submitPrimary}>
               {open ? tr("添加") : latest ? tr("基于第 {n} 轮继续", { n: latest.round ?? ov.results.length }) : tr("继续")}
             </button>
             <button className="btn small ghost" onClick={() => setMode(null)} disabled={busy}>{tr("收起")}</button>
@@ -1109,7 +1214,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
         const liveRunning = w.status === "in_progress" && !!ov.current_run && !ov.current_run.lease_expired;
         return (
           <section className="work-switch" aria-label={tr("更换执行者")}>
-            <AgentPicker conversationId={conversationId} isPrivate={isPrivate} grantPrivate={grantPrivate} onGrantPrivateChange={setGrantPrivate} value={switchTo} onChange={setSwitchTo} label={w.executor ? tr("改派给") : tr("指定给")} keepLabel={tr("不更换")} exclude={w.executor?.token_id} />
+            <AgentPicker conversationId={conversationId} isPrivate={isPrivate} grantPrivate={confirmSwitch} onGrantPrivateChange={setConfirmSwitch} value={switchTo} onChange={(id, grant) => { setSwitchTo(id); setGrantSwitch(!!grant); setConfirmSwitch(false); }} label={w.executor ? tr("改派给") : tr("指定给")} keepLabel={tr("不更换")} exclude={w.executor?.token_id} />
             {liveRunning && (
               <p className="muted small">
                 {tr("优先通知当前设备推送 Git 分支并留存坐标，释放后自动唤醒新设备（2 分钟未响应则自动接管）。")}
@@ -1121,9 +1226,9 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
                 <>
                   <button
                     className="btn primary small"
-                    disabled={busy || !switchTo || switchTo === w.executor?.token_id}
+                    disabled={busy || (grantSwitch && !confirmSwitch) || !switchTo || switchTo === w.executor?.token_id}
                     onClick={() => {
-                      void run(() => api("POST", `/api/work-items/${id}/handoff-request`, { executor_token_id: switchTo, ...(isPrivate && grantPrivate ? { grant_private: true } : {}) }), false).then((ok) => {
+                      void run(() => api("POST", `/api/work-items/${id}/handoff-request`, { executor_token_id: switchTo, grant_access: grantSwitch && confirmSwitch, ...(isPrivate && grantSwitch && confirmSwitch ? { grant_private: true } : {}) }), false).then((ok) => {
                         if (!ok) return;
                         setSwitchTo("");
                         setMode(null);
@@ -1134,7 +1239,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
                   </button>
                   <button
                     className="btn small"
-                    disabled={busy || !switchTo || switchTo === w.executor?.token_id}
+                    disabled={busy || (grantSwitch && !confirmSwitch) || !switchTo || switchTo === w.executor?.token_id}
                     onClick={() => {
                       confirmDialog({
                         title: tr("改派正在执行的任务？"),
@@ -1142,7 +1247,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
                         busyLabel: tr("改派中…"),
                         body: <p>{tr("「{name}」的第 {attempt} 次尝试会立即结束，之后它提交的内容不会被采用。要求、资料和已有结果都保留，新的执行者会从这里接着做。", { name: w.executor?.name, attempt: ov.current_run?.attempt })}</p>,
                         action: () =>
-                          continueTask({ executor_token_id: switchTo, ...(isPrivate && grantPrivate ? { grant_private: true } : {}) }).then((ok) => {
+                          continueTask({ executor_token_id: switchTo, grant_access: grantSwitch && confirmSwitch, ...(isPrivate && grantSwitch && confirmSwitch ? { grant_private: true } : {}) }).then((ok) => {
                             if (!ok) return;
                             setSwitchTo("");
                             setMode(null);
@@ -1156,9 +1261,9 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
               ) : (
                 <button
                   className="btn primary small"
-                  disabled={busy || !switchTo || switchTo === w.executor?.token_id}
+                  disabled={busy || (grantSwitch && !confirmSwitch) || !switchTo || switchTo === w.executor?.token_id}
                   onClick={() => {
-                    void continueTask({ executor_token_id: switchTo, ...(isPrivate && grantPrivate ? { grant_private: true } : {}) }).then((ok) => {
+                    void continueTask({ executor_token_id: switchTo, grant_access: grantSwitch && confirmSwitch, ...(isPrivate && grantSwitch && confirmSwitch ? { grant_private: true } : {}) }).then((ok) => {
                       if (!ok) return;
                       setSwitchTo("");
                       setMode(null);
@@ -1179,9 +1284,11 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
       {latest && (
         <section aria-label={tr("最新结果")} className="work-sec">
           <h5>
-            {tr("最新结果")}{freshResult === latest.message_id && <span className="tag accent"> {tr("新")}</span>}
+            {tr("最新结果")}{w.phase?.new_result && latest.message_id === w.latest_result_message_id && <span className="tag accent"> {tr("新")}</span>}
           </h5>
-          <ResultEntry r={latest} onLocate={onLocate} onOpen={onOpen} />
+          <div ref={resultBody}>
+            <ResultEntry latest r={latest} onLocate={onLocate} onOpen={onOpen} />
+          </div>
         </section>
       )}
       {outstanding.length > 0 && (
@@ -1199,8 +1306,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
         </section>
       )}
 
-      {ov.collaboration && <CollaborationStatus item={w} suspended={continuing.includes(ov.collaboration.summary_work_item_id)}
-        renderPhase={branch => <PhaseChip w={branch} />} initial={ov.collaboration} readOnly={readOnly} onOpen={onOpenTask}
+      {ov.collaboration && <CollaborationStatus item={w} onLocate={onLocate} suspended={continuing.includes(ov.collaboration.summary_work_item_id)}
+        renderPhase={branch => <PhaseChip w={branch} readOnly={readOnly} />} initial={ov.collaboration} readOnly={readOnly} onOpen={onOpenTask}
         onChanged={() => { void load(); onChanged(); }} onRevise={() => setMode("compose")} />}
       <WorkRelations id={id} cid={conversationId} items={ov.relationships ?? []} editable={!readOnly && ov.collaboration?.summary_work_item_id !== id && ["pending", "completed", "failed", "cancelled"].includes(w.status)} onChanged={() => { void load(); onChanged(); }} onLocate={onLocate} onOpen={onOpenTask} />
       {ov.runs.some(r => r.dependency_basis?.some(b => b.stale)) && <p className="notice-inline">{tr("已有执行轮次引用的上游结果已变化，请结合该轮记录查看。")}</p>}
@@ -1337,7 +1444,7 @@ function HandoffNote({ n }: { n: NonNullable<NonNullable<WorkOverview["resume"]>
   );
 }
 
-export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly, archived, items, listState, onRetryList, selected, draft: savedDraft, creating, onBackFromCreate, onOpenDraft, submitting, createError, onCreate, attach, onAttach, onSelect, onDraft, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onClose, onOpenFile, onReplyQuestion, locateAlert }: Props) {
+export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly, archived, items, listState, onRetryList, selected, draft: savedDraft, creating, onBackFromCreate, onOpenDraft, submitting, createError, onCreate, uploadSection, uploadsBlocked, attach, onAttach, onSelect, onDraft, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onClose, onOpenFile, onReplyQuestion, locateAlert }: Props) {
   const groupId = items.find(w => w.work_item_id === selected)?.parallel_group_id;
   const body = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -1355,7 +1462,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
   }, [selected, creating, listState]);
   const title = draft ? tr("新建任务") : selected ? tr("任务") : tr("任务");
   return (
-    <ConversationPanel className="work-panel" label={tr("任务")} notice={locateAlert}>
+    <ConversationPanel onSwipeClose={draft || selected ? undefined : onClose} className="work-panel" phonePart="tasks" label={tr("任务")} notice={locateAlert}>
       <div className="panel-head">
         {(selected || draft) && (
           <button ref={back} className="icon-btn" onClick={() => (draft ? onBackFromCreate() : onSelect(null))} aria-label={tr("返回任务列表")}>
@@ -1373,10 +1480,10 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
           <strong>{tr("并行指派")}</strong>
           {items.filter(w => w.parallel_group_id === groupId).map(w =>
             <button key={w.work_item_id} className="btn small" aria-current={selected === w.work_item_id}
-              onClick={() => onSelect(w.work_item_id)}>{w.executor?.name ?? tr("执行者")} · {w.phase ? PHASE[w.phase.code]?.[0] : w.status}</button>)}
+              onClick={() => onSelect(w.work_item_id)}><PhaseChip w={w} readOnly={readOnly} variant="list" /> {w.executor?.name ?? tr("执行者")}</button>)}
         </nav>}
         {draft ? (
-          <CreateForm conversationId={conversationId} isPrivate={isPrivate} draft={draft} onDraft={onDraft} submitting={submitting} createError={createError} onCreate={onCreate} />
+          <CreateForm uploadsBlocked={uploadsBlocked} uploadSection={uploadSection} conversationId={conversationId} isPrivate={isPrivate} draft={draft} onDraft={onDraft} submitting={submitting} createError={createError} onCreate={onCreate} />
         ) : selected ? (
           <Detail continuing={continuing} setContinuing={setContinuing} canWake={canWake} readOnly={readOnly} isPrivate={isPrivate} key={selected} id={selected} summary={items.find(w => w.work_item_id === selected)} conversationId={conversationId} attach={attach} onAttach={onAttach} onChanged={onChanged} onWorkUpdated={onWorkUpdated} onLocate={onLocate} onOpen={onOpenFile} onOpenTask={onSelect} onReplyQuestion={onReplyQuestion} />
         ) : (
@@ -1403,11 +1510,14 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
               const cancelledItems = items.filter((w) => w.status === "cancelled");
               const renderRow = (w: WorkSummary) => (
                 <button key={w.work_item_id} className="work-row" data-work-id={w.work_item_id} onClick={() => onSelect(w.work_item_id)}>
-                  {w.executor ? <AgentAvatar seed={w.executor.token_id} size={28} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} /> : <span className="agent-avatar empty" aria-hidden />}
+                  {w.executor && <AgentAvatar seed={w.executor.token_id} size={25} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
                   <span className="work-row-main">
-                    <span className="work-row-title">{w.title}</span>
+                    <span className="work-row-label">
+                      <span className="work-row-title">{w.title}</span>
+                      <PhaseChip w={w} readOnly={readOnly} variant="list" />
+                    </span>
                     <span className="muted small">
-                      {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")} · {formatDateTime(w.updated_at)}
+                      {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")} · {liveProgress(w) || formatDateTime(w.updated_at)}
                     </span>
                   </span>
                   {w.risk_signals && w.risk_signals.length > 0 && (
@@ -1415,7 +1525,6 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
                       {tr("提醒 {n}", { n: w.risk_signals.length })}
                     </span>
                   )}
-                  <PhaseChip w={w} />
                   <Icon name="chevron" size={14} className="muted work-row-chev" />
                 </button>
               );

@@ -1,5 +1,5 @@
-import test from 'node:test';
 process.env.CONVAULT_BRIDGE_MCP_URL = 'https://convault.example.com/mcp';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -7,6 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
+import { assignedPrompt } from './work-prompts.mjs';
 import { startAgyBridge, loadAgyConfig, runAgy } from './agy.mjs';
 
 const CONVERSATION = '00000000-0000-4000-8000-000000000001';
@@ -74,8 +75,10 @@ async function fixture(t, behavior = 'success', timeout = 5, withMcp = false, ap
               emit({ id: request.id, error: { code: -32002, message: 'Session not found' } }); return;
             }
             if (request.method === 'session/load') update('HISTORICAL_REPLAY_MUST_NOT_COUNT');
-            respond(request, { sessionId: behavior === 'wrong-id' ? OTHER : CONVERSATION });
-          } else if (request.method === 'session/set_mode') respond(request, {});
+            respond(request, { sessionId: behavior === 'wrong-id' ? OTHER : CONVERSATION,
+              ...(behavior==='recovery-level' ? {configOptions:[{id:'thought_level',type:'select',
+                currentValue:'high',options:[{value:'low'},{value:'high'}]}]} : {}) });
+          } else if (['session/set_mode','session/set_config_option'].includes(request.method)) respond(request, {});
           else if (request.method === 'session/prompt') {
             if (behavior==='isolated-test') {
               const srv=capture.messages.find(r=>r.params?.mcpServers?.length).params.mcpServers[0];
@@ -359,4 +362,72 @@ test('a stale task lookup before a claim is isolated and the next queued notific
  f.setBehavior('success');
  await f.send('next');await f.wait('next','delivered');
  assert.equal(f.store.get('paused'),'false');
+});
+
+test('a failed catalog cannot create or reload a session without task tools',async t=>{
+  const f=await fixture(t,'success',5,true);
+  const config={...loadAgyConfig(f.dir),assignedWork:true};
+  for(const session of ['',CONVERSATION]){
+    f.store.set('conversationId',session);
+    const id=crypto.randomUUID();
+    f.store.db.prepare('INSERT INTO agy_kinds VALUES (?,?)').run(id,'task');
+    const remote={init:async()=>{throw new Error('catalog unavailable')}};
+    await assert.rejects(runAgy(config,f.store,{id,received:Date.now()},f.spawn,remote),/catalog unavailable/);
+    assert.deepEqual(f.calls.at(-1).messages.map(m=>m.method),['initialize']);
+  }
+});
+
+test('the current first action precedes generic instructions and preserves deployment constraints',()=>{
+  const rules='先调用 list_my_work({})。不要读取凭据。', server='convault_ab123';
+  const key='wi_'+'c'.repeat(32);
+  const offered=assignedPrompt(rules,server,key);
+  const first=offered.split('\n')[0];
+  assert.ok(first.includes(server));
+  assert.ok(first.includes('claim_work_item({"work_item_id":"'+key+'"})'));
+  assert.doesNotMatch(first,/list_my_work|assess_work_item/);
+  assert.match(first,/claimed:false/);
+  assert.ok(offered.includes(rules));
+  const ordinary=assignedPrompt(rules,server);
+  assert.match(ordinary.split('\n')[0],/第一步调用 list_my_work\(\{\}\).*已有 assessment/);
+  assert.doesNotMatch(ordinary,/wi_|已完成本项/);
+  assert.ok(ordinary.includes(rules));
+  for (const prompt of [ordinary, offered]) assert.match(prompt, /report_work_progress.*具体动作.*阶段变化/);
+});
+
+test('a clean unclaimed recovery gets one same-session reminder only while still eligible',async t=>{
+  for (const changed of [false,true]) {
+    const f=await fixture(t,changed ? 'success' : 'recovery-level',5,true);
+    const item={status:'pending',conversation_id:'conv_test',work_item_id:'wi_'+'a'.repeat(32),
+      title:'private title',updated_at:'v1'};
+    let reads=0;
+    const remote={
+      init:async()=>['list_my_work','assess_work_item','claim_work_item','report_work_progress',
+        'submit_work_result','request_user_input'].map(name=>({name,inputSchema:{properties:
+          name==='claim_work_item'?{expected_updated_at:{}}:{}}})),
+      async call(name) {
+        if (name==='list_my_work') {
+          reads++;
+          const items=changed && reads>1 ? [] : [item];
+          return {items,count:items.length,steward:[],requests:[],requirement_briefs:[]};
+        }
+        assert.equal(name,'assess_work_item');
+        return {work_item:item,fits:true,status:'pending',instructions:[{text:'private instruction'}]};
+      }
+    };
+    const cfg={...loadAgyConfig(f.dir),assignedWork:true,isolatedTask:true,resumeTask:item,recoveryThoughtLevel:'low'};
+    await assert.rejects(runAgy(cfg,f.store,{id:crypto.randomUUID(),kind:'task',received:Date.now()},
+      f.spawn,remote),/Pending assignments/);
+    const prompts=f.calls[0].messages.filter(x=>x.method==='session/prompt');
+    const levels=f.calls[0].messages.filter(x=>x.method==='session/set_config_option');
+    assert.deepEqual(levels.map(x=>x.params),changed ? [] :
+      [{sessionId:CONVERSATION,configId:'thought_level',value:'low'}]);
+    assert.equal(prompts.length,changed ? 1 : 2);
+    assert.equal(f.calls.length,1);
+    for (const p of prompts) {
+      assert.equal(p.params.sessionId,CONVERSATION);
+      assert.ok(p.params.prompt[0].text.includes('claim_work_item({})'));
+      assert.ok(!p.params.prompt[0].text.includes(item.work_item_id));
+      assert.doesNotMatch(p.params.prompt[0].text,/private title|private instruction|cvt_/);
+    }
+  }
 });

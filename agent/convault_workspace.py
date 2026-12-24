@@ -985,7 +985,7 @@ def check_has_work(server: str, token: str) -> dict[str, Any]:
     # list_my_work also reports passes already claimed on another device.
     steward_due = sum(
         1 for item in out.get("steward") or []
-        if item.get("summary_requests") or (
+        if item.get("correction_reviews") or item.get("summary_requests") or (
             item.get("active_run", {}).get("lease_expired") if item.get("active_run") else item.get("due")
         )
     ) if not personal_busy else 0

@@ -123,6 +123,20 @@ export default function AppearanceSettings() {
             ))}
           </div>
         </div>
+        <div className="settings-row">
+          <div className="settings-row-text">
+            <span className="settings-row-title">{tr("对话 Markdown")}</span>
+            <span className="muted small">{tr("仅影响本机显示，可在消息菜单中单独切换。")}</span>
+          </div>
+          <div className="seg-choice" role="radiogroup" aria-label={tr("对话 Markdown")}>
+            {[false, true].map(raw => (
+              <label key={String(raw)} className={!!a.rawMessages === raw ? "on" : ""}>
+                <input type="radio" name="rawMessages" checked={!!a.rawMessages === raw} onChange={() => setAppearance({ rawMessages: raw })} />
+                {raw ? tr("原文") : tr("自动排版")}
+              </label>
+            ))}
+          </div>
+        </div>
       </div>
 
       <section className="settings-section">

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from .. import clock
 from ..config import Settings
 from ..db import control_session, space_schema_for, space_session
-from ..models import Attachment, Conversation, Space, SpaceInvite, SpaceMember, User, new_tenant_key
+from ..models import Attachment, Conversation, SignupInvitation, Space, SpaceInvite, SpaceMember, User, new_tenant_key
 from ..provisioner import CHANNEL as PROVISION_CHANNEL, provision_space_schema
 from ..security import SPACE_INVITE_PREFIX, random_token, sha256_hex
 from .avatars import avatar_url_for
@@ -293,7 +293,7 @@ def _members_list(db: Session, space_id: int) -> list[dict[str, Any]]:
             "username": u.username,
             "avatar_url": avatar_url_for(u.id, u.avatar_rev),
             "role": m.role,
-            "disabled": u.disabled_at is not None,
+            "disabled": u.disabled_at is not None or u.status != "active",
             "joined_at": iso(m.joined_at),
         }
         for m, u in rows
@@ -302,14 +302,23 @@ def _members_list(db: Session, space_id: int) -> list[dict[str, Any]]:
     return items
 
 
-def get_space_detail(space_id: int, actor_user_id: int, *, is_system_admin: bool = False) -> dict[str, Any]:
+def get_space_detail(space_id: int, actor_user_id: int, *, is_system_admin: bool = False,
+                     members_only: bool = False) -> dict[str, Any]:
     with control_session() as db:
         sp, mem = _require_space_and_membership(db, space_id, actor_user_id, is_system_admin=is_system_admin)
         role = mem.role if mem is not None else None
         can_manage = is_system_admin or role in ("owner", "admin")
         members = _members_list(db, space_id)
+        # The composer only needs a roster, not invite history or tenant statistics.
+        if members_only:
+            return {"members": [m for m in members if not m["disabled"]]}
         invites = (
-            [invite_dict(i) for i in db.scalars(select(SpaceInvite).where(SpaceInvite.space_id == space_id).order_by(SpaceInvite.created_at.desc()))]
+            [{**invite_dict(i), "include_signup": signup_id is not None}
+             for i, signup_id in db.execute(
+                 select(SpaceInvite, SignupInvitation.id)
+                 .outerjoin(SignupInvitation, (SignupInvitation.token_hash == SpaceInvite.token_hash)
+                            & SignupInvitation.revoked_at.is_(None))
+                 .where(SpaceInvite.space_id == space_id).order_by(SpaceInvite.created_at.desc()))]
             if can_manage
             else []
         )
@@ -525,7 +534,7 @@ def update_member_role(
                 {"sid": space_id, "now": now},
             )
             schema = space_schema_for(space_id)
-            for table in ("share_links", "invitations", "conversation_ingest_streams"):
+            for table in ("share_links", "consultations", "invitations", "conversation_ingest_streams"):
                 db.execute(
                     text(f"UPDATE {schema}.{table} SET revoked_at = :now WHERE revoked_at IS NULL"),
                     {"now": now},
@@ -628,6 +637,7 @@ def create_invite(
     space_id: int,
     actor_user_id: int,
     *,
+    include_signup: bool = False,
     role: str = "member",
     max_uses: int = 1,
     expires_in_hours: int = 168,
@@ -645,7 +655,7 @@ def create_invite(
     clean_note = (note or "").strip()[:200]
 
     with control_session() as db:
-        sp, mem = _require_space_and_membership(db, space_id, actor_user_id, is_system_admin=is_system_admin)
+        sp, mem = _require_space_and_membership(db, space_id, actor_user_id, is_system_admin=is_system_admin, lock=True)
         actor_role = mem.role if mem is not None else None
         if not is_system_admin and actor_role not in ("owner", "admin"):
             raise SpacePermissionDenied("需要空间创建者或管理员权限 / owner or admin role required")
@@ -697,7 +707,21 @@ def create_invite(
         )
         db.add(inv)
         db.flush()
-        return {"invite": invite_dict(inv), "secret": secret}
+        if include_signup:
+            from .users import check_signup_capacity
+            issuer = db.get(User, actor_user_id)
+            if (not issuer or issuer.role != "admin" or issuer.status != "active" or issuer.disabled_at
+                    or actor_role not in ("owner", "admin") or sp.kind != "project" or role not in ("viewer", "member")):
+                raise SpacePermissionDenied("仅系统管理员可为普通项目成员附带注册邀请")
+            if max_uses > sp.max_members - _member_count(db, sp.id):
+                raise SpaceFull("注册名额超过项目剩余席位")
+            check_signup_capacity(db)
+            # One secret, two independently counted grants. No plaintext is persisted.
+            db.add(SignupInvitation(token_hash=inv.token_hash, created_by_user_id=actor_user_id,
+                                    max_uses=max_uses, expires_at=inv.expires_at,
+                                    note=f"项目邀请 · {sp.name}"[:200]))
+            db.flush()
+        return {"invite": {**invite_dict(inv), "include_signup": include_signup}, "secret": secret}
 
 
 def revoke_invite(
@@ -720,6 +744,10 @@ def revoke_invite(
                 from .external_members import withdraw_pending
                 withdraw_pending(db, inv)
             inv.revoked_at = clock.now()
+            signup = db.scalar(select(SignupInvitation).where(
+                SignupInvitation.token_hash == inv.token_hash).with_for_update())
+            if signup and signup.revoked_at is None:
+                signup.revoked_at = inv.revoked_at
             db.flush()
         return invite_dict(inv)
 
@@ -745,6 +773,19 @@ def _lookup_invite(db: Session, secret: str, *, lock: bool = False) -> SpaceInvi
     return inv
 
 
+def signup_allowed(db: Session, secret: str, *, lock: bool = True) -> bool:
+    sid = db.scalar(select(SpaceInvite.space_id).where(SpaceInvite.token_hash == sha256_hex(secret)))
+    sp = db.get(Space, sid, with_for_update=lock) if sid else None
+    if not sp or sp.kind != "project" or sp.status != "active" or sp.archived_at:
+        return False
+    try:
+        inv = _lookup_invite(db, secret, lock=lock)
+    except SpaceInviteGone:
+        return False
+    return (inv.role in ("viewer", "member") and db.get(User, inv.created_by_user_id).role == "admin"
+            and _member_count(db, sp.id) < sp.max_members)
+
+
 def preview_invite(secret: str) -> dict[str, Any]:
     with control_session() as db:
         inv = _lookup_invite(db, secret)
@@ -756,7 +797,10 @@ def preview_invite(secret: str) -> dict[str, Any]:
             from .external_members import live_offers
             live_offers(db, inv)
         cur = 0 if external else _member_count(db, sp.id)
+        signup = db.scalar(select(SignupInvitation).where(SignupInvitation.token_hash == inv.token_hash))
         return {
+            "include_signup": bool(signup and signup.revoked_at is None and signup.expires_at > clock.now()
+                                   and signup.use_count < signup.max_uses and signup_allowed(db, secret, lock=False)),
             "space_id": sp.id,
             "space_kind": sp.kind or "project",
             "space_name": sp.name,
@@ -771,15 +815,17 @@ def preview_invite(secret: str) -> dict[str, Any]:
         }
 
 
-def accept_invite(secret: str, user_id: int, *, settings: Settings | None = None) -> dict[str, Any]:
-    result = _accept_invite(secret, user_id, settings=settings)
+def accept_invite(secret: str, user_id: int, *, settings: Settings | None = None,
+                  expected_space_id: int | None = None) -> dict[str, Any]:
+    result = _accept_invite(secret, user_id, settings=settings, expected_space_id=expected_space_id)
     if "provision" in result:
         room = result["space"]
         room["status"] = _wait_or_provision_space(settings, room["id"], result.pop("provision"))
     return result
 
 
-def _accept_invite(secret: str, user_id: int, *, settings: Settings | None) -> dict[str, Any]:
+def _accept_invite(secret: str, user_id: int, *, settings: Settings | None,
+                   expected_space_id: int | None = None) -> dict[str, Any]:
     with control_session() as db:
         # Resolve only the target first. Membership changes take this same space lock.
         sid = db.scalar(select(SpaceInvite.space_id).where(
@@ -787,6 +833,8 @@ def _accept_invite(secret: str, user_id: int, *, settings: Settings | None) -> d
         sp = db.scalar(select(Space).where(Space.id == sid).with_for_update())
         # Re-read authorization after acquiring the lock, never before waiting for it.
         inv = _lookup_invite(db, secret, lock=True)
+        if expected_space_id is not None and inv.space_id != expected_space_id:
+            raise Invalid("邀请与所选空间不一致，请重新打开邀请 / Invitation target mismatch")
         if sp is None or sp.status != "active" or sp.archived_at is not None:
             raise SpaceInviteGone("目标项目空间已不可用 / target space is unavailable")
         u = db.get(User, user_id)

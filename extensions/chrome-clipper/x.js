@@ -32,6 +32,28 @@
     return { all, time, link, quote };
   }
 
+  // Keep only enough information for the transfer tab to match a public video.
+  function videoFiles(all) {
+    const players = all("video, [data-testid='videoPlayer']").filter((el) =>
+      el.tagName === "VIDEO" || !el.querySelector("video"));
+    const files = players.map((player) => {
+      if (player.controlsList?.contains("nodownload")) return { src: "" };
+      const links = [player.currentSrc, player.src,
+        ...[...player.querySelectorAll("source")].map((node) => node.src)].filter(Boolean);
+      const src = links.find((src) => /^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i.test(src)) || "";
+      const lookup = !src && links.every(url => /^(?:blob:https:\/\/(?:(?:www|mobile)\.)?(?:twitter|x)\.com\/|https:\/\/video\.twimg\.com\/)/i.test(url));
+      const thumb = player.poster?.match(/^https:\/\/pbs\.twimg\.com\/\w+_thumb\/(\d+)\//)?.[1];
+      return { src, lookup, thumb, playerCount: players.length };
+    });
+    for (const a of all("a[download][href]")) {
+      if (!/^https:\/\/video\.twimg\.com\/[^?#]+\.mp4(?:\?|$)/i.test(a.href) || files.some(f => f.src === a.href)) continue;
+      const slot = files.findIndex(f => f.lookup);
+      if (slot >= 0) files[slot] = { src: a.href };
+      else if (!players.length) files.push({ src: a.href });
+    }
+    return files;
+  }
+
   function part({ all, time, link }) {
     const name = all(NAME)[0];
     const handle = (link && link.handle !== "i/web" ? link.handle :
@@ -63,14 +85,18 @@
       }
     }
     const truncated = all(MORE).length > 0;
-    const video = all('video, [data-testid="videoPlayer"]').length > 0;
+    const files = videoFiles(all);
+    const video = files.length > 0;
+    const videos = files.map((file, index) => ({
+      ...file, index, date, handle, url: link?.url, id: link?.id,
+    }));
     const markdown = [
       [author, date, link && `[原帖](${link.url})`].filter(Boolean).join(" · "),
       body, truncated && "（正文未展开，仅保存当前可见部分）",
       ...images.map(i => `![${i.alt.replace(/[\[\]\n]/g, " ")}](${i.url})`),
       video && "（视频请在原帖中查看）",
     ].filter(Boolean).join("\n\n");
-    return { link, handle, author, plain, date, images, markdown, truncated, video };
+    return { link, handle, author, plain, date, images, markdown, truncated, video, videos };
   }
 
   function post(root) {
@@ -86,6 +112,7 @@
       main.markdown += "\n\n> 引用帖\n>\n" + quoted.markdown.replace(/^/gm, "> ");
       main.preview += "\n↳ " + [quoted.author, quoted.plain].filter(Boolean).join(" · ");
       main.images.push(...quoted.images);
+      main.videos.push(...quoted.videos.map((v) => ({ ...v, quote: true })));
       if (quoted.truncated) main.truncatedUrl ||= quoted.link?.url || main.link.url;
     }
     return main;

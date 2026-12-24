@@ -17,6 +17,13 @@ async function focused(locator) {
   await locator.page().waitForFunction(el => document.activeElement === el, await locator.elementHandle());
 }
 
+async function alignedWithList(list, control) {
+  await control.waitFor();
+  const [a, b] = await Promise.all([list.boundingBox(), control.boundingBox()]);
+  assert.ok(Math.abs(a.x - b.x) <= 1 && Math.abs(a.x + a.width - b.x - b.width) <= 1,
+    `${control} should align with ${list}: ${JSON.stringify({ a, b })}`);
+}
+
 async function mount(page) {
   await mockApi(page, { '/api/tokens': list([token]) });
   await page.route('**/api/files?**', route => {
@@ -26,13 +33,16 @@ async function mount(page) {
   });
   await page.route('**/api/search?**', route => {
     const more = new URL(route.request().url()).searchParams.has('cursor');
-    return route.fulfill({ json: { items: more ? [{ ...hit, type: 'message' }] : results, next_cursor: more ? null : 'next' } });
+    return route.fulfill({ json: { items: more ? [{ ...hit, type: 'message' }] : results, next_cursor: more ? null : 'next',
+      incomplete: more ? undefined : { message: 'Some results are unavailable' } } });
   });
 }
 
 async function gallery(page, width) {
   await page.goto(base + '/#/library');
   await page.locator('.library-list li').nth(1).waitFor();
+  const more = page.locator('.library-view .block');
+  await alignedWithList(page.locator('.library-list'), more);
   await page.locator('.library-tools .seg').nth(1).getByRole('button').nth(1).click();
   const titles = page.locator('.library-card-name');
   assert.deepEqual(await titles.allTextContents(), [attachment.original_name, binary.original_name]);
@@ -43,10 +53,16 @@ async function gallery(page, width) {
     }));
     assert.ok(measured.clipped && measured.height <= measured.lineHeight * (width < 600 ? 3 : 2) + 1, JSON.stringify(measured));
   }
-  const more = page.locator('.library-view .block');
+  await alignedWithList(page.locator('.library-grid'), more);
   await more.focus();
   await page.keyboard.press('Enter');
   await focused(page.locator('.library-card').nth(2).locator('.library-card-media'));
+  await page.locator('.library-tools a[href*="/search?"]').click();
+  await page.getByRole('button', {name: /返回文件库|Back to files/}).waitFor();
+  assert.equal(new URLSearchParams(new URL(page.url()).hash.split('?')[1]).get('types'), 'content');
+  await page.getByRole('button', {name: /返回文件库|Back to files/}).click();
+  await page.locator('.library-card').nth(2).waitFor();
+  assert.equal(await titles.nth(2).textContent(), 'second-page.txt');
 }
 
 async function search(page) {
@@ -55,9 +71,13 @@ async function search(page) {
   await links.nth(1).waitFor();
   assert.equal(await links.nth(0).getAttribute('href'), await links.nth(1).getAttribute('href'));
   const more = page.locator('.search-results .block');
+  const list = page.locator('.result-list');
+  await alignedWithList(list, more);
+  await alignedWithList(list, page.locator('.search-results .inline-alert'));
   await more.focus();
   await page.keyboard.press('Enter');
   await focused(links.nth(2));
+  await alignedWithList(list, page.locator('.search-results > .center'));
   await links.nth(1).focus();
   await page.keyboard.press('Enter');
   await page.locator('.composer textarea').waitFor();
@@ -102,6 +122,7 @@ async function readWhileAppending(page, searchMode) {
     await more.scrollIntoViewIfNeeded();
     await more.press('Enter');
     await started;
+    await alignedWithList(scroller.locator('ul'), more);
     const box = await scroller.boundingBox();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.wheel(0, -15000);

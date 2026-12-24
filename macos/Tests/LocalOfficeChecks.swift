@@ -10,7 +10,11 @@ import AppKit
         precondition(normal.filename == "报告.docx")
         precondition(normal.downloadURL.absoluteString == target)
         precondition(LocalOfficeRequest(URL(string: "ms-word:ofv%7Cu%7C\(target)")!, server: server) != nil)
+        let keyed = LocalOfficeRequest(URL(string: "ms-word:ofv|u|\(target)#cv-copy=5-0-att_1")!, server: server)!
+        precondition(keyed.copyKey == "5-0-att_1" && keyed.downloadURL == normal.downloadURL)
+        precondition(normal.copyKey == nil)
         for bad in [
+            "ms-word:ofv|u|\(target)#cv-copy=5-0-../bad",
             "ms-word:ofe|u|\(target)", "ms-word:ofv|u|file:///tmp/report.docx",
             "ms-word:ofv|u|https://evil.example/dl/\(grant)/report.docx",
             "ms-word:ofv|u|https://user:password@convault.example/dl/\(grant)/report.docx",

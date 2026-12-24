@@ -1,11 +1,27 @@
 import { useContext, ReactNode, useLayoutEffect, useRef } from "react";
+import { usePhoneSwipe } from "../usePhoneSwipe";
 import { RouteVisible, usePhone } from "../layout";
 
 /** The same inspector is a modeless pane on desktop and a full-screen dialog on phones. */
-export default function ConversationPanel({ label, className = "", notice, children }: { label: string; className?: string; notice?: ReactNode; children: ReactNode }) {
+export default function ConversationPanel({ label, className = "", phonePart, notice, children, onSwipeClose }: {
+  label: string;
+  className?: string;
+  phonePart?: "tasks";
+  notice?: ReactNode;
+  children: ReactNode;
+  onSwipeClose?: () => void;
+}) {
   const routeVisible = useContext(RouteVisible);
   const phone = usePhone();
   const ref = useRef<HTMLElement>(null);
+  const down = usePhoneSwipe(label, phone && routeVisible && onSwipeClose ? {
+    direction: "down", threshold: 72, travel: 120,
+    // A schedule editor can also appear inside the task list.
+    accept: el => !!el.closest(".panel-head") && !el.closest("button, input, a, select, textarea") &&
+      !ref.current?.querySelector("form") &&
+      !document.querySelector('[aria-modal="true"]:not(.side-panel), .menu-layer'),
+    commit: onSwipeClose,
+  } : null);
   useLayoutEffect(() => {
     if (!routeVisible) return;
     const pane = ref.current!;
@@ -34,7 +50,7 @@ export default function ConversationPanel({ label, className = "", notice, child
   }, [phone, routeVisible]);
 
   return (
-    <aside ref={ref} tabIndex={-1} role={phone ? "dialog" : undefined} aria-modal={phone || undefined} className={`side-panel ${className}`} aria-label={label}>
+    <aside ref={ref} data-phone-part={phonePart} onTouchStart={down} data-pull-close={down ? "true" : undefined} tabIndex={-1} role={phone ? "dialog" : undefined} aria-modal={phone || undefined} className={`side-panel ${className}`} aria-label={label}>
       {children}
       {notice && <div className="panel-notice">{notice}</div>}
     </aside>

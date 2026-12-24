@@ -67,8 +67,13 @@ def _file(a: Attachment, *, copy: Attachment | None = None) -> dict[str, Any]:
 
 def transcript(fw: dict[str, Any]) -> str:
     n = len(fw["entries"])
-    lines = [f"转发的对话记录（{n} 条）" + (f"\n{fw['note']}" if fw.get("note") else "")]
-    for e in fw["entries"]:
+    label = "整理材料" if fw.get("collection") else "转发的对话记录"
+    lines = [f"{label}（{n} 条）" + (f"\n{fw['note']}" if fw.get("note") else "")]
+    for i, e in enumerate(fw["entries"]):
+        if fw.get("previous") and i == 0:
+            lines.append("【前稿】")
+        elif fw.get("previous") and i == 1:
+            lines.append("【补充材料】")
         if e.get("erased"):
             lines.append(f"\n#{e['seq']} {ERASED}")
             continue
@@ -81,7 +86,8 @@ def transcript(fw: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _copy(db: Session, settings: Settings, store: BlobStore, a: Attachment, target: str, src_conv: str) -> Attachment:
+def _copy(db: Session, settings: Settings, store: BlobStore, a: Attachment, target: str, src_conv: str,
+          *, private_source: bool = False) -> Attachment:
     w = store.writer(settings.max_upload_bytes)
     try:
         with store.open(a.storage_key) as f:
@@ -93,7 +99,7 @@ def _copy(db: Session, settings: Settings, store: BlobStore, a: Attachment, targ
         w.abort()
         raise
     return att_svc.finalize_upload(db, settings, store, w, conversation_id=target, original_name=a.original_name,
-                                   reported_mime=a.reported_mime, provenance={
+                                   reported_mime=a.reported_mime, provenance={"role": "forwarded"} if private_source else {
                                        "role": "forwarded", "source_attachment_id": a.id,
                                        "source_conversation_id": src_conv})
 
@@ -150,7 +156,8 @@ def forward(db: Session, settings: Settings, store: BlobStore, *, message_ids: l
     return msg, created
 
 
-def view(db: Session, m: Message, *, can_see_source: bool = True) -> dict[str, Any] | None:
+def view(db: Session, m: Message, *, can_see_source: bool = True,
+         collection_sources: bool = False) -> dict[str, Any] | None:
     """The card for display: entries with their current state. Source ids only for viewers who can read the
     source conversation; same-conversation file references with their current attachment records."""
     fw = m.forward
@@ -158,15 +165,21 @@ def view(db: Session, m: Message, *, can_see_source: bool = True) -> dict[str, A
         return None
     from .conversations import attachment_dict
 
+    if fw.get("collection"):
+        can_see_source = can_see_source and collection_sources
+    edited = {}
+    if can_see_source:
+        ids = [e["source_message_id"] for e in fw["entries"] if not e.get("erased")]
+        edited = dict(db.execute(select(Message.id, Message.edited_at).where(Message.id.in_(ids))).all())
     forwarded_at = fw["forwarded_at"]
     entries = []
     for e in fw["entries"]:
         d = dict(e)
         if not e.get("erased"):
             if can_see_source:
-                src = db.get(Message, e["source_message_id"])
-                d["source_edited_later"] = bool(src and src.edited_at and iso(src.edited_at) > forwarded_at)
-            if fw["scope"] == "same_conversation":
+                at = edited.get(e["source_message_id"])
+                d["source_edited_later"] = bool(at and iso(at) > forwarded_at)
+            if fw["scope"] == "same_conversation" or e.get("source_conversation_id") == m.conversation_id:
                 files = []
                 for f in e["attachments"]:
                     a = db.get(Attachment, f["attachment_id"])
@@ -175,6 +188,10 @@ def view(db: Session, m: Message, *, can_see_source: bool = True) -> dict[str, A
                 d["attachments"] = files
         if not can_see_source:
             d.pop("source_message_id", None)
+            if fw.get("collection"):
+                d.pop("source_conversation_id", None)
+                d["attachments"] = [{k: v for k, v in f.items() if k != "source_attachment_id"}
+                                    for f in d["attachments"]]
         entries.append(d)
     out = {**fw, "entries": entries, "note_for_agents": REFERENCE_NOTE}
     if not can_see_source:
@@ -221,6 +238,10 @@ def _redact_entry(entry: dict, gone: set[str], changed: dict[str, str], whole: b
             dropped.append(f["attachment_id"])
         else:
             kept.append(f)
+    if entry.get("file_only"):
+        if not kept:
+            return {"seq": entry["seq"], "erased": True, "attachments": []}, dropped
+        return entry, []
     return {**entry, "text": changed.get(entry["source_message_id"], entry["text"]), "attachments": kept}, dropped
 
 
@@ -245,12 +266,12 @@ def refresh_dependents(db: Session, *, gone: set[str], changed: dict[str, str]) 
             if card.id in gone:
                 continue
             fw = card.forward
-            whole = fw["source_conversation_id"] in gone
+            whole = fw.get("source_conversation_id") in gone
             entries = []
             for entry in fw["entries"]:
                 redacted, dropped = _redact_entry(entry, gone, changed, whole)
                 entries.append(redacted)
-                if fw["scope"] == "shared_copy":
+                if fw["scope"] == "shared_copy" and entry.get("source_conversation_id") != card.conversation_id:
                     for aid in dropped:
                         copies[aid] = card.id
                         if aid not in gone:

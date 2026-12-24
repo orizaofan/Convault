@@ -89,6 +89,10 @@ async function share(page, switchDestination) {
   await save.click();
   await page.getByText('保存失败：temporary quota').waitFor();
   assert.equal(await dest.inputValue(), created.id);
+  const picker=page.locator('.share-picker-value');
+  await picker.waitFor();
+  assert.equal(await picker.innerText(),await dest.locator('option:checked').textContent());
+  assert.ok(await picker.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
   assert.deepEqual(starts, [[created.id, 'a.txt'], [created.id, 'b.txt']]);
   if (switchDestination) await dest.selectOption(conversation.id);
   await save.click();
@@ -123,7 +127,7 @@ async function shareWithoutActiveWorker(page) {
   await page.goto(base + '/#/share');
   await page.getByText(/当前没有待处理的系统分享内容/).waitFor();
   await editor.fill('Manual note');
-  assert.ok(await page.locator('.share-target-body button[type=submit]').isEnabled());
+  assert.ok(await page.locator('.share-target-body button[type=submit]').isDisabled());
 }
 
 async function chooseDestination(page) {
@@ -154,7 +158,8 @@ async function chooseDestination(page) {
   releaseList();
   const more = page.locator('.share-target-body').getByRole('button', { name: '加载更多' });
   await more.waitFor();
-  assert.equal(await dest.inputValue(), conversation.id);
+  assert.equal(await dest.inputValue(), '');
+  assert.ok(await page.locator('.share-target-body button[type=submit]').isDisabled());
   await more.click();
   await dest.locator('option[value="conv_second"]').waitFor({ state: 'attached' });
   await dest.selectOption(next.id);

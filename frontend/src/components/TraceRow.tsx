@@ -89,6 +89,7 @@ export function toolLabel(toolName: string): string | null {
     case "accept_invitation": return tr("接受邀请");
     case "search_messages": return tr("搜索消息");
     case "search_content": return tr("搜索文档");
+    case "steward_review_correction": return tr("管家核对");
     case "steward_summarize_message": return tr("总结消息");
     case "steward_update_conversation": return tr("更新会话");
     case "steward_request_indexing": return tr("触发索引");

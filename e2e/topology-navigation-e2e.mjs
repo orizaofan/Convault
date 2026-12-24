@@ -73,13 +73,13 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 402]) {
     await leave();
     await atPosition(500);
 
-    // A fresh mount on /dag must defer its initial scroll until chat becomes visible.
+    // A reload on /dag restores the saved reading anchor once the stream is visible.
     await page.goto(base + '/#/c/' + conv.id + '/dag');
     await page.reload();
     await page.locator('.topo-shell').waitFor();
     await page.locator('#msg-40').waitFor({ state: 'attached' });
     await leave();
-    await atBottom();
+    await atPosition(500);
     assert.equal(await input.inputValue(), '保留这份草稿');
 
     // Remount via the list while preserving an existing reading anchor.

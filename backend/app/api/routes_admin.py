@@ -87,10 +87,12 @@ def public_config(request: Request, p: Principal = Depends(require_reader), db: 
         "max_upload_bytes": s.max_upload_bytes,  # per file (chunked uploads)
         "upload_chunk_bytes": s.upload_chunk_bytes,  # per request
         "upload_max_chunk_bytes": s.upload_max_chunk_bytes,
+        "gcs_upload_enabled": p.kind == "user" and p.space_id is None and s.gcs_upload_allowed(p.user_id),
         "upload_session_ttl_hours": s.upload_session_ttl_seconds // 3600,
         "storage_quota_bytes": quota,
         "max_attachments_per_message": s.max_attachments_per_message,
         "max_message_chars": s.max_message_chars,
+        "coordinated_attachments": True,
         "export_ttl_hours": s.export_ttl_hours,
         "public_base_url": s.public_base_url,
         "mcp_url": f"{s.public_base_url}/mcp",

@@ -138,7 +138,7 @@ try {
   // 2. Press Enter to pick executor -> .assign-bar appears, "@" text removed
   await box.press("Enter");
   await page.locator(".assign-bar", { hasText: `派单给「${tokName}」` }).waitFor();
-  await page.locator(".assign-bar", { hasText: "携带 2 条引用" }).waitFor();
+  await page.locator(".assign-bar", { hasText: "引用 2 条消息" }).waitFor();
   assert.equal(await box.inputValue(), "", "mention query should be stripped after picking");
   ok("Keyboard Enter picked executor and rendered .assign-bar with batch quote count");
 

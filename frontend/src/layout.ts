@@ -1,4 +1,5 @@
 import { createContext, useSyncExternalStore } from "react";
+import { ownsMenuEntry } from "./components/useMobileBack";
 import { spaceHash } from "./api";
 
 /** A full-page help detour temporarily hides its originating screen. */
@@ -12,10 +13,21 @@ const phoneLayout = window.matchMedia(PHONE_QUERY);
 // event. Focus and navigation handlers can run earlier, after CSS has already switched panes.
 export const isPhone = () => window.matchMedia(PHONE_QUERY).matches;
 
+// WKWebView sometimes reports the toolbar's change in height as a zoom.
+// A pinch actually reduces the visible width or pans the viewport.
+export function viewportZoomed() {
+  const v = window.visualViewport;
+  if (!v || Math.abs(v.scale - 1) < 0.01) return false;
+  const root = document.documentElement;
+  const inApp = root.hasAttribute("data-cv-chat") || root.hasAttribute("data-cv-iphone");
+  return !(inApp && v.scale > 1 && Math.abs(v.width - window.innerWidth) < 1 && !v.offsetLeft);
+}
+
 /** Choosing the current destination should also leave a temporarily expanded sidebar. */
 export function navigate(hash: string) {
   const target = spaceHash(hash);
   if (window.location.hash === target) window.dispatchEvent(new Event("convault:reselect-route"));
+  else if (ownsMenuEntry()) window.location.replace(target);
   else window.location.hash = target;
 }
 
@@ -25,7 +37,7 @@ export function trackVisualViewport(root: HTMLElement) {
   const viewport = window.visualViewport;
   if (!viewport) return;
   const update = () => {
-    if (viewport.height <= 0 || Math.abs(viewport.scale - 1) >= 0.01) {
+    if (viewport.height <= 0 || viewportZoomed()) {
       root.style.removeProperty("--viewport-height");
       root.style.removeProperty("--viewport-top");
     } else {

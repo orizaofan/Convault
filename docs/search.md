@@ -1,7 +1,7 @@
 # Search (搜索)
 
 One search service answers the web page (`#/search`, `GET /api/search`) and the MCP tool
-`search_content`. Both apply the same matching rules and the same authorization.
+`search_content`. Both apply the same scope and default matching rules.
 
 ## What is searched
 
@@ -26,6 +26,20 @@ comes from the first matching chunk; `page` is its PDF page (null for files with
 `matching_pages` all matching pages (up to 20), `match_count` the matching chunks, `method` `text`
 or `ocr`. Extracted text is stored with line breaks joined (no space between Chinese characters,
 one space otherwise), so a Chinese phrase broken across lines is found.
+
+## Adoption records in the web app
+
+Signed-in members can select 采用记录 (`#/search?q=发布&adopted=1`, API parameter
+`adopted_only=true`). This restricts results to synthesis messages with a recorded confirmation.
+All terms must match the current message text or all must match the task title. Date filters,
+ordering and pagination still use the message delivery timestamp. The confirmation time and
+reviewer appear separately. Ordinary searches also label matching synthesis messages, including
+drafts and corrections. The MCP tool keeps its existing behavior.
+
+Expanding a result calls `GET /api/messages/{mid}/conclusion` within the active workspace.
+It links to accessible sources from that round and any newer successful synthesis. Links open
+the current messages. They cannot recover deleted content or restore pre-edit text. Looking
+up a conclusion neither confirms a result nor marks task deliveries as seen.
 
 ## Matching rules
 

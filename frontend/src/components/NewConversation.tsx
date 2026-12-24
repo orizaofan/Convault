@@ -30,6 +30,8 @@ export default function NewConversation({
   const [isPrivate, setIsPrivate] = useState(!sharedSpace && restarted);
   const [autoIndex, setAutoIndex] = useState(false);
   const [tokens, setTokens] = useState<ApiToken[]>([]);
+  const [tokenError, setTokenError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [grantIds, setGrantIds] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -40,16 +42,17 @@ export default function NewConversation({
       setTokens([]);
       return;
     }
+    setTokenError(false);
     let active = true;
     api<{ items: ApiToken[] }>("GET", "/api/tokens")
       .then((r) => {
         if (active) setTokens(r.items.filter((t) => t.active && !t.all_conversations));
       })
-      .catch(() => {});
+      .catch(() => { if (active) setTokenError(true); });
     return () => {
       active = false;
     };
-  }, [canGrantAgents, sharedSpace]);
+  }, [canGrantAgents, sharedSpace, attempt]);
 
   const toggleGrant = (id: string) =>
     setGrantIds((cur) => {
@@ -146,6 +149,9 @@ export default function NewConversation({
               </span>
               <input type="checkbox" disabled={busy} checked={isPrivate} onChange={(e) => setIsPrivate(e.target.checked)} />
             </label>}
+            {tokenError && <p className="small" role="alert">{tr("暂时无法核对智能体访问范围。")}{" "}
+              <button type="button" className="link-btn" onClick={() => setAttempt(v => v + 1)}>{tr("重试")}</button>
+            </p>}
             {tokens.length > 0 && (
               <details className="new-conv-agents">
                 <summary>

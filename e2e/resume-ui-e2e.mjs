@@ -89,7 +89,7 @@ try {
   const q = row(page, "需要你回答", `季度摘要 ${STAMP}`);
   await q.waitFor();
   const qt = await q.innerText();
-  assert(qt.includes("等你回答") && qt.includes("摘要用中文还是英文？") && qt.includes("回答 ›"), qt);
+  assert(qt.includes("等你回答") && qt.includes("摘要用中文还是英文？") && await q.locator("..").getByRole("button", { name: "回答", exact: true }).isVisible(), qt);
   assert((await page.locator(".sidebar button", { hasText: /^任务/ }).first().innerText()).match(/任务\s*\d+/), "the tab shows a quiet count");
   await shot(page, "resume-1-needs-you");
   await q.click();
@@ -104,9 +104,39 @@ try {
   assert(c2.context.instructions.some((i) => i.kind === "answer" && i.text === "中文"), "the executor obtains the answer");
   ok("需要你回答 lists the question with 回答; the reply reaches the executor's next claim");
 
+  // A second question is answered on the phone while the desktop loses connectivity.
+  await mcp(codex.token, "request_user_input", { run_id: c2.run_id, question: "需要几段？", idempotency_key: key() });
+  await tasksTab(page);
+  await q.filter({ hasText: "需要几段？" }).waitFor({ timeout: 9000 });
+  const desktopDraft = "这段只留在电脑上 " + STAMP;
+  const desktopInput = page.getByLabel("消息内容", { exact: true });
+  await desktopInput.fill(desktopDraft);
+  await A.context.setOffline(true);
+  const phone = await session({ width: 390, height: 844 });
+  try {
+    await tasksTab(phone.page);
+    const question = row(phone.page, "需要你回答", `季度摘要 ${STAMP}`);
+    await question.locator("..").getByRole("button", { name: "回答", exact: true }).click();
+    await phone.page.locator(".reply-bar").waitFor();
+    const mobileInput = phone.page.getByLabel("消息内容", { exact: true });
+    assert(await mobileInput.inputValue() === "", "the desktop draft is private");
+    await mobileInput.fill("三段");
+    await phone.page.getByRole("button", { name: "发送回答" }).click();
+    await phone.page.locator(".reply-bar").waitFor({ state: "detached" });
+  } finally {
+    await A.context.setOffline(false);
+    await phone.context.close();
+  }
+  await q.waitFor({ state: "detached", timeout: 6000 });
+  assert(await desktopInput.inputValue() === desktopDraft, "reconnecting must keep the local draft");
+  await desktopInput.fill("");
+  const resumed = await mcp(codex.token, "claim_work_item", { work_item_id: wid, idempotency_key: key() });
+  assert(resumed.context.instructions.some(i => i.kind === "answer" && i.text === "三段"), "mobile answer received");
+  ok("mobile reply removes desktop question on reconnect and preserves the private draft");
+
   // ------------------------------------------------------------ 2. a result while away: new until opened, on every device
   await page.goto(`${BASE}/#/settings/tokens`);
-  await mcp(codex.token, "submit_work_result", { run_id: c2.run_id, summary: "中文摘要写好了，共三段。", idempotency_key: key() });
+  await mcp(codex.token, "submit_work_result", { run_id: resumed.run_id, summary: "中文摘要写好了，共三段。", idempotency_key: key() });
   const B = await session({ width: 390, height: 844 });
   await B.page.goto(`${BASE}/#/`);
   await tasksTab(B.page);
@@ -140,7 +170,7 @@ try {
   await tasksTab(page);
   const add = row(page, "补充待处理", `季度摘要 ${STAMP}`);
   await add.waitFor();
-  assert((await add.innerText()).includes("再加一张趋势图") && (await add.innerText()).includes("处理补充 ›"), await add.innerText());
+  assert((await add.innerText()).includes("再加一张趋势图") && (await add.innerText()).includes("处理补充"), await add.innerText());
   ok("a delivered round with a later addition is listed under 补充待处理 with 处理补充");
 
   // ------------------------------------------------------------ 4. continue with the same executor, no files picked again
@@ -180,10 +210,11 @@ try {
   const r2 = row(page, "进行中与等待", `等待执行端 ${STAMP}`);
   const r3 = row(page, "进行中与等待", `排队任务 ${STAMP}`);
   await r2.waitFor();
-  assert((await r2.innerText()).includes("执行端未连接") && (await r2.innerText()).includes("从未作为执行端轮询"), await r2.innerText());
-  assert((await r3.innerText()).includes("排队中") && (await r3.innerText()).includes("正在处理别的任务"), await r3.innerText());
+  assert((await r2.innerText()).includes("执行端未连接") && (await r2.getAttribute("title")).includes("从未作为执行端轮询"), await r2.innerText());
+  assert((await r3.innerText()).includes("排队中") && (await r3.getAttribute("title")).includes("正在处理别的任务"), await r3.innerText());
   await r2.click();
-  // The task first: one status, one sentence, the next steps. The setup guide only on request.
+  // The ring reveals the waiting reason. The setup guide opens separately.
+  await panel.locator(".progress-trigger").click();
   await panel.locator(".work-next", { hasText: `等待 未连接的执行端 ${STAMP} (temporary) 连接，连接后开始处理。` }).waitFor();
   assert((await panel.locator(".runner-setup").count()) === 0, "opening the task shows no tutorial");
   assert(!(await panel.innerText()).includes("从未作为执行端轮询"), "availability said once, not in the subtitle too");
@@ -204,6 +235,7 @@ try {
   // Being used is not polling: a call such as a chat client makes changes the wording, not the state.
   await mcp(silent.token, "list_my_work");
   await page.reload();
+  await panel.locator(".progress-trigger").click();
   await panel.locator(".work-next", { hasText: "最近连接过，但没有作为执行端轮询" }).waitFor();
   assert((await panel.locator(".work-title-row .work-status").innerText()) === "执行端未连接", "still not polling");
   ok("waiting tasks say 执行端未连接 (never polled; then connected but not polling) with setup steps, and 排队中 when busy");

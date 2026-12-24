@@ -1,22 +1,30 @@
+import { observeResults } from "./visibleResults";
+import ComposerFeedback from "./ComposerFeedback";
+import { useContinueTasks } from "./ContinueTasks";
+import { clearReadingPositions, useReadingPosition } from "../readingPosition";
 import { CollaborationResult, collectResults, useCurrentResult } from "./CollaborationResult";
 import { AskAboutMessage } from "./AskAssistant";
 import SlidingGroup from "./SlidingGroup";
 import CopySelection from "./CopySelection";
-import { getActiveSpaceId } from "../api";
+import UserAvatar from "./UserAvatar";
+import { getActiveSpaceId, type MentionMember, type SpaceDetail, type SpaceMemberItem } from "../api";
 import type { WorkRead, WorkCache } from "../api";
-import { ClipboardEvent, DragEvent, KeyboardEvent, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { api, ApiError, AppConfig, Attachment, Conversation, ConversationTopology, Executor, HandoffToken, Message, spaceHash, TransferSummary, uploadFile, UploadHandle, UserRole, WorkOverview, WorkSummary } from "../api";
+import { ClipboardEvent, DragEvent, KeyboardEvent, lazy, Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { api, ApiError, receiptUnknown, AppConfig, Attachment, Conversation, ConversationTopology, Executor, HandoffToken, Message, spaceHash, TransferSummary, forgetPendingUpload, uploadFile, UploadHandle, UserRole, WorkOverview, WorkSummary } from "../api";
 import { filesFromDrop, isFileDrag } from "../dnd";
 import { formatBytes, formatDate, formatTime, uuid } from "../format";
 import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
 import Icon from "./Icon";
-import { isPhone, RouteVisible, usePhone } from "../layout";
+import PendingVideoPreview from "./PendingVideoPreview";
+import { isPhone, navigate, RouteVisible, usePhone } from "../layout";
 import Menu from "./Menu";
+import { boardLink, boardMessage, BoardShortcut, BoardView } from "./Whiteboard";
 import { openFeatureHelp } from "./FeatureHelp";
 import ExportPanel from "./ExportPanel";
 import { ShareSelectedDialog } from "./ShareLinks";
 import MessageItem from "./MessageItem";
+import DraftQuoteStrip, { type DraftQuote, type QuoteFeedback } from "./DraftQuoteStrip";
 import DispatchCard, { collectDispatches } from "./DispatchCard";
 import FileViewer, { type ViewerTarget } from "./FileViewer";
 import FileDrawer from "./FileDrawer";
@@ -25,9 +33,10 @@ import { Resizer, usePaneWidth } from "./Resizer";
 import ContextBar, { useContextPanel } from "./ContextBar";
 import { ConversationQrModal } from "./QrCode";
 import TopologyFlow from "./TopologyFlow";
-import WorkPanel, { ACTION_LABEL, isOpen, PhaseChip, WorkListState } from "./WorkPanel";
+import WorkPanel, { ACTION_LABEL, isOpen, PhaseChip, WorkListState, liveProgress, progressLine, needsMyApproval } from "./WorkPanel";
 import { DISPATCH_MODE_SHORT } from "./RiskSignals";
-import { AgentAvatar, ConversationAvatar, NoExecutors, presenceText } from "./Agent";
+import { dispatchScope } from "./DispatchReview";
+import { AgentAvatar, ConversationAvatar, NoExecutors, canDispatch, presenceText } from "./Agent";
 import { ForwardDialog } from "./Forward";
 import { RequirementBriefDialog } from "./RequirementBrief";
 import WebClipModal from "./WebClipModal";
@@ -44,8 +53,12 @@ import { deleteLocalCacheByConversation, removeAttachmentFromLocal } from "../lo
 
 const AUDIO_EXT_RE = /\.(wav|m4a|mp3|ogg|oga|opus|webm|flac|aac)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg)$/i;
+function isLocalVideoFile(file: File): boolean {
+  if (file.type?.startsWith("audio/")) return false;
+  return file.type?.startsWith("video/") || /\.(mp4|mov|m4v|mkv|avi)$/i.test(file.name);
+}
 function isLocalAudioFile(file: File): boolean {
-  return (file.type?.startsWith("audio/") || AUDIO_EXT_RE.test(file.name)) && file.size > 0;
+  return !isLocalVideoFile(file) && (file.type?.startsWith("audio/") || AUDIO_EXT_RE.test(file.name)) && file.size > 0;
 }
 function isLocalImageFile(file: File): boolean {
   return (file.type?.startsWith("image/") || IMAGE_EXT_RE.test(file.name)) && file.size > 0;
@@ -85,6 +98,7 @@ function PendingAudioPreview({ file }: { file: File }) {
 }
 
 interface PendingUpload {
+  answer?: string; // Absent for ordinary uploads (including pre-upgrade drafts).
   key: string;
   conversationId: string; // bound when the file is added, never the "current" conversation
   file: File;
@@ -118,10 +132,13 @@ async function sameFileContent(a: File, b: File): Promise<boolean> {
 
 /** Where a link (search result) wants the conversation opened. */
 export interface LocateTarget {
+  answer?: { workId: string; questionId: string; request: number };
   seq?: number;
   attachmentId?: string;
   description?: boolean;
+  files?: boolean;
   work?: string; // a work item to open in the 任务 panel
+  boards?: boolean;
   topology?: boolean; // primary stage switched to the machine & task DAG view
 }
 
@@ -141,11 +158,22 @@ interface Props {
   config: AppConfig | null;
   role?: UserRole;
   onChanged: () => void;
+  onMessagePosted: () => void;
   onDeleted: (conversationId: string) => void;
 }
 
 const PAGE = 40;
+// Match the server's Unicode code point limit without copying a long pasted draft.
+function exceedsReviewLimit(text: string) {
+  const limit = 500;
+  if (text.length <= limit) return false;
+  return Array.from(text.trim().slice(0, 2 * (limit + 1))).length > limit;
+}
+// Allow fractional pixels and mobile overscroll, but never snap a reader back
+// just because the new message or task is close to the end of the stream.
+const atBottom = (el: HTMLElement) => el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
 type PanelMode = "export" | "files" | "work";
+const Consultations = lazy(() => import("./Consultations"));
 const inspectorOverlaysStream = () => isPhone() || window.matchMedia("(max-width: 1180px)").matches;
 
 // Pending uploads live outside the component, keyed by conversation, so an upload started in one
@@ -175,6 +203,8 @@ function updatePending(conversationId: string, fn: (cur: PendingUpload[]) => Pen
 // files come back ready to send; unfinished ones are listed, to be chosen again (the upload resumes on the
 // server where it stopped). Progress ticks do not rewrite it.
 interface StoredPending {
+  lastModified?: number;
+  answer?: string; // Absent for ordinary uploads (including pre-upgrade drafts).
   key: string;
   name: string;
   size: number;
@@ -185,7 +215,7 @@ interface StoredPending {
 const lastStored = new Map<string, string>();
 function rememberPending(conversationId: string, items: PendingUpload[], mapKey = composerMapKey(conversationId)) {
   // A failed request is still unsent work. Only Send or Remove takes an item out of this queue.
-  const v: StoredPending[] = items.map((p) => ({ key: p.key, name: p.file.name, size: p.file.size, type: p.file.type, attachment: p.status === "done" ? p.attachment : undefined, error: p.status === "error" ? p.error : undefined }));
+  const v: StoredPending[] = items.map((p) => ({ key: p.key, answer: p.answer, name: p.file.name, size: p.file.size, type: p.file.type, lastModified: p.file.lastModified, attachment: p.status === "done" ? p.attachment : undefined, error: p.status === "error" ? p.error : undefined }));
   const json = JSON.stringify(v);
   if (lastStored.get(mapKey) === json) return;
   const previous: StoredPending[] = JSON.parse(lastStored.get(mapKey) ?? "[]");
@@ -195,7 +225,7 @@ function rememberPending(conversationId: string, items: PendingUpload[], mapKey 
 
 /** A stand-in for a file the browser no longer holds: its name, type and size, no content. */
 function placeholderFile(s: StoredPending): File {
-  const f = new File([], s.name, { type: s.type });
+  const f = new File([], s.name, { type: s.type, lastModified: s.lastModified ?? -1 });
   Object.defineProperty(f, "size", { value: s.size });
   return f;
 }
@@ -204,6 +234,7 @@ function restorePending(conversationId: string) {
   const mapKey = composerMapKey(conversationId);
   const spaceId = getActiveSpaceId();
   if (pendingStore.has(mapKey)) return;
+  const reserved = readDraft<WorkDraft>(workDraftKey(conversationId))?.uploadKeys ?? [];
   const saved = readDraft<StoredPending[]>(`uploads:${conversationId}`) ?? [];
   if (!saved.length) return;
   pendingDraftPrefixes.set(mapKey, scopedPrefix("convault.draft."));
@@ -212,8 +243,8 @@ function restorePending(conversationId: string) {
     mapKey,
     saved.map((s) =>
       s.attachment
-        ? { key: s.key, conversationId, file: placeholderFile(s), status: "done", loaded: s.size, attachment: s.attachment, restored: true }
-        : { key: s.key, conversationId, file: placeholderFile(s), status: "error", loaded: 0, restored: true, error: s.error ?? tr("页面刷新时还没传完。重新选择这个文件，会从中断处继续。") },
+        ? { key: s.key, answer: s.answer, conversationId, file: placeholderFile(s), status: "done", loaded: s.size, attachment: s.attachment, restored: true }
+        : { key: s.key, answer: s.answer, conversationId, file: placeholderFile(s), status: "error", loaded: 0, restored: true, error: s.error ?? tr("页面刷新时还没传完。重新选择这个文件，会从中断处继续。") },
     ),
   );
   // A file uploaded but never sent is removed by the server after a day: check each one is still there.
@@ -224,7 +255,7 @@ function restorePending(conversationId: string) {
           // A committed write can lose its response. Keep its exact attachments for the idempotent replay.
           const retryFiles = getComposerState(conversationId, mapKey).retry?.body.attachment_ids;
           if (Array.isArray(retryFiles) && retryFiles.includes(a.id)) return;
-          if (a.message_id && pendingStore.get(mapKey)?.some((p) => p.key === s.key)) {
+          if (a.message_id && !reserved.includes(s.key) && pendingStore.get(mapKey)?.some((p) => p.key === s.key)) {
             updatePending(conversationId, (cur) => cur.filter((p) => p.key !== s.key), mapKey);
           }
         },
@@ -249,7 +280,7 @@ function usePending(conversationId: string): PendingUpload[] {
 
 // Unsent drafts, by conversation: leaving for search or another conversation and coming back keeps what
 // was typed, and so does a reload (drafts.ts).
-interface TextDraft { text: string; revision: string }
+interface TextDraft { text: string; revision: string; memoryOnly?: boolean }
 const drafts = new Map<string, TextDraft>();
 function savedDraft(conversationId: string): string {
   const mapKey = composerMapKey(conversationId);
@@ -266,6 +297,7 @@ interface AssignmentHandoff {
   workId: string;
   from: string | undefined;
   to: string;
+  grantAccess?: boolean;
   grantPrivate: boolean;
   inputSaved: boolean;
 }
@@ -274,6 +306,8 @@ interface ComposerRequest {
   path: string;
   body: Record<string, unknown>;
   signature: string;
+  // Preserve the original request while a later draft is being typed.
+  draftRevision?: string | null;
   handoff?: AssignmentHandoff;
 }
 
@@ -293,21 +327,40 @@ async function finishHandoff(handoff: AssignmentHandoff, retrying: boolean, spac
   const result = await api<{ switched_immediately: boolean }>("POST", path + "/handoff-request", {
     executor_token_id: handoff.to,
     grace_seconds: 120,
+    grant_access: handoff.grantAccess ?? false,
     ...(handoff.grantPrivate ? { grant_private: true } : {}),
   }, { spaceId });
   return result.switched_immediately ? "switched" : "pending";
 }
 
+// An edit can arrive for a source outside the loaded page. Refresh the excerpts
+// by sequence without inserting that source into the middle of paged history.
+function updateSource(rows: Message[], seq: number, updated?: Message) {
+  const kept = updated ? rows : rows.filter(m => m.seq !== seq);
+  return kept.map(m => {
+    if (m.seq === seq && updated) return { ...updated, ...("selectedFile" in m ? { selectedFile: m.selectedFile } : {}), mention_pending: m.mention_pending };
+    const quotes = m.quoted ?? (m.reply_to ? [m.reply_to] : []);
+    if (!quotes.some(q => q.seq === seq)) return m;
+    const text = updated?.text.trim().replace(/\s+/g, " ") ?? "";
+    const quoted = quotes.map(q => q.seq !== seq ? q : updated ? {
+      ...q, edited_at: updated.edited_at, attachment_count: updated.attachments.length,
+      excerpt: text.length > 120 ? text.slice(0, 119) + "…" : text,
+    } : { message_id: q.message_id, deleted: true });
+    return { ...m, quoted, reply_to: m.reply_to_message_id ? quoted[0] : null };
+  });
+}
+
 interface ComposerState {
+  notifyMembers: MentionMember[];
   notifyTokens: string[];
   quickAssign: Executor | null;
-  quoted: Message[];
+  quoted: DraftQuote[];
   quoteWorkMode: "auto" | "new" | "continue";
   sendError: string;
   replyIssue: ReplyIssue | null;
   retry: ComposerRequest | null;
 }
-const emptyComposer: ComposerState = { notifyTokens: [], quickAssign: null, quoted: [], quoteWorkMode: "auto", sendError: "", replyIssue: null, retry: null };
+const emptyComposer: ComposerState = { notifyMembers: [], notifyTokens: [], quickAssign: null, quoted: [], quoteWorkMode: "auto", sendError: "", replyIssue: null, retry: null };
 const composerStates = new Map<string, ComposerState>();
 const composerPrefix = () => scopedPrefix("convault.composer.");
 function getComposerState(id: string, mapKey = composerMapKey(id), prefix = composerPrefix()): ComposerState {
@@ -326,7 +379,7 @@ function updateComposerState(id: string, changes: Partial<ComposerState>, mapKey
   composerStates.set(mapKey, state);
   try {
     const key = prefix + id;
-    if (!state.notifyTokens.length && !state.quickAssign && !state.quoted.length && !state.retry && !state.sendError && !state.replyIssue) {
+    if (!state.notifyMembers.length && !state.notifyTokens.length && !state.quickAssign && !state.quoted.length && !state.retry && !state.sendError && !state.replyIssue) {
       sessionStorage.removeItem(key);
     } else {
       sessionStorage.setItem(key, JSON.stringify(state));
@@ -335,10 +388,13 @@ function updateComposerState(id: string, changes: Partial<ComposerState>, mapKey
   composerListeners.forEach((l) => l());
 }
 function useComposerField<K extends keyof ComposerState>(id: string, field: K) {
-  const get = () => getComposerState(id)[field];
+  // A delayed reply belongs to the space that made the request, even after navigation.
+  const mapKey = composerMapKey(id);
+  const prefix = composerPrefix();
+  const get = () => getComposerState(id, mapKey, prefix)[field];
   const value = useSyncExternalStore(subscribeComposer, get);
   function set(next: ComposerState[K] | ((cur: ComposerState[K]) => ComposerState[K])) {
-    updateComposerState(id, { [field]: typeof next === "function" ? next(get()) : next });
+    updateComposerState(id, { [field]: typeof next === "function" ? next(get()) : next }, mapKey, prefix);
   }
   return [value, set] as const;
 }
@@ -359,6 +415,8 @@ interface ComposerSend {
   executor: Executor | null;
   workMode: "auto" | "new" | "continue";
   taskDraft: string | null;
+  startedAt: number;
+  recovering: boolean;
   acknowledge: () => void;
 }
 const pendingSends = new Map<string, ComposerSend>();
@@ -410,7 +468,7 @@ export function forgetUnsentWork(): void {
   pendingStore.forEach((ps) => ps.forEach((p) => p.handle?.abort()));
   pendingStore.clear();
   lastStored.clear();
-  positions.clear();
+  clearReadingPositions();
   composerListeners.forEach((l) => l());
 }
 
@@ -418,12 +476,6 @@ export function forgetUnsentWork(): void {
 export function hasUnsavedWork(): boolean {
   return pendingSends.size > 0 || [...drafts.values()].some((d) => d.text.trim() !== "") || [...pendingStore.values()].some((ps) => ps.some((p) => p.status === "uploading"));
 }
-
-// Reading positions, by conversation, for the life of the tab: the first visible message and how
-// far its top is from the top of the stream, or "at the bottom" (then the latest messages are
-// shown on return, including any that arrived meanwhile).
-type ReadingPosition = { atBottom: true } | { atBottom: false; seq: number; messageId: string; offset: number };
-const positions = new Map<string, ReadingPosition>();
 
 /** Consecutive messages from the same sender within a few minutes read as one run: one sender line,
  *  one time. */
@@ -447,6 +499,7 @@ function mergeWorkDraft(base: WorkDraft, edited: WorkDraft, current: WorkDraft):
         executor: edited.executor, executors: edited.executors, suggestTeam: edited.suggestTeam,
         grantTokenIds: edited.grantTokenIds,
       }),
+    uploadKeys: JSON.stringify(edited.uploadKeys) === JSON.stringify(base.uploadKeys) ? current.uploadKeys : edited.uploadKeys,
     grantPrivate: edited.grantPrivate === base.grantPrivate ? current.grantPrivate : edited.grantPrivate,
     collaboration: JSON.stringify(edited.collaboration) === JSON.stringify(base.collaboration) ? current.collaboration : edited.collaboration,
     materials: [...materials.values()],
@@ -462,7 +515,26 @@ function pastedName(file: File): string {
   return tr("粘贴图片-{v}{v2}{v3}-{v4}{v5}{v6}.{ext}", { v: String(d.getFullYear()), v2: p(d.getMonth() + 1), v3: p(d.getDate()), v4: p(d.getHours()), v5: p(d.getMinutes()), v6: p(d.getSeconds()), ext });
 }
 
-export default function ConversationView({ conversationId, currentUserId = null, spaceName = null, canManageSpace = true, projectArchived, spaceRole, externalRoom, target, summary, config, role = "user", onChanged, onDeleted, onWorkLoaded, workCache, motionGesture }: Props) {
+// Keep task-panel sources separate from each individual answer, including after a reload.
+function useMaterialDraft(key: string, scope: string) {
+  const entries = useRef(new Map<string, Message[]>());
+  const [, render] = useState(0);
+  if (!entries.current.has(key)) entries.current.set(key, readDraft<Message[]>(key, scope) ?? []);
+  const set = (next: Message[] | ((cur: Message[]) => Message[])) => {
+    const previous = entries.current.get(key)!;
+    const value = typeof next === "function" ? next(previous) : next;
+    const stored = (m: Message) => ({
+      id: m.id, seq: m.seq, text: m.text.slice(0, 200),
+      attachments: m.attachments.map(x => ({ id: x.id, original_name: x.original_name })),
+    });
+    updateDraftList(key, previous.map(stored), value.map(stored), m => m.id, scope);
+    entries.current.set(key, value);
+    render(n => n + 1);
+  };
+  return [entries.current.get(key)!, set] as const;
+}
+
+export default function ConversationView({ conversationId, currentUserId = null, spaceName = null, canManageSpace = true, projectArchived, spaceRole, externalRoom, target, summary, config, role = "user", onChanged, onMessagePosted, onDeleted, onWorkLoaded, workCache, motionGesture }: Props) {
   const readOnly = !!projectArchived || spaceRole === "viewer";
   const [qrOpen, setQrOpen] = useState(false);
   const mountedRef = useRef(true);
@@ -476,8 +548,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const [conv, setConv] = useState<Conversation | null>(cachedInitial?.conv ?? summary);
   const [messages, setMessages] = useState<Message[]>(cachedInitial?.messages ?? []);
   const [hasMore, setHasMore] = useState(cachedInitial?.hasMore ?? false);
-  // Keep the snapshot visible, but defer restoring anchors and deep links
-  // until the latest server page has replaced it.
+  // Only message-dependent links and scroll anchors need the latest page.
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -489,22 +560,24 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const composerExtrasRef = useRef<HTMLDivElement>(null);
   const [composerRows, setComposerRows] = useState(() => Math.min(8, Math.max(1, savedDraft(conversationId).split("\n").length)));
   const compKey = composerMapKey(conversationId);
+  const draftScope = scopedPrefix("convault.draft.");
   const persistDraftText = useCallback((v: string, persist = true) => {
     const key = `message:${conversationId}`;
-    const revision = persist ? writeDraft(key, v) : null;
+    const revision = persist ? writeDraft(key, v, undefined, draftScope) : null;
     // Even a memory-only edit needs a unique identity while a dispatch is in flight.
-    if (v) drafts.set(compKey, { text: v, revision: revision ?? uuid() });
+    if (v) drafts.set(compKey, { text: v, revision: revision ?? uuid(), memoryOnly: !revision });
     else drafts.delete(compKey);
-  }, [conversationId, compKey]);
+  }, [conversationId, compKey, draftScope]);
   const setText = (v: string, persist = true) => {
     persistDraftText(v, persist);
     setTextState(v);
     setComposerRows(Math.min(8, Math.max(1, v.split("\n").length)));
   };
   restorePending(conversationId);
-  const pending = usePending(conversationId);
+  const allUploads = usePending(conversationId);
   const submission = useSyncExternalStore(subscribeComposer, () => pendingSends.get(compKey));
   const sending = !!submission;
+  const [savedReceipt, setSavedReceipt] = useState(0);
   const [sendError, setSendError] = useComposerField(conversationId, "sendError");
   const [dragActive, setDragActive] = useState(false);
   const [dropNotice, setDropNotice] = useState("");
@@ -522,7 +595,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
   );
   const [renaming, setRenaming] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const [panelMode, setPanelMode] = useState<PanelMode | null>(null);
+  // ConversationView is keyed by space and conversation. Mount the requested
+  // task on the first render so its request precedes the chat's background reads.
+  const [panelMode, setPanelMode] = useState<PanelMode | null>(target?.work ? "work" : null);
   const panelOpener = useRef<HTMLElement | null>(null);
   const panelFocusAfterClose = useRef<(HTMLElement | null)[] | null>(null);
   const actionsBtn = useRef<HTMLButtonElement>(null);
@@ -548,13 +623,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const [transfers, setTransfers] = useState<TransferSummary[]>([]);
   const routeVisible = useContext(RouteVisible);
   const phone = usePhone(); // the header and the message box have less room
-  const [workSel, setWorkSel] = useState<string | null>(null);
+  const [workSel, setWorkSel] = useState<string | null>(target?.work ?? null);
   const [workListState, setWorkListState] = useState<WorkListState>("loading");
   const workListRequest = useRef(0);
   const [topology, setTopology] = useState<ConversationTopology | null>(null);
   const [topologyLoading, setTopologyLoading] = useState(false);
   const dagMode = Boolean(target?.topology);
-  const enteredDagFromChat = useRef(false);
+  const boardMode = Boolean(target?.boards);
+  const chatHidden = dagMode || boardMode;
   const savedChatScrollTop = useRef<number | null>(null);
   const topologyRequest = useRef(0);
   const newWorkKey = workDraftKey(conversationId);
@@ -584,9 +660,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }, [newWorkKey, editingWork]);
 
   function editWorkDraft(draft: WorkDraft | null, base = workDraft) {
-    if (pendingWork(conversationId)) return;
+    if (pendingWork(conversationId) || (workDraft?.awaitingReceipt && draft?.awaitingReceipt !== false)) return;
     const current = latestWorkDraft();
     const changedElsewhere = current && current.revision !== base?.revision;
+    if (current?.awaitingReceipt && (changedElsewhere || !base?.awaitingReceipt)) {
+      setWorkDraft(current);
+      setCreateError(tr("任务草稿已变更，请重新核对。"));
+      return;
+    }
     let result: WorkDraft | null = null;
     // Both Cancel and emptying the form discard only the version this editor owns.
     if (changedElsewhere && !hasWorkDraft(draft)) {
@@ -608,14 +689,16 @@ export default function ConversationView({ conversationId, currentUserId = null,
     return result;
   }
 
-  function toDraftMaterial(m: Message) {
+  function toDraftMaterial(m: DraftQuote) {
+    if (m.selectedFile) return { id: m.selectedFile, seq: m.seq, attachments: 1,
+      excerpt: (m.attachments.find(a => a.id === m.selectedFile)?.original_name ?? tr("文件不可用")) + " · " + m.selectedFile.slice(-6) };
     return { id: m.id, seq: m.seq, excerpt: (m.text ?? "").slice(0, 80), attachments: m.attachments.length, requirementEvidence: m.requirement_brief?.evidence ?? undefined };
   }
 
   function openWorkDraft() {
     const base = latestWorkDraft() ?? emptyWorkDraft();
     const existingIds = new Set(base.materials.map((item) => item.id));
-    const fromQuotes = quoted.filter((m) => !existingIds.has(m.id)).map(toDraftMaterial);
+    const fromQuotes = quoted.filter((m) => !existingIds.has(m.selectedFile ?? m.id)).map(toDraftMaterial);
     if (fromQuotes.length > 0) {
       const merged: WorkDraft = {
         ...base,
@@ -634,7 +717,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   function createDraftedTask(recommended?: WorkDraft) {
     if (!workDraft || !workDraft.instructions.trim() || pendingWork(conversationId)) return;
-    if (recommended && latestWorkDraft()?.revision !== workDraft.revision) {
+    if (materialError) { setCreateError(materialError); return; }
+    const latest = latestWorkDraft();
+    if (latest?.revision !== workDraft.revision || !!latest?.awaitingReceipt !== !!workDraft.awaitingReceipt) {
       setCreateError(tr("任务草稿已变更，请重新核对。"));
       return;
     }
@@ -644,7 +729,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!task) return;
     setCreateError("");
     const savedRevision = memoryOnlyDraft.current ? memoryOnlyDraft.current.savedRevision : task.revision;
-    const submitted = submitWorkDraft(conversationId, task, savedRevision);
+    const submitted = submitWorkDraft(conversationId, task, savedRevision, reservedFiles.map(p => p!.attachment!.id));
+    if (reservedKeys.length) void submitted.result.then(outcome => {
+      if (!outcome || "error" in outcome || submitted.user !== getStorageUserId()) return;
+      updatePending(conversationId, cur => cur.filter(p => !reservedKeys.includes(p.key)), compKey);
+    });
     setWorkSubmission(submitted);
     const source = task.composerSource;
     if (!source) return;
@@ -653,7 +742,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     const statePrefix = composerPrefix();
     const key = `message:${conversationId}`;
     const copied = getComposerState(conversationId, compKey, statePrefix);
-    const consumed = copied.quoted.filter(m => source.quotes.includes(m.id) && task.materials.some(ref => ref.id === m.id));
+    const consumed = copied.quoted.filter(m => source.quotes.includes(m.id) && task.materials.some(ref => ref.id === (m.selectedFile ?? m.id)));
     submitted.result.then(outcome => {
       if (!outcome || "error" in outcome || submitted.user !== getStorageUserId()) return;
       if (source.revision && readDraftEntry(key, draftPrefix)?.revision === source.revision) {
@@ -664,8 +753,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
       if (current && current.revision !== source.revision) return;
       const state = getComposerState(conversationId, compKey, statePrefix);
       const clearExecutor = source.executor && copied.quickAssign === state.quickAssign &&
-        state.quickAssign?.token_id === source.executor && task.executors?.includes(source.executor);
-      if (consumed.length || clearExecutor) updateComposerState(conversationId, {
+        state.quickAssign?.token_id === source.executor && (task.executors?.includes(source.executor) || task.executor === source.executor);
+      const clearNotifications = source.notifyIds?.length && copied.notifyTokens === state.notifyTokens &&
+        source.notifyIds.length === state.notifyTokens.length && source.notifyIds.every((id, i) => state.notifyTokens[i] === id);
+      if (consumed.length || clearExecutor || clearNotifications) updateComposerState(conversationId, {
+        ...(clearNotifications ? { notifyTokens: [] } : {}),
         quoted: state.quoted.filter(m => !consumed.includes(m)),
         ...(clearExecutor ? { quickAssign: null, quoteWorkMode: "auto" } : {}),
       }, compKey, statePrefix);
@@ -677,17 +769,6 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!hasWorkDraft(workDraft)) setWorkDraft(null);
     setWorkSel(null);
   }
-  // 添加到任务: materials for the next input, kept across a reload with the task's draft (only what the panel
-  // shows of each message is stored; the ids are what is sent).
-  const [workAttach, setWorkAttachState] = useState<Message[]>(() => readDraft<Message[]>(`materials:${conversationId}`) ?? []);
-  const materialsRef = useRef(workAttach);
-  const setWorkAttach = (next: Message[] | ((cur: Message[]) => Message[])) => {
-    const v = typeof next === "function" ? next(materialsRef.current) : next;
-    const stored = (m: Message) => ({ id: m.id, seq: m.seq, text: m.text.slice(0, 200), attachments: m.attachments.map((x) => ({ id: x.id, original_name: x.original_name })) });
-    updateDraftList(`materials:${conversationId}`, materialsRef.current.map(stored), v.map(stored), m => m.id);
-    materialsRef.current = v;
-    setWorkAttachState(v);
-  };
   const [selecting, setSelecting] = useState<Set<string> | null>(null); // 选择并转发
   const [forwarding, setForwarding] = useState(false);
   const [copying, setCopying] = useState(false);
@@ -763,9 +844,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
     setPanelMode("work");
     setCreatingWork(true);
   }
+  const [consult, setConsult] = useState<{ cid: string; source: Message[] | null } | null>(null);
+  useEffect(() => { if (!routeVisible || (consult && consult.cid !== conversationId)) setConsult(null); },
+    [conversationId, routeVisible, consult]);
   const [sharingSelected, setSharingSelected] = useState(false);
   const [filesVersion, setFilesVersion] = useState(0);
   const [pins, setPins] = useState<Message[]>(cachedInitial?.pins ?? []);
+  // A second tap on the same target must scroll again before its highlight expires.
+  const [locateRequest, setLocateRequest] = useState(0);
   const [highlight, setHighlight] = useState<number | null>(null);
   // Deep links and search results open the original message and keep it open
   // when the temporary highlight disappears.
@@ -790,6 +876,19 @@ export default function ConversationView({ conversationId, currentUserId = null,
   // conversation's draft; the binding is kept with it (drafts.ts) and cancelling it never touches the text.
   const [initialReply] = useState(() => readDraftEntry<ReplyTarget>(`reply:${conversationId}`));
   const [reply, setReplyState] = useState<ReplyTarget | null>(initialReply?.value ?? null);
+  const answer = reply ? `answer:${reply.workId}:${reply.questionId}` : undefined;
+  const [panelMaterials, setPanelMaterials] = useMaterialDraft("materials:" + conversationId, draftScope);
+  const [workAttach, setWorkAttach] = useMaterialDraft("materials:" + conversationId + ":" + (answer ?? "none"), draftScope);
+  const reservedKeys = workDraft?.uploadKeys ?? [];
+  const reservedFiles = reservedKeys.map(key => allUploads.find(p => p.key === key && !p.answer));
+  const pending = allUploads.filter(item => item.answer === answer && !reservedKeys.includes(item.key));
+  const materialError = !reservedKeys.length ? "" :
+    !config?.coordinated_attachments ? tr("当前服务暂不支持直接携带附件，请移回输入框后再操作。") :
+    !workDraft?.collaboration?.automatic || !workDraft.executors ? tr("新附件仅支持自动分工，请切回自动分工或移回输入框。") :
+    reservedKeys.length > config.max_attachments_per_message || reservedKeys.length + workDraft.materials.length > 50
+      ? tr("材料数量超限，请移除部分文件。") :
+    reservedFiles.some(p => !p || p.status === "error") ? tr("部分文件不可用，请重试或移回输入框重新选择。") :
+    reservedFiles.some(p => p?.status !== "done" || !p.attachment) ? tr("请等待附件上传完成。") : "";
   const replyRevision = useRef(initialReply?.revision ?? null);
   const setReply = (r: ReplyTarget | null) => {
     setReplyState(r);
@@ -808,8 +907,20 @@ export default function ConversationView({ conversationId, currentUserId = null,
   };
   const scroller = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const reselectKey = useRef<string>();
+  // Configure the same input synchronously in the tap event so WebKit can
+  // present the picker. Every generic add / retry resets the movie filter.
+  function chooseAttachment(videos = false, key?: string) {
+    const picker = fileInput.current;
+    if (!picker) return;
+    reselectKey.current = key;
+    if (videos) picker.accept = "video/*";
+    else picker.removeAttribute("accept");
+    picker.click();
+  }
   const composerInput = useRef<HTMLTextAreaElement>(null);
   const focusReplyInput = useRef(false);
+  const asideSelection = useRef<{ start: number; end: number; value: string } | null>(null);
   const [recording, setRecording] = useState(false);
   const mic = useRef<HTMLButtonElement>(null);
   const restoreMic = useRef(false);
@@ -825,16 +936,48 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }, [recording]);
   // @智能体 quick-assign + batch message quoting
   const [quickAssign, setQuickAssign] = useComposerField(conversationId, "quickAssign");
+  const [notifyMembers, setNotifyMembers] = useComposerField(conversationId, "notifyMembers");
   const [notifyTokens, setNotifyTokens] = useComposerField(conversationId, "notifyTokens");
   const [quoted, setQuoted] = useComposerField(conversationId, "quoted");
+  const [showDraftSources, setShowDraftSources] = useState(false);
+  const [quoteFeedback, setQuoteFeedback] = useState<QuoteFeedback | null>(null);
+  useEffect(() => {
+    if (!quoteFeedback) return;
+    const timer = window.setTimeout(() => setQuoteFeedback(null), 1300);
+    return () => window.clearTimeout(timer);
+  }, [quoteFeedback]);
+  const compactSources = phone && quoted.length > 1 && !quickAssign;
+  const sourcesCollapsed = compactSources && !showDraftSources;
+  useEffect(() => {
+    if (quoted.length < 2) setShowDraftSources(false);
+  }, [quoted.length]);
   const [quoteWorkMode, setQuoteWorkMode] = useComposerField(conversationId, "quoteWorkMode");
   const [executors, setExecutors] = useState<Executor[] | null>(null);
   const [executorsLoading, setExecutorsLoading] = useState(false);
   const [readableAgents, setReadableAgents] = useState<HandoffToken[] | null>(null);
   const [readableAgentsLoading, setReadableAgentsLoading] = useState(false);
-  const [mention, setMention] = useState<{ start: number; end: number; query: string } | null>(null);
+  const [mention, setMention] = useState<{ start: number; end: number; query: string; agentsOnly?: boolean } | null>(null);
   const [mentionTab, setMentionTab] = useState<"assign" | "notify">("assign");
+  const [members, setMembers] = useState<SpaceMemberItem[] | null>(null);
+  const [memberError, setMemberError] = useState(false);
+  const [memberRetry, retryMembers] = useState(0);
+  const mentionSpace = mention ? getActiveSpaceId() : null;
+  useEffect(() => {
+    if (!mentionSpace) return;
+    let current = true;
+    setMemberError(false);
+    setMembers(null);
+    api<Pick<SpaceDetail, "members">>("GET", `/api/spaces/${mentionSpace}?members_only=true`)
+      .then(r => { if (current) setMembers(r.members.filter(m => !m.disabled)); })
+      .catch(() => { if (current) setMemberError(true); });
+    return () => { current = false; };
+  }, [mentionSpace, memberRetry]);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const keyboardMention = useRef(false);
+  const resetMentionIndex = () => {
+    keyboardMention.current = false;
+    setMentionIdx(0);
+  };
   const [executorError, setExecutorError] = useState(false);
   const [readableError, setReadableError] = useState(false);
   const executorsLoadedFor = useRef<string | null>(null);
@@ -878,10 +1021,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
       .finally(() => setReadableAgentsLoading(false));
   }, [conversationId, setNotifyTokens]);
 
+  useEffect(() => {
+    if (notifyTokens.length && !readableError) ensureReadableAgents();
+  }, [notifyTokens.length, readableError, ensureReadableAgents]);
+
   const mentionMatches = mention
     ? (executors ?? []).filter((ex) => {
         const q = mention.query.trim().toLowerCase();
-        return !q || ex.name.toLowerCase().includes(q);
+        return canDispatch(ex) && (!q || ex.name.toLowerCase().includes(q));
       })
     : [];
   const notifyMatches = mention
@@ -891,7 +1038,40 @@ export default function ConversationView({ conversationId, currentUserId = null,
       })
     : [];
 
-  function addQuote(ms: Message[]) {
+  const memberMatches = mentionSpace && mention && !mention.agentsOnly && mentionTab === "assign"
+    ? (members ?? []).filter(u => u.user_id !== currentUserId && u.username.toLowerCase().includes(mention.query.trim().toLowerCase()))
+    : [];
+  const membersFirst = !!mention?.query;
+  const memberOffset = membersFirst ? 0 : mentionMatches.length;
+  const agentOffset = membersFirst ? memberMatches.length : 0;
+  function agentLabel(agent: Executor | HandoffToken) {
+    const owner = members?.find(u => u.user_id === agent.owner_user_id);
+    return owner ? tr("{name}的 AI", { name: owner.username }) : "AI";
+  }
+  const memberOptions = memberMatches.map((u, index) => {
+    const idx = index + memberOffset;
+    const selected = notifyMembers.some(m => m.user_id === u.user_id);
+    return <button type="button" role="option" key={u.user_id} aria-selected={idx === mentionIdx}
+      className={`mention-item member-option ${idx === mentionIdx ? "active" : ""}`}
+      onMouseDown={e => e.preventDefault()} onMouseEnter={() => setMentionIdx(idx)} onClick={() => pickMember(u)}>
+      <UserAvatar name={u.username} userId={u.user_id} avatarUrl={u.avatar_url} size={22} />
+      <span className="mention-name">{u.username}</span>
+      <span className="mention-status muted small">{selected ? tr("移除提醒") : tr("成员 · 提醒")}</span>
+    </button>;
+  });
+  function pickMember(u: SpaceMemberItem) {
+    consumeMention();
+    const current = getComposerState(conversationId).notifyMembers;
+    updateComposerState(conversationId, {
+      quickAssign: null, quoteWorkMode: "auto",
+      notifyMembers: current.some(m => m.user_id === u.user_id) ? current.filter(m => m.user_id !== u.user_id)
+        : [...current, { user_id: u.user_id, username: u.username }],
+    });
+    setMention(null);
+    requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
+  }
+
+  function addQuote(ms: Message[], gesture?: "swipe") {
     if (!ms.length) return;
     if (reply) {
       setWorkAttach((cur) => {
@@ -920,47 +1100,53 @@ export default function ConversationView({ conversationId, currentUserId = null,
       setSelecting(null);
       return;
     }
-    let truncated = false;
-    setQuoted((cur) => {
-      const byId = new Map(cur.map((x) => [x.id, x]));
-      // Selecting a message again is a new selection, even if an earlier send still references it.
-      for (const m of ms) byId.set(m.id, { ...m });
-      const sorted = [...byId.values()].sort((a, b) => a.seq - b.seq);
-      if (sorted.length > 20) truncated = true;
-      return sorted.slice(0, 20);
+    const { quoted: current, quoteWorkMode } = getComposerState(conversationId, compKey);
+    const byId = new Map(current.map(m => [m.id, m]));
+    const repeat = byId.has(ms[0].id);
+    for (const m of ms) {
+      // Keep a new reference for in-flight acknowledgements, but never widen a
+      // single-file assignment to a whole message when the user swipes again.
+      byId.set(m.id, { ...m, selectedFile: byId.get(m.id)?.selectedFile });
+    }
+    const next = [...byId.values()].slice(0, 20);
+    if (byId.size > next.length) notify(tr("最多同时引用 20 条消息，超出部分已忽略"), "info");
+    if (gesture === "swipe" && next.some(m => m.id === ms[0].id)) {
+      if (next.length > 1) setShowDraftSources(true);
+      setQuoteFeedback({ id: ms[0].id, repeat });
+    }
+    updateComposerState(conversationId, {
+      quoted: next, quoteWorkMode: next.length === current.length ? quoteWorkMode : "auto",
     });
-    if (truncated) notify(tr("最多同时引用 20 条消息，超出部分已忽略"), "info");
-    setQuoteWorkMode("auto");
     setSelecting(null);
     ensureExecutors();
     requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
   }
 
   function removeQuote(id: string) {
-    setQuoted((cur) => cur.filter((x) => x.id !== id));
-    setQuoteWorkMode("auto");
+    updateComposerState(conversationId, { quoted: quoted.filter(m => m.id !== id), quoteWorkMode: "auto" });
   }
 
   function startCollaboration() {
     if (sending || pendingWork(conversationId)) return;
     const base = latestWorkDraft();
     if (hasWorkDraft(base)) {
+      consumeMention();
       setWorkDraft(base);
       setCreatingWork(true);
       notify(tr("已打开已有任务草稿，输入框内容未合并。"), "info");
     } else {
-      if (pending.length) {
+      if (pending.length && !config?.coordinated_attachments) {
         notify(tr("请先把附件发送到会话，再引用消息发起协作。"));
         return;
       }
-      const goal = mention ? text.slice(0, mention.start) + text.slice(mention.end) : text;
-      if (mention && mention.start !== mention.end) setText(goal);
+      const goal = consumeMention();
       editWorkDraft({
-        ...emptyWorkDraft(), instructions: goal.trim(), materials: quoted.map(toDraftMaterial),
+        ...emptyWorkDraft(), instructions: goal.trim(), uploadKeys: pending.map(p => p.key), materials: quoted.map(toDraftMaterial),
         composerSource: {
           revision: drafts.get(compKey)?.revision ?? null,
           quotes: quoted.map(m => m.id),
           executor: quickAssign?.token_id,
+          notifyIds: notifyTokens,
         },
         executors: quickAssign ? [quickAssign.token_id] : [],
         suggestTeam: !quickAssign,
@@ -971,16 +1157,16 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
     setMention(null);
     setWorkSel(null);
-    openPanel("work");
+    openPanel("work", composerInput.current ?? undefined);
   }
 
   function openMentionPicker(tab: "assign" | "notify" = "assign") {
-    ensureExecutors();
-    ensureReadableAgents();
+    if (tab === "assign") ensureExecutors();
+    else ensureReadableAgents();
     setMentionTab(tab);
     const pos = composerInput.current?.selectionStart ?? text.length;
-    setMention((cur) => (cur && cur.start === cur.end && mentionTab === tab ? null : { start: pos, end: pos, query: "" }));
-    setMentionIdx(0);
+    setMention((cur) => (cur && cur.start === cur.end && mentionTab === tab ? null : { start: pos, end: pos, query: "", agentsOnly: true }));
+    resetMentionIndex();
     requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
   }
 
@@ -1032,11 +1218,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
       const tid = quoted[i].source.kind === "agent" ? quoted[i].source.token_id : null;
       if (tid) {
         const hit = executors.find((e) => e.token_id === tid);
-        if (hit) return hit;
+        if (hit && canDispatch(hit)) return hit;
       }
     }
     if (linkedWork?.executor?.token_id) {
-      return executors.find((e) => e.token_id === linkedWork.executor!.token_id) ?? null;
+      return executors.find((e) => e.token_id === linkedWork.executor!.token_id && canDispatch(e)) ?? null;
     }
     return null;
   })();
@@ -1058,9 +1244,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
   hasMoreRef.current = hasMore;
   // Saving starts only once the opening position (link target, remembered passage or latest
   // messages) has been applied, so the initial scroll to the bottom never overwrites it.
+  const reading = useReadingPosition(conversationId);
   const positionReady = useRef(false);
   const pendingRestore = useRef<{ seq: number; offset: number } | null>(null);
   const saveFrame = useRef(0);
+  const passage = useRef<{ node: HTMLElement; offset: number; scrollTop: number } | null>(null);
 
   const merge = useCallback((incoming: Message[]) => {
     setMessages((cur) => {
@@ -1072,9 +1260,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   // Refresh messages that are already shown (a change from the drawer or pin list may concern a
   // message outside the loaded window; inserting it would leave a gap in the stream).
+  const updateLoadedSource = useCallback((seq: number, updated?: Message) => {
+    setMessages(cur => updateSource(cur, seq, updated));
+    const selected = getComposerState(conversationId, compKey).quoted;
+    if (selected.some(m => m.seq === seq)) {
+      updateComposerState(conversationId, { quoted: updateSource(selected, seq, updated) }, compKey);
+      if (!updated) notify(tr("已移除被删除的引用"), "info");
+    }
+  }, [conversationId, compKey]);
   const refreshLoaded = useCallback((updated: Message) => {
-    setMessages((cur) => cur.map((m) => (m.id === updated.id ? updated : m)));
-  }, []);
+    updateLoadedSource(updated.seq, updated);
+  }, [updateLoadedSource]);
 
   // Only the newest request may set the header: an older response (an earlier count) arriving late
   // must not replace a newer one. Responses to the user's own changes count as newest too.
@@ -1125,29 +1321,19 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
   }, [conversationId]);
 
-  const setDagView = useCallback((open: boolean) => {
-    if (open) {
-      void loadTopology();
-      if (!dagMode) {
-        if (scroller.current?.clientHeight) savedChatScrollTop.current = scroller.current.scrollTop;
-        enteredDagFromChat.current = true;
-        window.location.hash = spaceHash(`#/c/${conversationId}/dag`);
-      }
-    } else if (dagMode) {
-      enteredDagFromChat.current = false;
-      window.location.hash = spaceHash(`#/c/${conversationId}`);
-    }
-  }, [conversationId, dagMode, loadTopology]);
-
-  useEffect(() => {
-    enteredDagFromChat.current = false;
-    savedChatScrollTop.current = null;
-  }, [conversationId]);
+  const boardFocus = useRef<string[]>();
+  const switchView = useCallback((view: "chat" | "dag" | "boards", focusIds?: string[]) => {
+    if (view === "boards") boardFocus.current = focusIds;
+    if (!chatHidden && scroller.current?.clientHeight) savedChatScrollTop.current = scroller.current.scrollTop;
+    const suffix = view === "chat" ? "" : "/" + view;
+    navigate(`#/c/${conversationId}${suffix}`);
+  }, [conversationId, chatHidden]);
 
   useLayoutEffect(() => {
-    if (dagMode || !scroller.current || savedChatScrollTop.current === null) return;
+    if (chatHidden || !scroller.current || savedChatScrollTop.current === null) return;
     scroller.current.scrollTop = savedChatScrollTop.current;
-  }, [dagMode]);
+    savedChatScrollTop.current = null;
+  }, [chatHidden]);
 
   const dagModeRef = useRef(dagMode);
   dagModeRef.current = dagMode;
@@ -1170,7 +1356,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
         onWorkLoaded(items, requestedAt, { conversationId });
         if (request === workListRequest.current) {
           setWorkListState("ready");
-          if (items.some(item => item.dispatch && item.latest_result_message_id)) setResultRevision(request);
+          if (items.some(item => item.dispatch && item.latest_result_message_id)) setResultRevision(n => n + 1);
         }
         const hasOpen = items.some((w) => isOpen(w.status));
         // Prime topology once per conversation (unlocks Hub entry when callable machines exist), then refresh only when dagMode is active or open status transitions.
@@ -1192,7 +1378,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
       setWorkSubmission(null);
       if (!outcome || getStorageUserId() !== workSubmission.user) return;
       if ("error" in outcome) {
-        setCreateError(tr("创建失败：{message}（内容已保留）", { message: outcome.error }));
+        setWorkDraft(cur => cur && cur.revision === workSubmission.revision ? { ...cur, awaitingReceipt: outcome.unknown } : cur);
+        setCreateError(outcome.unknown ? outcome.error : tr("创建失败：{message}（内容已保留）", { message: outcome.error }));
         return;
       }
       if (!drafts.has(compKey) && !composingRef.current) {
@@ -1241,6 +1428,92 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   const [attempt, setAttempt] = useState(0); // 重试 after a failed first load
   const [messagesError, setMessagesError] = useState("");
+  const { markSeen, showNotice, dismissResults } = useContinueTasks();
+  const openedChat = useRef(false);
+  // Keep the visibility timer running while unrelated messages arrive.
+  const pendingMentionSeqs = useMemo(() => spaceRole ? messages
+    .filter(m => m.mention_pending && (!target?.seq || target.seq === m.seq))
+    .map(m => m.seq).join(",") : "", [spaceRole, messages, target?.seq]);
+  const acknowledging = useRef(new Set<string>());
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root || !routeVisible || chatHidden || loading || messagesError || selecting || lightbox ||
+        (panelMode && inspectorOverlaysStream()) || !spaceRole || projectArchived || conv?.archived) return;
+    if (!pendingMentionSeqs) return;
+    const targets = pendingMentionSeqs.split(",").flatMap(seq => {
+      const node = document.getElementById(`msg-${seq}`);
+      return node?.dataset.msgId && root.contains(node) ? [node] : [];
+    });
+    if (!targets.length) return;
+    let stopped = false;
+    let retries = 0;
+    let retry: number | undefined;
+    const recheck = () => {
+      clearTimeout(retry);
+      retry = undefined;
+      stop();
+      stop = observeResults(root, targets, acknowledge);
+    };
+    function acknowledge(node: HTMLElement) {
+      const id = node.dataset.msgId!;
+      if (acknowledging.current.has(id)) return;
+      acknowledging.current.add(id);
+      api("POST", `/api/messages/${id}/mention-seen`, undefined, { timeoutMs: 10000 }).then(() => {
+        setMessages(cur => cur.map(m => m.id === id ? { ...m, mention_pending: false } : m));
+        if (!isSseLive()) onChanged();
+      }).catch(e => {
+        if (stopped || retry !== undefined || retries >= 3) return;
+        if (e instanceof ApiError && e.status > 0 && e.status < 500 && e.status !== 429) return;
+        // Retry only after the same message passes the visibility check again.
+        retry = window.setTimeout(recheck, Math.max(1000 * 2 ** retries++, (e.retryAfter || 0) * 1000));
+      }).finally(() => acknowledging.current.delete(id));
+    }
+    let stop = observeResults(root, targets, acknowledge);
+    window.addEventListener("online", recheck);
+    return () => {
+      stopped = true;
+      clearTimeout(retry);
+      window.removeEventListener("online", recheck);
+      stop();
+    };
+  }, [routeVisible, chatHidden, loading, messagesError, selecting, lightbox, panelMode, spaceRole, projectArchived,
+    conv?.archived, pendingMentionSeqs, onChanged]);
+  // A result read in chat counts just like opening that version in the inspector.
+  // Folded branches, offscreen history and background tabs keep their own receipts.
+  useEffect(() => {
+    const root = scroller.current;
+    if (!root || !routeVisible || chatHidden || loading || messagesError || selecting ||
+        lightbox || panelMode || workListState !== "ready" || conv?.archived || projectArchived) return;
+    const unread = new Map<string, WorkSummary>();
+    for (const w of work) {
+      if (w.phase?.new_result && w.latest_result_message_id) unread.set(w.latest_result_message_id, w);
+    }
+    if (!unread.size && openedChat.current) return;
+    const visit = () => {
+      if (document.hidden || openedChat.current) return;
+      openedChat.current = true;
+      dismissResults(work);
+    };
+    visit();
+    document.addEventListener("visibilitychange", visit);
+    const targets: HTMLElement[] = [];
+    if (unread.size) {
+      for (const m of messages) {
+        if (m.work?.kind !== "result" || unread.get(m.id)?.work_item_id !== m.work.work_item_id) continue;
+        const node = document.getElementById(`msg-${m.seq}`);
+        if (node?.dataset.msgId === m.id && root.contains(node)) targets.push(node);
+      }
+    }
+    const stop = targets.length ? observeResults(root, targets, node => {
+      const item = unread.get(node.dataset.msgId!);
+      if (item) markSeen(item);
+    }) : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", visit);
+      stop?.();
+    };
+  }, [routeVisible, chatHidden, loading, messagesError, selecting, lightbox, panelMode, workListState,
+    conv?.archived, projectArchived, work, messages, expandedDispatches, locatedDispatch, markSeen, dismissResults]);
   useEffect(() => {
     if (loading || messagesError) return;
     putRecentConv(conversationId, { conv, messages, hasMore, pins });
@@ -1256,7 +1529,6 @@ export default function ConversationView({ conversationId, currentUserId = null,
     setReadTo(warm?.messages.length ? warm.messages[warm.messages.length - 1].seq : 0);
     reloadConv();
     loadPins();
-    setWorkSel(null);
     loadWork();
     setTransfers([]);
     loadTransfers();
@@ -1267,6 +1539,19 @@ export default function ConversationView({ conversationId, currentUserId = null,
         if (cancelled) return;
         scrollMode.current = "bottom";
         setMessages(r.items);
+        // A restored draft may refer to a message changed while this tab was closed.
+        // Reconcile the covered page only. Older sources still belong to paged history.
+        const selected = getComposerState(conversationId, compKey).quoted;
+        if (selected.length && !pendingSends.has(compKey)) {
+          const current = new Map(r.items.map(m => [m.id, m]));
+          const first = r.has_more ? r.items[0]?.seq ?? Infinity : 0;
+          const fresh = selected.flatMap(m => {
+            const row = current.get(m.id);
+            return row ? [{ ...row, selectedFile: m.selectedFile }] : (m.seq < first || m.selectedFile ? [m] : []);
+          });
+          if (fresh.length < selected.length) notify(tr("已移除被删除的引用"), "info");
+          updateComposerState(conversationId, { quoted: fresh }, compKey);
+        }
         setReadTo(r.items.length ? r.items[r.items.length - 1].seq : 0);
         setHasMore(r.has_more);
       })
@@ -1280,7 +1565,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     return () => {
       cancelled = true;
     };
-  }, [conversationId, reloadConv, loadPins, loadWork, loadTransfers, attempt, merge]);
+  }, [conversationId, compKey, reloadConv, loadPins, loadWork, loadTransfers, attempt, merge]);
 
   // Poll for messages that arrive from elsewhere (e.g. IM ingestion, a Recorder agent). New messages
   // also refresh the header counts and the sidebar. A hidden tab does not poll; it catches up as soon
@@ -1289,21 +1574,46 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (loading || messagesError) return; // a failed first load: 重试 loads the latest page, not this
     let checkInFlight = false;
     let checkPending = false;
-    const check = async (refreshWorkOnMessages = true) => {
+    let stopped = false;
+    // A local send receipt or a single-message edit may arrive out of order.
+    // Only chronological pages can advance the incremental read cursor.
+    let fetchedThrough = lastSeqRef.current;
+    const check = async (refreshWorkOnMessages = true, fromEvent = false) => {
       if (checkInFlight) {
         checkPending = true;
         return;
       }
       checkInFlight = true;
       try {
-        const r = await api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${lastSeqRef.current}&limit=100`);
+        const headerRequest = convReq.current;
+        type Counts = Pick<Conversation, "last_seq" | "message_count" | "attachment_count" | "attachment_bytes" | "updated_at" | "last_message_at">;
+        const r = await api<{ items: Message[]; has_more: boolean; counts?: Counts }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${fetchedThrough}&limit=100`);
+        if (stopped) return;
         if (r.items.length) {
+          const through = r.items[r.items.length - 1].seq;
+          if (through <= fetchedThrough) return;
+          fetchedThrough = through;
+          if (r.has_more) checkPending = true;
+          if (through <= lastSeqRef.current) {
+            const visible = new Set(messagesRef.current.map(m => m.id));
+            if (r.items.every(m => visible.has(m.id))) return;
+          }
           const el = scroller.current;
-          if (el && el.clientHeight > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 120) scrollMode.current = "bottom";
+          if (el && el.clientHeight > 0 && atBottom(el)) scrollMode.current = "bottom";
           merge(r.items);
-          reloadConv();
+          const counts = r.counts;
+          if (counts && counts.last_seq >= through && headerRequest === convReq.current) {
+            // Leave descriptions and local header changes alone. A full request
+            // started since this read (e.g. after a deletion) takes precedence.
+            setConv(c => c && c.last_seq <= counts.last_seq && c.updated_at <= counts.updated_at
+              ? { ...c, ...counts } : c);
+          } else if (!counts || counts.last_seq < through) {
+            reloadConv();
+          }
           if (refreshWorkOnMessages && r.items.some((m) => m.work)) loadWork();
-          onChanged();
+          // The sidebar subscribes to the same event. A second refresh here
+          // would fetch both the conversation list and the work queue again.
+          if (!fromEvent) onChanged();
           if (r.items.some((m) => m.attachments.length)) {
             setFilesVersion((v) => v + 1);
             if (hasTransfersRef.current) loadTransfers();
@@ -1313,7 +1623,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
         /* ignore transient polling errors */
       } finally {
         checkInFlight = false;
-        if (checkPending) {
+        if (checkPending && !stopped) {
           checkPending = false;
           void check();
         }
@@ -1329,28 +1639,31 @@ export default function ConversationView({ conversationId, currentUserId = null,
       }
     }, 5000);
     let sseTimer: ReturnType<typeof setTimeout> | undefined;
+    let nextBatchAt = 0;
     let needCheck = false;
     let needWork = false;
     let needConv = false;
+    let needReview = false;
     const unsub = subscribeEvents((ev) => {
       if (ev.conversation_id && ev.conversation_id !== conversationId) return;
-      if (ev.kind === "message" && (ev.action === "summarized" || ev.action === "edited") && typeof ev.seq === "number") {
+      if (ev.kind === "message" && (ev.action === "summarized" || ev.action === "edited" || ev.action === "correction") && typeof ev.seq === "number") {
         const seq = ev.seq;
         api<{ items: Message[] }>("GET", `/api/conversations/${conversationId}/messages?after_seq=${Math.max(0, seq - 1)}&limit=1`)
           .then((r) => {
-            if (r.items.length) merge(r.items);
+            if (!stopped && r.items[0]?.seq === seq) refreshLoaded(r.items[0]);
           })
           .catch(() => {});
       }
       if (ev.kind === "message" && ev.action === "deleted" && typeof ev.seq === "number") {
         const delSeq = ev.seq;
-        setMessages((prev) => prev.filter((m) => m.seq !== delSeq));
+        updateLoadedSource(delSeq);
         loadPins();
         if (ev.work_item_id) needWork = true;
       }
       if (ev.kind === "message") {
         needCheck = true;
         if (ev.action === "edited" || ev.action === "deleted") {
+          needReview = true;
           needConv = true;
         }
       } else if (ev.kind === "work") {
@@ -1359,8 +1672,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
       } else if (ev.kind === "conversation") {
         needConv = true;
       }
-      clearTimeout(sseTimer);
+      // Show the first message promptly. During a burst keep the deadline
+      // fixed and limit follow-up reads to four batches per second.
+      if (sseTimer !== undefined || !(needCheck || needWork || needConv)) return;
       sseTimer = setTimeout(() => {
+        sseTimer = undefined;
+        nextBatchAt = performance.now() + 250;
         const doCheck = needCheck;
         const doWork = needWork;
         const doConv = needConv;
@@ -1368,10 +1685,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
         needWork = false;
         needConv = false;
         lastPoll = Date.now();
-        if (doCheck) check();
+        if (doCheck) void check(true, true);
         if (doWork) loadWork();
+        else if (needReview) setResultRevision(n => n + 1);
+        needReview = false;
         if (doConv) reloadConv();
-      }, 120);
+      }, Math.max(60, nextBatchAt - performance.now()));
     });
     const onVisible = () => {
       if (document.hidden) return;
@@ -1383,19 +1702,38 @@ export default function ConversationView({ conversationId, currentUserId = null,
       reloadConv(); // counts can also change without new messages (e.g. a file deleted elsewhere)
     };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("online", onVisible);
     return () => {
+      stopped = true;
       clearInterval(t);
       unsub();
       clearTimeout(sseTimer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("online", onVisible);
     };
-  }, [conversationId, loading, messagesError, merge, reloadConv, onChanged, loadWork, loadTransfers]);
+  }, [conversationId, loading, messagesError, merge, reloadConv, onChanged, loadWork, loadTransfers, updateLoadedSource, refreshLoaded]);
+
+  useLayoutEffect(() => {
+    function finishScroll() {
+      if (!saveFrame.current) return;
+      cancelAnimationFrame(saveFrame.current);
+      saveFrame.current = 0;
+      savePosition();
+    }
+    window.addEventListener("pagehide", finishScroll, true);
+    return () => {
+      window.removeEventListener("pagehide", finishScroll, true);
+      cancelAnimationFrame(saveFrame.current);
+      saveFrame.current = 0;
+    };
+  }, [compKey]);
 
   function savePosition() {
     const el = scroller.current;
     if (!el?.clientHeight || !positionReady.current || !messagesRef.current.length) return;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) {
-      positions.set(conversationId, { atBottom: true });
+    passage.current = null;
+    if (atBottom(el)) {
+      reading.remember({ atBottom: true });
       return;
     }
     const top = el.getBoundingClientRect().top;
@@ -1404,7 +1742,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
       if (!node) continue;
       const r = node.getBoundingClientRect();
       if (r.bottom > top + 1) {
-        positions.set(conversationId, { atBottom: false, seq: m.seq, messageId: m.id, offset: r.top - top });
+        passage.current = { node, offset: r.top - top, scrollTop: el.scrollTop };
+        reading.remember({ atBottom: false, seq: m.seq, messageId: m.id, offset: r.top - top });
         return;
       }
     }
@@ -1430,7 +1769,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   useLayoutEffect(() => {
-    if (!routeVisible || dagMode || !messages.length) return;
+    if (!routeVisible || chatHidden || !messages.length) return;
     const el = scroller.current;
     if (!el) return;
     let deferred = true;
@@ -1460,17 +1799,26 @@ export default function ConversationView({ conversationId, currentUserId = null,
     const limit = () => el.clientHeight ? el.scrollHeight - el.clientHeight : null;
     let previousLimit = limit();
     const observer = new ResizeObserver(() => {
-      const pinned = previousLimit !== null && Math.abs(previousLimit - el.scrollTop) < 2;
+      const pinned = previousLimit !== null && previousLimit - el.scrollTop <= 4;
       // A request queued before setMessages belongs to the next React commit.
       // An old observer must not consume it against the previous DOM.
       if (deferred) restore();
-      else if (pinned && el.clientHeight && !pendingRestore.current && !scrollMode.current) el.scrollTop = el.scrollHeight;
+      else if (el.clientHeight && !pendingRestore.current && !scrollMode.current) {
+        const saved = passage.current;
+        if (pinned) el.scrollTop = el.scrollHeight;
+        else if (saved && saved.node.isConnected && Math.abs(el.scrollTop - saved.scrollTop) < 1) {
+          // Media above the reader may finish loading after the append. Skip
+          // correction if the browser already anchored it or the user moved.
+          const delta = saved.node.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.offset;
+          if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+        }
+      }
       previousLimit = limit();
     });
     observer.observe(el);
     if (el.firstElementChild) observer.observe(el.firstElementChild);
     return () => observer.disconnect();
-  }, [messages, routeVisible, dagMode]);
+  }, [messages, routeVisible, chatHidden]);
 
   async function loadOlder() {
     if (!hasMore || loadingOlder || !messages.length) return;
@@ -1521,14 +1869,92 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   // Jump to a message (from the file drawer or a pin), loading older history until it is present.
+  const [quoteReturn, setQuoteReturn] = useState<{seq: number; offset: number} | null>(null);
+  const [draftReturn, setDraftReturn] = useState<{
+    anchor: ReturnType<typeof readerAnchor>;
+    top: number;
+    revision?: string;
+    start: number;
+    end: number;
+    direction: HTMLTextAreaElement["selectionDirection"];
+  } | null>(null);
+  const locateVersion = useRef(0);
+  useEffect(() => {
+    if (!quoted.length || reply || !routeVisible) setDraftReturn(null);
+  }, [quoted.length, reply, routeVisible]);
+
+  function jumpFromDraft(seq: number, attachmentId?: string) {
+    const input = composerInput.current;
+    const stream = scroller.current;
+    if (!input || !stream) return;
+    // Following several sources is one detour. Return to the original reading
+    // position, even if more history was prepended while inspecting them.
+    if (!draftReturn) {
+      setDraftReturn({
+        anchor: readerAnchor(), top: stream.scrollTop, revision: drafts.get(compKey)?.revision,
+        start: input.selectionStart, end: input.selectionEnd, direction: input.selectionDirection,
+      });
+    }
+    setQuoteReturn(null);
+    void locate(seq, attachmentId);
+  }
+
+  function restorePosition(anchor: ReturnType<typeof readerAnchor>) {
+    if (anchor === "bottom") {
+      scrollToBottom();
+      return true;
+    }
+    pendingRestore.current = anchor;
+    if (applyRestore()) return true;
+    pendingRestore.current = null;
+    return false;
+  }
+
+  function returnToDraft() {
+    const input = composerInput.current;
+    const stream = scroller.current;
+    if (!draftReturn || !input || !stream || reply) return;
+    ++locateVersion.current;
+    setDraftReturn(null);
+    setHighlight(null);
+    setHighlightAtt(null);
+    setLocateError(null);
+    input.focus({ preventScroll: true });
+    if (drafts.get(compKey)?.revision === draftReturn.revision) {
+      input.setSelectionRange(draftReturn.start, draftReturn.end, draftReturn.direction);
+    }
+    if (!restorePosition(draftReturn.anchor)) stream.scrollTop = draftReturn.top;
+  }
+
+  function jumpToSource(from: number, seq: number) {
+    const node = document.getElementById(`msg-${from}`);
+    const root = scroller.current;
+    if (node && root) setQuoteReturn({ seq: from, offset: node.getBoundingClientRect().top - root.getBoundingClientRect().top });
+    void locate(seq);
+  }
+  function returnToQuote() {
+    if (!quoteReturn) return;
+    setQuoteReturn(null);
+    setHighlight(null);
+    setHighlightAtt(null);
+    if (!restorePosition(quoteReturn)) {
+      void locate(quoteReturn.seq);
+    } else {
+      document.getElementById(`msg-${quoteReturn.seq}`)?.focus({ preventScroll: true });
+    }
+  }
+
   async function locate(seq: number, attachmentId?: string, opts?: { skipIfVisible?: boolean }) {
+    const version = ++locateVersion.current;
     const source = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setLocateError(null);
     let loaded = messagesRef.current;
     if (!loaded.some((m) => m.seq === seq)) {
       try {
         loaded = await loadBackTo(seq);
+        if (locateVersion.current !== version) return;
       } catch (e) {
+        if (locateVersion.current !== version) return;
         setLocateError({ text: tr("无法加载该消息：{message}", { message: (e as Error).message }), source });
         return;
       }
@@ -1541,12 +1967,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (attachmentId && !found.attachments.some((a) => a.id === attachmentId)) {
       setLocateError({ text: tr("消息 #{seq} 中的这个附件已被删除", { seq }), source });
     }
-    if (dagMode) setDagView(false);
+    if (chatHidden) switchView("chat");
     if (panelMode && inspectorOverlaysStream()) {
       focusLocatedMessage.current = seq;
       setPanelMode(null);
     }
-    if (opts?.skipIfVisible && !dagMode && !(panelMode && inspectorOverlaysStream())) {
+    if (opts?.skipIfVisible && !chatHidden && !(panelMode && inspectorOverlaysStream())) {
       const el = document.getElementById(`msg-${seq}`);
       const sc = scroller.current;
       if (el && sc) {
@@ -1555,18 +1981,19 @@ export default function ConversationView({ conversationId, currentUserId = null,
         if (er.bottom > sr.top + 32 && er.top < sr.bottom - 32) return;
       }
     }
+    setLocateRequest(n => n + 1);
     setHighlight(seq);
     setHighlightAtt(attachmentId ?? null);
   }
 
   useLayoutEffect(() => {
-    if (panelMode || dagMode || highlight === null || focusLocatedMessage.current !== highlight) return;
+    if (panelMode || chatHidden || highlight === null || focusLocatedMessage.current !== highlight) return;
     document.getElementById(`msg-${highlight}`)?.focus({ preventScroll: true });
     focusLocatedMessage.current = null;
-  }, [panelMode, dagMode, highlight]);
+  }, [panelMode, chatHidden, highlight]);
 
   useEffect(() => {
-    if (highlight === null || dagMode) return;
+    if (highlight === null || chatHidden) return;
     const el = (highlightAtt && document.getElementById(`att-${highlightAtt}`)) || document.getElementById(`msg-${highlight}`);
     el?.scrollIntoView({ block: "center" });
     const t = setTimeout(() => {
@@ -1574,18 +2001,29 @@ export default function ConversationView({ conversationId, currentUserId = null,
       setHighlightAtt(null);
     }, 2500);
     return () => clearTimeout(t);
-  }, [highlight, highlightAtt, messages, dagMode]);
+  }, [locateRequest, highlight, highlightAtt, messages, chatHidden]);
 
   // A deep link (#/c/<id>/m/<seq>[/a/<att>] or …/description), e.g. from a search result: once the
   // latest page is loaded, locate it like the file drawer does.
   const targetKey = target ? JSON.stringify(target) : "";
-  const handledTarget = useRef("");
+  const handledTarget = useRef(target?.work ? targetKey : "");
   const scrollTarget = !!target && (!!target.seq || !!target.description);
   useEffect(() => {
-    if (loading || !target || handledTarget.current === targetKey) return;
+    if (!target) {
+      handledTarget.current = "";
+      return;
+    }
+    if ((loading && !target.work) || handledTarget.current === targetKey) return;
     handledTarget.current = targetKey;
-    if (target.topology) {
-      void loadTopology();
+    if (target.topology || target.boards) return;
+    if (target.answer) {
+      if (!readOnly && conv && !conv.archived && !loadError) {
+        void beginReply(target.answer.workId, target.answer.questionId, "list");
+      }
+      return;
+    }
+    if (target.files) {
+      openPanel("files", filesBtn.current ?? undefined);
       return;
     }
     if (target.work) {
@@ -1601,12 +2039,33 @@ export default function ConversationView({ conversationId, currentUserId = null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loading, targetKey]);
 
+  // A task can now be ready before the chat. Defer only the scroll, not
+  // opening the verified reply editor. Discard the jump on a change of context.
+  const [workJump, setWorkJump] = useState<{ task: string; seq: number; question?: string } | null>(null);
+  useEffect(() => {
+    if (!workJump) return;
+    const relevant = workJump.question
+      ? reply?.workId === workJump.task && reply.questionId === workJump.question &&
+        (!panelMode || (panelMode === "work" && workSel === workJump.task && !inspectorOverlaysStream()))
+      : panelMode === "work" && workSel === workJump.task;
+    if (relevant && routeVisible && !chatHidden) {
+      if (loading) return;
+      if (messagesError) setLocateError({ text: messagesError, source: null });
+      else {
+        positionReady.current = true;
+        void locate(workJump.seq, undefined, { skipIfVisible: !!workJump.question });
+      }
+    }
+    setWorkJump(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workJump, panelMode, workSel, loading, messagesError, routeVisible, chatHidden, reply?.workId, reply?.questionId]);
+
   // Without a target: return to the remembered passage, loading older history if new messages
   // pushed it out of the latest page. A message that no longer exists is replaced by the nearest
   // surviving one (the next newer, else the closest older).
   useEffect(() => {
     if (loading || messagesError || scrollTarget || positionReady.current) return;
-    const saved = positions.get(conversationId);
+    const saved = reading.restore();
     if (!saved || saved.atBottom) {
       positionReady.current = true;
       return;
@@ -1650,7 +2109,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   function readerAnchor(skip?: Message): { seq: number; offset: number } | "bottom" | null {
     const el = scroller.current;
     if (!el) return null;
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) return "bottom";
+    if (atBottom(el)) return "bottom";
     const top = el.getBoundingClientRect().top;
     let gapTop: number | null = null; // the deleted message was the first visible one
     for (const m of messagesRef.current) {
@@ -1673,18 +2132,22 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   async function saveText(m: Message, newText: string, baseRevision: number) {
-    const updated = await api<Message>("PATCH", `/api/messages/${m.id}`, { text: newText, base_revision: baseRevision });
+    const updated = await api<Message>("PATCH", `/api/messages/${m.id}`, {
+      text: newText, base_revision: baseRevision, check_correction: false,
+    });
     const el = scroller.current;
     const node = document.getElementById(`msg-${m.seq}`);
     // The edited message keeps its place; what follows it moves if its height changed.
     if (el && node) pendingRestore.current = { seq: m.seq, offset: node.getBoundingClientRect().top - el.getBoundingClientRect().top };
     refreshLoaded(updated);
+    setResultRevision(n => n + 1);
     if (updated.pinned) loadPins();
     forgetSearchResults();
   }
 
   function adoptCurrent(current: Message) {
     refreshLoaded(current);
+    setResultRevision(n => n + 1);
     if (current.pinned) loadPins();
   }
 
@@ -1730,7 +2193,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
       if (!(e instanceof ApiError && e.status === 404)) throw e; // already deleted elsewhere: same result
     }
     keepReader(readerAnchor(m));
-    setMessages((cur) => cur.filter((x) => x.id !== m.id));
+    updateLoadedSource(m.seq);
+    setResultRevision(n => n + 1);
     setLightbox((cur) => (cur && m.attachments.some((a) => a.id === cur.id) ? null : cur));
     setHighlight((h) => (h === m.seq ? null : h));
     if (m.attachments.length) setFilesVersion((v) => v + 1);
@@ -1741,7 +2205,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   // ------------------------------------------------------------ uploads
-  function startUpload(item: PendingUpload) {
+  function uploadIssue(file: File) {
+    const max = config?.max_upload_bytes ?? Infinity;
+    if (file.size > max) return tr("超过单文件上限 {v}", { v: formatBytes(max) });
+    if (file.size === 0 && isLocalVideoFile(file)) return tr("视频内容为空，请重新选择原片。");
+    return null;
+  }
+
+  function startUpload(item: PendingUpload, migrateLegacy = false) {
     const mapKey = compKey;
     const updateUpload = (fn: (cur: PendingUpload[]) => PendingUpload[]) => updatePending(item.conversationId, fn, mapKey);
     let lastProgressAt = 0;
@@ -1757,6 +2228,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
         updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, loaded } : p)));
       },
       config?.upload_chunk_bytes,
+      { key: item.key, migrateLegacy },
     );
     updateUpload((cur) => cur.map((p) => (p.key === item.key ? { ...p, status: "uploading", loaded: 0, error: undefined, handle } : p)));
     handle.promise
@@ -1766,26 +2238,38 @@ export default function ConversationView({ conversationId, currentUserId = null,
       );
   }
 
-  function addFiles(files: File[], deduplicatePaste = false) {
-    const max = config?.max_upload_bytes ?? Infinity;
+  function addFiles(files: File[], deduplicatePaste = false, reselect?: string) {
     const now = Date.now();
     const user = getStorageUserId();
     const space = getActiveSpaceId();
-    const previous = pendingStore.get(compKey) ?? [];
-    const items: PendingUpload[] = files.map((f) => ({ key: uuid(), conversationId, file: f, status: "uploading", loaded: 0, addedAt: now }));
-    // A file chosen again after a reload takes the place of its unfinished entry.
-    const again = (p: PendingUpload) => p.restored && p.status === "error" && files.some((f) => f.name === p.file.name && f.size === p.file.size);
-    updatePending(conversationId, (cur) => [...cur.filter((p) => !again(p)), ...items]);
+    const previous = pending;
+    // Re-selecting after a reload resumes one unfinished entry in this draft.
+    // A second selection must never discard all other same-name placeholders.
+    const replaced = new Set<string>();
+    const legacy = new Set<string>();
+    const items: PendingUpload[] = files.map(file => {
+      const matches = previous.filter(p => p.restored && p.status === "error" && !replaced.has(p.key) &&
+        p.file.name === file.name && p.file.size === file.size &&
+        (p.file.lastModified === -1 || p.file.lastModified === file.lastModified));
+      const resume = reselect ? matches.find(p => p.key === reselect) : matches.length === 1 ? matches[0] : undefined;
+      if (resume) {
+        replaced.add(resume.key);
+        if (resume.file.lastModified === -1 && !answer && matches.length === 1) legacy.add(resume.key);
+      }
+      return { key: resume?.key ?? uuid(), answer, conversationId, file, status: "uploading", loaded: 0, addedAt: now };
+    });
+    updatePending(conversationId, cur => [...cur.filter(p => !replaced.has(p.key)), ...items]);
     for (const [index, it] of items.entries()) {
-      if (it.file.size > max) {
+      const issue = uploadIssue(it.file);
+      if (issue) {
         updatePending(conversationId, (cur) =>
-          cur.map((p) => (p.key === it.key ? { ...p, status: "error", error: tr("超过单文件上限 {v}", { v: formatBytes(max) }) } : p)),
+          cur.map((p) => (p.key === it.key ? { ...p, status: "error", error: issue } : p)),
         );
       } else {
         const candidates = deduplicatePaste && isLocalImageFile(it.file)
           ? [...previous, ...items.slice(0, index)].filter(p => !p.restored && p.status !== "error" && p.addedAt !== undefined && now - p.addedAt < 4000 && p.file.size === it.file.size && p.file.type === it.file.type)
           : [];
-        if (!candidates.length) startUpload(it);
+        if (!candidates.length) startUpload(it, legacy.has(it.key));
         else void (async () => {
           for (const candidate of candidates) {
             const same = await sameFileContent(it.file, candidate.file);
@@ -1803,7 +2287,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
             updatePending(conversationId, cur => cur.map(p => p.key === it.key ? { ...p, status: "error", error: tr("已暂停") } : p), compKey);
             return; // Never start an upload using a different space's request context.
           }
-          startUpload(it);
+          startUpload(it, legacy.has(it.key));
         })();
       }
     }
@@ -1814,6 +2298,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   async function removePending(p: PendingUpload) {
     p.handle?.cancel();
+    forgetPendingUpload(p.conversationId, p.key);
     updatePending(p.conversationId, (cur) => cur.filter((x) => x.key !== p.key));
     if (p.attachment) api("DELETE", `/api/uploads/${p.attachment.id}`).catch(() => {});
   }
@@ -1886,17 +2371,48 @@ export default function ConversationView({ conversationId, currentUserId = null,
   // An answer or quick-assigned task needs words (files go with them); an ordinary message needs words or a file.
   const canSend = !readOnly && !sending && !uploading && !failed && (text.trim().length > 0 || (ready.length > 0 && !reply && !quickAssign)) && !conv?.archived;
 
-  const clipUrl = canSend && !quickAssign && !reply && !quoted.length && !notifyTokens.length && !ready.length
+  // A review is a choice for this one personal reply, not a sticky draft preference.
+  const reviewSource = !getActiveSpaceId() && conv?.can_check_correction && !conv.archived && !readOnly &&
+    !reply && !quickAssign && !notifyTokens.length && quoted.length === 1 && !quoted[0].forward &&
+    quoted[0].text.trim() && !quoted[0].selectedFile ? quoted[0].id : null;
+  const [reviewFor, setReviewFor] = useState<string | null>(null);
+  const reviewTooLong = !!reviewSource && exceedsReviewLimit(text);
+  const reviewUnavailable = reviewTooLong || (ready.length > 0 && !text.trim());
+  useEffect(() => {
+    if (reviewFor && (reviewUnavailable || reviewFor !== reviewSource)) setReviewFor(null);
+  }, [reviewSource, reviewUnavailable, reviewFor]);
+
+  const continuingTask = effectiveAssignMode === "continue" && linkedWork;
+  const newAccess = quickAssign && !getActiveSpaceId() && !quickAssign.has_access;
+  const actionLabel = reply ? tr("回答") : quickAssign
+    ? newAccess ? continuingTask && !sameLinkedExecutor ? tr("授权并改派") : tr("授权并派单")
+      : !continuingTask ? tr("派单") : !sameLinkedExecutor ? tr("改派")
+      : ["pending", "in_progress"].includes(continuingTask.status) ? tr("补充") : tr("继续")
+    : notifyTokens.length || notifyMembers.length ? tr("发送") : "";
+  const actionName = reply ? tr("发送回答") : quickAssign && !continuingTask && !newAccess
+    ? tr("创建并派发任务") : actionLabel || tr("发送");
+
+  const standaloneUrl = canSend && !quickAssign && !reply && !notifyTokens.length && !notifyMembers.length && !ready.length
     && /^https?:\/\/[^\s]+$/i.test(text.trim()) ? text.trim() : "";
+  const clipUrl = quoted.length ? "" : standaloneUrl;
   const clipDraft = drafts.get(compKey);
+  const board = boardLink(standaloneUrl);
+  const [previousSend] = useComposerField(conversationId, "retry");
+  const messagePath = `/api/conversations/${conversationId}/messages`;
+  const retryMessage = !reply && !quickAssign && !readOnly && !conv?.archived && previousSend?.path === messagePath &&
+    previousSend.draftRevision !== undefined ? previousSend : null;
+  const retryBoard = board && boardMessage(String(previousSend?.body.text ?? ""));
 
   // Reconcile only the submitted draft and entries. Edits remain possible while the server replies.
   function clearSubmitted(sent: ComposerSend) {
     const sameSpace = sent.mapKey === compKey;
+    const recipients = sent.request.body.mention_user_ids as number[] | undefined;
+    if (sameSpace && recipients) setNotifyMembers(cur => cur.filter(u => !recipients.includes(u.user_id)));
     const notified = sent.request.body.mention_token_ids as string[] | undefined;
     if (sameSpace && notified) setNotifyTokens(cur => cur.filter(id => !notified.includes(id)));
     const sameReply = sameSpace && reply?.questionId === sent.reply?.questionId && (!sent.reply || replyRevision.current === sent.replyRevision);
-    const sameText = drafts.get(sent.mapKey) === sent.draft;
+    const sameText = !composingRef.current && drafts.get(sent.mapKey) === sent.draft &&
+      (sent.request.draftRevision === undefined || sent.request.draftRevision === (sent.draft?.revision ?? null));
     const sameExecutor = !sameSpace || quickAssign === sent.executor;
     if (sameText) {
       const canWriteText = (readDraftEntry(`message:${conversationId}`, sent.draftPrefix)?.revision ?? null) === (sent.draft?.revision ?? null);
@@ -1935,7 +2451,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
         writeDraft(key, null, undefined, sent.draftPrefix);
       }
     }
-    updateComposerState(conversationId, { retry: null }, sent.mapKey, sent.composerPref);
+    updateComposerState(conversationId, { retry: null, sendError: "" }, sent.mapKey, sent.composerPref);
+    if (sent.recovering || performance.now() - sent.startedAt >= 650) setSavedReceipt(Date.now());
   }
 
   // If the conversation is re-opened while sending, its current editor receives the acknowledgement.
@@ -1943,19 +2460,10 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (submission) submission.acknowledge = () => clearSubmitted(submission);
   });
 
-  function startSend(path: string, body: Record<string, unknown>, signature = JSON.stringify([path, body]), handoff?: AssignmentHandoff): ComposerSend | null {
-    if (pendingSends.has(compKey)) return null;
-    let retry = getComposerState(conversationId, compKey).retry;
-    if (retry?.signature !== signature || (handoff && !retry.handoff)) {
-      // A pre-upgrade retry may have only the original input key. Retain that
-      // key when the user explicitly confirms the missing handoff.
-      retry = retry?.signature === signature
-        ? { ...retry, handoff }
-        : { signature, key: uuid(), path, body, handoff };
-      updateComposerState(conversationId, { retry }, compKey);
-    }
+  function captureSend(retry: ComposerRequest, recovering: boolean): ComposerSend {
     const taskDraft = reply ? readDraftEntry<{ text: string }>(`task:${reply.workId}`) : null;
     const sent: ComposerSend = {
+      startedAt: performance.now(), recovering,
       mapKey: compKey, draftPrefix: scopedPrefix("convault.draft."), composerPref: composerPrefix(),
       request: retry, draft: drafts.get(compKey), submittedText: text, uploads: new Set(ready.map((p) => p.key)), quotes: quoted,
       replyRevision: replyRevision.current, asideRevision: asideRevision.current,
@@ -1963,10 +2471,50 @@ export default function ConversationView({ conversationId, currentUserId = null,
       taskDraft: taskDraft?.value.text === text ? taskDraft.revision : null,
       acknowledge: () => clearSubmitted(sent),
     };
+    // A retry must never consume a new draft, quote or attachment added after the original send.
+    if (recovering && retry.path === messagePath) {
+      sent.submittedText = String(retry.body.text ?? "");
+      const ids = retry.body.attachment_ids as string[];
+      sent.uploads = new Set(ready.filter(p => ids.includes(p.attachment!.id)).map(p => p.key));
+      const sources = new Set([retry.body.reply_to_message_id, ...(retry.body.reference_message_ids as string[] ?? [])]);
+      sent.quotes = quoted.filter(m => sources.has(m.id));
+    }
+    return sent;
+  }
+
+  // A message arriving through normal history or live catch-up is also a receipt.
+  // Match the request ID and author, never the text. A newer draft keeps its revision.
+  useEffect(() => {
+    if (sending || !retryMessage || pendingSends.has(compKey) ||
+        getComposerState(conversationId, compKey).retry !== retryMessage) return;
+    if (messages.some(m => m.client_message_id === retryMessage.key && m.conversation_id === conversationId &&
+        m.source.kind === "web" && (!getActiveSpaceId() || m.source.author_user_id === currentUserId))) {
+      clearSubmitted(captureSend(retryMessage, true));
+    }
+  }, [sending, retryMessage, messages, compKey, conversationId, currentUserId]);
+
+  function startSend(path: string, body: Record<string, unknown>, signature = JSON.stringify([path, body]), handoff?: AssignmentHandoff): ComposerSend | null {
+    if (pendingSends.has(compKey)) return null;
+    let retry = getComposerState(conversationId, compKey).retry;
+    const recovering = retry?.signature === signature;
+    if (retry?.signature !== signature || (handoff && !retry.handoff)) {
+      // A pre-upgrade retry may have only the original input key. Retain that
+      // key when the user explicitly confirms the missing handoff.
+      retry = retry?.signature === signature
+        ? { ...retry, handoff }
+        : { signature, key: uuid(), path, body, handoff,
+            draftRevision: path === messagePath ? drafts.get(compKey)?.revision ?? null : undefined };
+      updateComposerState(conversationId, { retry }, compKey);
+    }
+    const sent = captureSend(retry, recovering);
     pendingSends.set(compKey, sent);
-    // Clear the visible textarea immediately for 0ms responsiveness while preserving localStorage draft until acknowledged.
-    setTextState("");
-    setComposerRows(1);
+    ++locateVersion.current;
+    setDraftReturn(null);
+    setQuoteReturn(null);
+    if (retry.draftRevision === undefined || retry.draftRevision === (sent.draft?.revision ?? null)) {
+      setTextState("");
+      setComposerRows(1);
+    }
     scrollMode.current = "bottom";
     composerListeners.forEach((l) => l());
     setSendError("");
@@ -1976,7 +2524,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   function restoreFailedSend(sent: ComposerSend) {
-    if (!textRef.current.trim() && sent.submittedText) {
+    if (!textRef.current && sent.submittedText && !composingRef.current && drafts.get(sent.mapKey) === sent.draft &&
+        (sent.request.draftRevision === undefined || sent.request.draftRevision === (sent.draft?.revision ?? null))) {
       setTextState(sent.submittedText);
       setComposerRows(Math.min(8, Math.max(1, sent.submittedText.split("\n").length)));
     }
@@ -1996,54 +2545,104 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
     const pos = caret ?? val.length;
     const before = val.slice(0, pos);
-    const m = /(^|\s)([@＠][^\s@＠]*)$/.exec(before);
+    // Chinese prose often has no spaces. Don't open the menu inside an email address.
+    const m = /(^|[\s\p{Script=Han}，。！？、：；])([@＠][^\s@＠]*)$/u.exec(before);
     if (m) {
       const start = m.index + m[1].length;
       setMention({ start, end: pos, query: m[2].slice(1) });
-      setMentionIdx(0);
-      ensureExecutors();
-      ensureReadableAgents();
+      resetMentionIndex();
+      const tab = mention ? mentionTab : notifyTokens.length ? "notify" : "assign";
+      setMentionTab(tab);
+      if (tab === "notify") ensureReadableAgents();
+      else ensureExecutors();
     } else if (mention) {
       setMention(null);
     }
   }
 
-  function pickMention(ex: Executor) {
-    if (mention && mention.end > mention.start) {
-      const before = text.slice(0, mention.start);
-      const after = text.slice(mention.end);
-      const joined = before.length === 0 ? after.replace(/^\s+/, "") : `${before}${after}`;
-      setText(joined);
+  function consumeMention() {
+    if (!mention || mention.end === mention.start) return text;
+    const before = text.slice(0, mention.start);
+    const after = text.slice(mention.end);
+    const joined = before ? before + after : after.trimStart();
+    setText(joined);
+    return joined;
+  }
+
+  function toggleNotify(id: string) {
+    if (!mention) return;
+    if (mention.end > mention.start) {
+      consumeMention();
+      setMention({ ...mention, end: mention.start });
     }
-    setQuickAssign({ ...ex });
-    setQuoteWorkMode("auto");
+    const current = getComposerState(conversationId).notifyTokens;
+    if (current.length >= 20 && !current.includes(id)) return;
+    updateComposerState(conversationId, {
+      quickAssign: null, quoteWorkMode: "auto",
+      notifyTokens: current.includes(id) ? current.filter(t => t !== id) : [...current, id],
+    });
+  }
+
+  function pickMention(ex: Executor) {
+    if (notifyMembers.length) {
+      notify(tr("如需派单，请先移除成员提醒。"), "info");
+      return;
+    }
+    consumeMention();
+    updateComposerState(conversationId, { notifyTokens: [], quickAssign: { ...ex }, quoteWorkMode: "auto" });
     setMention(null);
-    setMentionIdx(0);
+    resetMentionIndex();
     requestAnimationFrame(() => composerInput.current?.focus({ preventScroll: true }));
   }
 
-  async function send() {
+  async function send(messageText = text) {
     if (!canSend) return;
     ++replyRequest.current;
     if (reply) return sendAnswer(reply);
-    if (quickAssign) return sendQuickAssign(quickAssign);
-    const path = `/api/conversations/${conversationId}/messages`;
-    const body = { text, attachment_ids: ready.map((p) => p.attachment!.id), reply_to_message_id: quoted[0]?.id ?? null, mention_token_ids: notifyTokens };
-    const sent = startSend(path, body);
+    if (quickAssign) {
+      if (!conv) return;
+      if (newAccess && conv?.private && !(continuingTask && !sameLinkedExecutor && continuingTask.status === "in_progress")) {
+        const ok = await confirmDialog({ title: actionLabel, body: dispatchScope([quickAssign], true),
+          confirmLabel: actionLabel, danger: true });
+        if (!ok || !mountedRef.current || compKey !== composerMapKey(conversationId) ||
+            getComposerState(conversationId).quickAssign !== quickAssign || textRef.current !== text) return;
+      }
+      return sendQuickAssign(quickAssign);
+    }
+    return postMessage({ text: messageText, attachment_ids: ready.map((p) => p.attachment!.id),
+      reply_to_message_id: quoted[0]?.id ?? null, mention_token_ids: notifyTokens,
+      ...(quoted.length > 0 && { check_correction: !!reviewSource && reviewFor === reviewSource && !reviewUnavailable }),
+      ...(quoted.length > 1 && { reference_message_ids: quoted.slice(1).map(m => m.id) }),
+      ...(notifyMembers.length > 0 && { mention_user_ids: notifyMembers.map(u => u.user_id) }) });
+  }
+
+  async function postMessage(body: Record<string, unknown>) {
+    const sent = startSend(messagePath, body);
     if (!sent) return;
     try {
-      const msg = await api<Message>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+      const msg = await api<Message>("POST", messagePath, { ...sent.request.body, client_message_id: sent.request.key }, { timeoutMs: 20000 });
+      if (!msg?.id || msg.conversation_id !== conversationId || !Number.isSafeInteger(msg.seq) ||
+          (msg.client_message_id && msg.client_message_id !== sent.request.key)) {
+        throw new ApiError(200, tr("尚未收到消息回执"));
+      }
       if (pendingSends.get(sent.mapKey) !== sent) return;
       sent.acknowledge();
+      if (!mountedRef.current || sent.mapKey !== composerMapKey(conversationId)) return;
       scrollMode.current = "bottom";
       merge([msg]);
-      if (msg.attachments.length) setFilesVersion((v) => v + 1);
+      if (sent.request.body.check_correction && !msg.correction_check) {
+        notify(tr("消息已发送。没有可核对的关联稿件，或管家暂不可用。"), "info");
+      }
+      if (msg.attachments?.length) setFilesVersion((v) => v + 1);
       reloadConv();
-      onChanged();
+      onMessagePosted();
     } catch (e) {
       if (pendingSends.get(sent.mapKey) !== sent) return;
       restoreFailedSend(sent);
-      setSendError(tr("发送失败：{message}（内容已保留，可重试）", { message: (e as Error).message }));
+      updateComposerState(conversationId, receiptUnknown(e)
+        ? { sendError: tr("尚未收到消息回执") }
+        : { retry: null, sendError: tr("发送失败：{message}（内容已保留，可重试）", { message: (e as Error).message }) },
+        sent.mapKey, sent.composerPref);
     } finally {
       endSend(sent);
     }
@@ -2055,7 +2654,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!instructions) return;
     const continuing = effectiveAssignMode === "continue" && linkedWork !== null;
     const signature = JSON.stringify(["assign", target.token_id, instructions, quoteWorkMode,
-      quoted.map(m => m.id), ready.map(p => p.attachment!.id)]);
+      quoted.map(m => m.selectedFile ?? m.id), ready.map(p => p.attachment!.id)]);
     const previous = getComposerState(conversationId).retry;
     const retry = previous?.signature === signature ? previous : null;
     const retryInput = retry?.path.endsWith("/inputs");
@@ -2073,7 +2672,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     ) {
       confirmDialog({
         title: tr("改派正在执行的任务？"),
-        confirmLabel: tr("通知交接并改派"),
+        confirmLabel: newAccess ? tr("授权并改派") : tr("通知交接并改派"),
         busyLabel: tr("改派中…"),
         body: (
           <p>
@@ -2082,6 +2681,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
               from: linkedWork.executor?.name ?? tr("执行者"),
               to: target.name,
             })}
+            {newAccess && dispatchScope([target], !!conv?.private)}
           </p>
         ),
         action: () => sendQuickAssign(target, "graceful"),
@@ -2100,7 +2700,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     const firstLine = instructions.split(/\r?\n/).find((l) => l.trim())?.trim() || instructions;
     const cleaned = firstLine.replace(/^[#*\-\s]+/, "").trim() || firstLine;
     const title = cleaned.length > 80 ? `${cleaned.slice(0, 77)}…` : cleaned;
-    const materialIds = quoted.map((m) => m.id);
+    const materialIds = quoted.map((m) => m.selectedFile ?? m.id);
     const attachmentIds = ready.map((p) => p.attachment!.id);
     const needPrivateGrant = Boolean(conv?.private && !target.has_access);
     let path = `/api/conversations/${conversationId}/work-items`;
@@ -2109,16 +2709,16 @@ export default function ConversationView({ conversationId, currentUserId = null,
       attachment_ids: attachmentIds,
       ...(reqEvidence ? { requirement_evidence: reqEvidence } : {}),
     };
-    let body: Record<string, unknown> = { title, instructions, executor_token_id: target.token_id, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
+    let body: Record<string, unknown> = { title, instructions, executor_token_id: target.token_id, grant_access: !!newAccess, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
     const handoff = retry?.handoff ?? (continuing && linkedWork && handoffMode === "graceful"
-      ? { workId: linkedWork.work_item_id, from: linkedWork.executor?.token_id, to: target.token_id, grantPrivate: needPrivateGrant, inputSaved: false }
+      ? { workId: linkedWork.work_item_id, from: linkedWork.executor?.token_id, to: target.token_id, grantAccess: !!newAccess, grantPrivate: needPrivateGrant, inputSaved: false }
       : undefined);
     if (continuing && linkedWork) {
       const followUp = handoff || (linkedWork.executor?.token_id === target.token_id && ["pending", "in_progress"].includes(linkedWork.status));
       path = `/api/work-items/${linkedWork.work_item_id}/${followUp ? "inputs" : "continue"}`;
       body = followUp
         ? { kind: "follow_up", text: instructions, ...materials }
-        : { text: instructions, executor_token_id: target.token_id, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
+        : { text: instructions, executor_token_id: target.token_id, grant_access: !!newAccess, ...(needPrivateGrant ? { grant_private: true } : {}), ...materials };
     }
     const spaceId = getActiveSpaceId();
     const sent = startSend(path, body, signature, handoff);
@@ -2126,7 +2726,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
     try {
       let res: { message?: Message } | undefined;
       if (!handoff?.inputSaved) {
-        res = await api("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+        res = await api("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key }, { timeoutMs: 20000 });
+        if (!res) throw new ApiError(200, tr("尚未收到消息回执"));
         if (pendingSends.get(sent.mapKey) !== sent) return;
         if (handoff) {
           handoff.inputSaved = true;
@@ -2136,6 +2737,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
       const handoffState = handoff ? await finishHandoff(handoff, !!retry, spaceId) : null;
       if (pendingSends.get(sent.mapKey) !== sent) return;
       sent.acknowledge();
+      if (!mountedRef.current || sent.mapKey !== composerMapKey(conversationId)) return;
       scrollMode.current = "bottom";
       if (res?.message) {
         merge([res.message]);
@@ -2173,6 +2775,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
       restoreFailedSend(sent);
       const sendError = handoff?.inputSaved
         ? tr("补充已保存，交接未确认：{message}（原样重试不会重复发送补充）", { message: (e as Error).message })
+        : receiptUnknown(e) ? tr("尚未收到派单回执，原样重试不会重复派单。")
         : tr("派单失败：{message}（内容已保留，可重试）", { message: (e as Error).message });
       updateComposerState(conversationId, { sendError }, sent.mapKey, sent.composerPref);
     } finally {
@@ -2204,9 +2807,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!sent) return;
     setReplyIssue(null);
     try {
-      const res = await api<{ message?: Message }>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key });
+      const res = await api<{ message?: Message }>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key }, { timeoutMs: 20000 });
+      if (!res) throw new ApiError(200, tr("尚未收到消息回执"));
       if (pendingSends.get(sent.mapKey) !== sent) return;
       sent.acknowledge();
+      if (!mountedRef.current || sent.mapKey !== composerMapKey(conversationId)) return;
       scrollMode.current = "bottom";
       if (res?.message) {
         merge([res.message]);
@@ -2226,7 +2831,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
       if (err.status === 409 && err.data?.code) {
         setReplyIssue({ code: err.data.code, current: err.data.current_question ?? null });
       } else {
-        setSendError(tr("回答没有送达：{message}（内容、问题和资料都已保留，可重试）", { message: err.message }));
+        setSendError(receiptUnknown(err) ? tr("尚未收到回答回执，原样重试不会重复提交。")
+          : tr("回答没有送达：{message}（内容、问题和资料都已保留，可重试）", { message: err.message }));
       }
     } finally {
       endSend(sent);
@@ -2235,13 +2841,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   // A late verification must not redirect a newer answer or resurrect a cancelled one.
   const replyRequest = useRef(0);
-  async function beginReply(workId: string, questionId?: string) {
+  async function beginReply(workId: string, questionId?: string, source: "chat" | "list" | "rebind" = "chat") {
+    if (recording) { notify(tr("请先完成录音。")); return; }
     const request = ++replyRequest.current;
     if (sending) return;
     setSendError("");
     const current = () => mountedRef.current && request === replyRequest.current && !pendingSends.has(compKey);
     function bind(target: ReplyTarget) {
       if (!reply && textRef.current.trim()) {
+        const input = composerInput.current;
+        asideSelection.current = input && !setAside
+          ? { start: input.selectionStart, end: input.selectionEnd, value: input.value } : null;
         putAside([setAside, textRef.current].filter(Boolean).join("\n\n"));
         setText("");
       }
@@ -2267,21 +2877,35 @@ export default function ConversationView({ conversationId, currentUserId = null,
       focusReplyInput.current = true;
       setReply(target);
       if (inspectorOverlaysStream()) setPanelMode(null);
-      void locate(target.seq, undefined, { skipIfVisible: true });
+      if (loading) setWorkJump({ task: target.workId, seq: target.seq, question: target.questionId });
+      else void locate(target.seq, undefined, { skipIfVisible: true });
     }
-    if (reply && reply.workId !== workId && (textRef.current.trim() || workAttach.length)) {
-      notify(tr("请先发送或取消当前回答，再切换问题。"));
-      return;
+    // Only the explicit action in the conflict notice may carry a draft to a
+    // replacement question. A task shortcut without a question ID must verify it too.
+    const rebind = source === "rebind" && reply?.workId === workId && questionId &&
+      replyIssue?.code !== "earlier_draft" && replyIssue?.current?.message_id === questionId;
+    if (source === "rebind" && !rebind) return;
+    if (reply && !rebind && (textRef.current.trim() || workAttach.length || pending.length)) {
+      questionId ??= reply.questionId;
+      if (reply.workId !== workId || reply.questionId !== questionId) {
+        notify(tr("请先发送或取消当前回答，再切换问题。"));
+        return;
+      }
     }
     const localWork = work.find(w => w.work_item_id === workId);
     const localMsg = [...messagesRef.current].reverse().find(m =>
       m.work?.work_item_id === workId && m.work.kind === "question" && (!questionId || m.id === questionId));
-    const fast = localMsg && localWork?.status === "waiting_for_user";
+    // A list excerpt may be older than the messages or refer to a previous question.
+    // Wait for the authoritative question before touching a draft or moving focus.
+    const fast = source === "chat" && localMsg && localWork?.status === "waiting_for_user";
     if (fast) bind({
       workId, questionId: localMsg.id, seq: localMsg.seq, text: localMsg.text, title: localWork.title,
       name: localWork.executor?.name ?? localMsg.source.sender?.token_name ?? tr("执行者"),
     });
     const revision = replyRevision.current;
+    const originalText = textRef.current;
+    const originalHash = window.location.hash;
+    const originalFocus = document.activeElement;
     let ov: WorkOverview;
     try {
       ov = await api<WorkOverview>("GET", `/api/work-items/${workId}`);
@@ -2290,10 +2914,13 @@ export default function ConversationView({ conversationId, currentUserId = null,
       return;
     }
     if (!current() || replyRevision.current !== revision) return;
+    if (source !== "chat" && (window.location.hash !== originalHash || originalText !== textRef.current ||
+        ov.work_item.conversation_id !== conversationId || ov.work_item.work_item_id !== workId ||
+        (document.activeElement !== originalFocus && document.activeElement !== document.body))) return;
     const q = ov.open_question;
     const expected = fast ? localMsg.id : questionId;
     if (!q || ov.work_item.status !== "waiting_for_user" || (expected && q.message_id !== expected)) {
-      if (fast) setReplyIssue({
+      if (fast || rebind) setReplyIssue({
         code: q ? "question_superseded" : "not_waiting",
         current: q ? { message_id: q.message_id, seq: q.seq, text: q.text } : null,
       });
@@ -2306,8 +2933,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
   useLayoutEffect(() => {
     // The hash transition can commit before the pending reply state. Only consume the
     // focus request when the target and its visible composer are both mounted.
-    if (!reply) return;
-    if (!focusReplyInput.current || dagMode || !routeVisible || (panelMode && inspectorOverlaysStream())) return;
+    if (!reply) {
+      const selection = asideSelection.current;
+      asideSelection.current = null;
+      const input = composerInput.current;
+      if (selection && input && selection.value === input.value) input.setSelectionRange(selection.start, selection.end);
+      return;
+    }
+    if (!focusReplyInput.current || chatHidden || !routeVisible || (panelMode && inspectorOverlaysStream())) return;
     const input = composerInput.current;
     input?.focus({ preventScroll: true });
     focusReplyInput.current = false;
@@ -2316,7 +2949,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
       if (document.activeElement === document.body && input?.isConnected) input.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [reply, dagMode, routeVisible, panelMode]);
+  }, [reply, chatHidden, routeVisible, panelMode]);
 
   function applyEarlierDraft(how: "replace" | "append") {
     if (!reply || replyIssue?.code !== "earlier_draft") return;
@@ -2326,46 +2959,51 @@ export default function ConversationView({ conversationId, currentUserId = null,
     composerInput.current?.focus();
   }
 
+  // Only an explicit conversion may move answer text into an empty ordinary composer.
+  const canConvertAnswer = !setAside && !quickAssign && !quoted.length && !notifyTokens.length &&
+    !notifyMembers.length && !allUploads.length && !workAttach.length;
+
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (mention && !e.nativeEvent.isComposing) {
+    if (e.nativeEvent.isComposing || composingRef.current || e.nativeEvent.keyCode === 229) return;
+    if (e.key === "Enter" && (e.shiftKey || (isPhone() && !e.ctrlKey && !e.metaKey && !(mention && keyboardMention.current)))) {
+      if (mention) setMention(null);
+      return;
+    }
+    if (mention) {
       if (e.key === "Escape") {
         e.preventDefault();
         setMention(null);
         return;
       }
-      const listLen = mentionTab === "assign" ? mentionMatches.length : notifyMatches.length;
+      const listLen = mentionTab === "assign" ? memberMatches.length + mentionMatches.length : notifyMatches.length;
       if (listLen > 0) {
         if (e.key === "ArrowDown") {
           e.preventDefault();
+          keyboardMention.current = true;
           setMentionIdx((i) => (i + 1) % listLen);
           return;
         }
         if (e.key === "ArrowUp") {
           e.preventDefault();
+          keyboardMention.current = true;
           setMentionIdx((i) => (i - 1 + listLen) % listLen);
           return;
         }
         if (e.key === "Enter" || e.key === "Tab") {
           e.preventDefault();
           if (mentionTab === "assign") {
-            pickMention(mentionMatches[Math.min(mentionIdx, mentionMatches.length - 1)]);
+            const index = Math.min(mentionIdx, listLen - 1);
+            // Don't assign to a same-name agent while a member lookup is in flight.
+            if (mentionSpace && membersFirst && !mention.agentsOnly && !members) return;
+            const member = memberMatches[index - memberOffset];
+            if (member) pickMember(member);
+            else pickMention(mentionMatches[index - agentOffset]);
           } else {
             const target = notifyMatches[Math.min(mentionIdx, notifyMatches.length - 1)];
             if (target) {
-              setNotifyTokens((cur) =>
-                cur.includes(target.id)
-                  ? cur.filter((id) => id !== target.id)
-                  : cur.length < 20
-                    ? [...cur, target.id]
-                    : cur,
-              );
-              if (mention.end > mention.start) {
-                const before = text.slice(0, mention.start);
-                const after = text.slice(mention.end);
-                setText(before.length === 0 ? after.replace(/^\s+/, "") : `${before}${after}`);
-              }
+              toggleNotify(target.id);
               setMention(null);
-              setMentionIdx(0);
+              resetMentionIndex();
             }
           }
           return;
@@ -2383,12 +3021,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      send();
+      if (!e.repeat) void send();
     }
   }
 
   // ------------------------------------------------------------ deletion
-  function deleteAttachment(a: Pick<Attachment, "id" | "original_name" | "size_bytes">) {
+  function deleteAttachment(a: Pick<Attachment, "id" | "original_name" | "size_bytes">, viewer?: ViewerTarget) {
     if (deleting.has(a.id)) return;
     confirmDialog({
       title: tr("删除附件「{original_name}」？", { original_name: a.original_name }),
@@ -2407,7 +3045,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           const r = await api<{ message?: Message }>("DELETE", `/api/attachments/${a.id}`);
           void removeAttachmentFromLocal(a.id);
           if (r.message) refreshLoaded(r.message);
-          setLightbox((cur) => (cur?.id === a.id ? null : cur));
+          setLightbox((cur) => (cur === viewer || cur?.id === a.id ? null : cur));
           setFilesVersion((v) => v + 1);
           if (r.message?.pinned) loadPins();
           reloadConv();
@@ -2447,7 +3085,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           setDeletingConv(false);
           throw new Error(tr("删除会话失败：{message}。会话未被删除。", { message: (e as Error).message }));
         }
-        pending.forEach((p) => p.handle?.abort());
+        allUploads.forEach((p) => p.handle?.abort());
         recentConvCache.delete(recentConvKey(conversationId));
         drafts.delete(compKey);
         writeDraft(`message:${conversationId}`, null);
@@ -2539,7 +3177,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (conv.archived) return setArchived(false);
     const ok = await confirmDialog({
       title: tr("归档会话「{title}」？", { title: conv.title }),
-      body: <p>{tr("归档后仍可在“已归档”中查看和恢复，资料不会删除。")}</p>,
+      body: <p>{tr("归档后将隐藏该会话的任务提醒，进行中的任务会继续执行。可在“已归档的会话”中查看和恢复。")}</p>,
       confirmLabel: tr("归档"),
     });
     if (ok) setArchived(true);
@@ -2560,7 +3198,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   function closePanel() {
     if (panelMode === "work" && creatingWork && !hasWorkDraft(workDraft)) showWorkList();
-    if (panelMode === "work" && window.location.hash.startsWith(spaceHash(`#/c/${conversationId}/w/`))) {
+    if ((panelMode === "files" && window.location.hash === spaceHash(`#/c/${conversationId}/files`)) ||
+        (panelMode === "work" && window.location.hash.startsWith(spaceHash(`#/c/${conversationId}/w/`)))) {
       window.history.replaceState(window.history.state, "", spaceHash(`#/c/${conversationId}`));
     }
     setLocateError(null);
@@ -2612,7 +3251,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
   function dispatchFromTopology(tokenIds: string[]) {
     if (readOnly || !tokenIds.length) return;
-    const base = { ...(latestWorkDraft() ?? emptyWorkDraft()), suggestTeam: false, grantTokenIds: undefined };
+    const base = { ...(latestWorkDraft() ?? emptyWorkDraft()), suggestTeam: false, grantPrivate: false, grantTokenIds: undefined };
     const next: WorkDraft =
       tokenIds.length >= 2
         ? { ...base, executor: "", executors: tokenIds.slice(0, 5), collaboration: base.collaboration ?? { automatic: true, branches: {}, summaryExecutor: '', summaryInstructions: '' } }
@@ -2643,7 +3282,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
     const open = work.filter((w) => isOpen(w.status));
     setCreatingWork(false);
-    setWorkAttach((cur) => (cur.some((x) => x.id === m.id) ? cur : [...cur, m]));
+    setPanelMaterials((cur) => (cur.some((x) => x.id === m.id) ? cur : [...cur, m]));
     setWorkSel(open.length === 1 ? open[0].work_item_id : workSel);
     openPanel("work");
   }
@@ -2662,29 +3301,18 @@ export default function ConversationView({ conversationId, currentUserId = null,
   // Cancelled tasks never hang on the conversation strip, header badge, or topology switch.
   const activeOrDoneWork = work.filter((w) => w.status !== "cancelled");
   const openWorkItems = activeOrDoneWork.filter((w) => isOpen(w.status) || w.outstanding_inputs > 0);
-  const runningWork = activeOrDoneWork.filter((w) => phaseOf(w) === "running");
+  const runningWork = activeOrDoneWork.filter((w) => w.status === "in_progress" && phaseOf(w) === "running");
   const hasTopologyEntry =
     dagMode ||
     openWorkItems.length > 0 ||
     (topology?.counts.callable_machines ?? 0) > 0 ||
     (topology?.counts.ungranted_executors ?? 0) > 0 ||
     activeOrDoneWork.some((w) => Boolean(w.parallel_group_id));
-  const prevRunningCount = useRef(0);
-  useLayoutEffect(() => {
-    const prev = prevRunningCount.current;
-    prevRunningCount.current = runningWork.length;
-    if (runningWork.length > prev) {
-      const el = scroller.current;
-      if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 140) {
-        el.scrollTop = el.scrollHeight;
-      }
-    }
-  }, [runningWork.length]);
   const result = useCurrentResult(results.latest && !continuing.includes(results.latest.work_item_id) ? results.latest : undefined, resultRevision, readOnly || !!conv?.archived, () => {
     if (mountedRef.current) { void loadWork(); onChanged(); }
   });
   const workTitles = new Map(work.map((w) => [w.work_item_id, w.title]));
-  const headerMotion = motionPreview?.target === conversationId ? motionPreview.state : conversationMotion(work, motionGesture).state;
+  const headerMotion = motionPreview?.target === conversationId ? motionPreview.state : conversationMotion(work.filter(showNotice), motionGesture).state;
   // Each loaded question: open (its task waits on it), answered (a later answer or requirement for the same
   // task), or superseded (a later question). Unknown otherwise: nothing is shown rather than a guess.
   const questionState = new Map<string, "open" | "answered" | "superseded" | "expired">();
@@ -2712,7 +3340,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!reply || workListState !== "ready") return;
     const target = work.find((w) => w.work_item_id === reply.workId);
     if (!target || target.status !== "cancelled") return;
-    if (!text.trim() && !workAttach.length) {
+    if (!text.trim() && !workAttach.length && !pending.length) {
       setReply(null);
       setReplyIssue(null);
       updateComposerState(conversationId, { retry: null });
@@ -2753,6 +3381,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   return (
     <div
       className="conversation"
+      data-phone-conversation={routeVisible ? conversationId : undefined}
       ref={panel}
       onDragEnter={onDragOver}
       onDragOver={onDragOver}
@@ -2761,33 +3390,42 @@ export default function ConversationView({ conversationId, currentUserId = null,
     >
       <header className="conv-header">
         <a
-          className="mobile-back icon-btn"
-          href={dagMode ? spaceHash(`#/c/${conversationId}`) : spaceHash("#/")}
-          aria-label={dagMode ? tr("返回对话") : tr("返回会话列表")}
+          className="mobile-back icon-btn" data-phone-part="chat-back"
+          href={chatHidden ? spaceHash(`#/c/${conversationId}`) : spaceHash("#/")}
+          aria-label={chatHidden ? tr("返回对话") : tr("返回会话列表")}
           onClick={(e) => {
-            if (dagMode) {
+            if (chatHidden) {
               e.preventDefault();
-              setDagView(false);
+              switchView("chat");
             }
           }}
         >
           <Icon name="back" size={20} />
         </a>
-        {hasTopologyEntry && (
-          <SlidingGroup className="conv-view-switch" label={tr("会话视图")} selected={dagMode ? 1 : 0}>
-            <button
-              type="button"
-              className={!dagMode ? "active" : ""}
-              aria-pressed={!dagMode}
-              onClick={() => setDagView(false)}
-            >
-              {tr("对话")}
-            </button>
+        <SlidingGroup className="conv-view-switch" label={tr("会话视图")} selected={boardMode ? 1 : dagMode ? 2 : 0}>
+          <button
+            type="button"
+            className={!chatHidden ? "active" : ""}
+            aria-pressed={!chatHidden}
+            onClick={() => switchView("chat")}
+          >
+            {tr("对话")}
+          </button>
+          <button
+            type="button"
+            className={boardMode ? "active" : ""}
+            aria-pressed={boardMode}
+            onClick={() => switchView("boards")}
+          >
+            <Icon name="board" size={14} />
+            <span>{tr("白板")}</span>
+          </button>
+          {hasTopologyEntry && (
             <button
               type="button"
               className={dagMode ? "active" : ""}
               aria-pressed={dagMode}
-              onClick={() => setDagView(true)}
+              onClick={() => switchView("dag")}
               title={tr("机器与任务执行拓扑图")}
             >
               <Icon name="flow" size={14} />
@@ -2796,8 +3434,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <span className="view-switch-count">{topology!.counts.executing_machines}</span>
               )}
             </button>
-          </SlidingGroup>
-        )}
+          )}
+        </SlidingGroup>
         {renaming && !readOnly ? (
           <form
             className="rename"
@@ -2855,7 +3493,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           </div>
         )}
         <div className="header-actions" role="toolbar" aria-label={tr("会话工具")}>
-          <a className="icon-btn tool search-toggle" href={spaceHash(`#/search?c=${encodeURIComponent(conversationId)}`)} aria-label={tr("搜索")} title={tr("在此会话中搜索")}>
+          <a className="icon-btn tool search-toggle" data-phone-part="chat-search" href={spaceHash(`#/search?c=${encodeURIComponent(conversationId)}`)} aria-label={tr("搜索")} title={tr("在此会话中搜索")}>
             <Icon name="search" size={19} />
           </a>
           <button
@@ -2873,7 +3511,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
             <button
               type="button"
               className={`icon-btn tool topology-toggle${dagMode ? " active" : ""}`}
-              onClick={() => setDagView(!dagMode)}
+              onClick={() => switchView(dagMode ? "chat" : "dag")}
               aria-pressed={dagMode}
               aria-label={dagMode ? tr("返回对话") : tr("机器与任务拓扑图")}
               title={dagMode ? tr("返回对话") : tr("机器与任务执行拓扑图")}
@@ -2933,13 +3571,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
           )}
           <Menu
             label={tr("会话操作")}
+            sheet={phone}
             triggerRef={actionsBtn}
             className="tool"
             items={[
-              { label: tr("新建会话"), disabled: readOnly, onSelect: () => (window.location.hash = spaceHash("#/new")) },
+              { label: tr("新建会话"), disabled: readOnly, onSelect: () => navigate("#/new") },
               {
                 label: tr("在此会话中搜索"),
-                onSelect: () => (window.location.hash = spaceHash(`#/search?c=${encodeURIComponent(conversationId)}`)),
+                onSelect: () => navigate(`#/search?c=${encodeURIComponent(conversationId)}`),
               },
               {
                 label: tr("会话二维码…"),
@@ -2948,7 +3587,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
               },
               {
                 label: tr("重命名"), disabled: readOnly,
-                separatorBefore: true,
+                separatorBefore: !phone,
                 onSelect: () => {
                   setTitleDraft(conv?.title ?? "");
                   setRenaming(true);
@@ -2964,9 +3603,20 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   openPanel("work");
                 },
               },
+              {
+                label: boardMode ? tr("返回对话") : tr("白板"),
+                onSelect: () => switchView(boardMode ? "chat" : "boards"),
+              },
+              ...(!chatHidden && !readOnly && !conv?.archived ? [{
+                label: tr("剪藏网页链接"),
+                onSelect: () => setClipping("form"),
+              }] : []),
               ...(hasTopologyEntry ? [{
                 label: dagMode ? tr("返回对话") : tr("机器与任务拓扑图"),
-                onSelect: () => setDagView(!dagMode),
+                onSelect: () => switchView(dagMode ? "chat" : "dag"),
+              }] : []),
+              ...((!spaceRole || spaceRole === "owner") && conv ? [{
+                label: tr("征询帖"), onSelect: () => setConsult({ cid: conversationId, source: null }),
               }] : []),
               {
                 label: tr("导出 / 智能体"),
@@ -3025,8 +3675,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
             onUnpin={togglePin}
           />
         )}
-        {!dagMode && panelMode !== "work" && openWorkItems.length > 0 && (() => {
+        {!chatHidden && panelMode !== "work" && openWorkItems.length > 0 && (() => {
           const seenParallel = new Set<string>();
+          const viewOnly = readOnly || !!conv?.archived;
           const groupedOpen: { item: WorkSummary; parallelRunning: number; parallelTotal: number }[] = [];
           for (const w of openWorkItems) {
             if (w.parallel_group_id) {
@@ -3034,11 +3685,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
               seenParallel.add(w.parallel_group_id);
               const siblings = activeOrDoneWork.filter((s) => s.parallel_group_id === w.parallel_group_id);
               const runningCnt = siblings.filter((s) => phaseOf(s) === "running").length;
-              groupedOpen.push({ item: w, parallelRunning: runningCnt, parallelTotal: siblings.length });
+              const priority = siblings.find(s => needsMyApproval(s, viewOnly)) ??
+                siblings.find(s => s.status === "waiting_for_user") ??
+                siblings.find(s => s.phase?.code === "stalled" || s.phase?.code === "executor_revoked");
+              groupedOpen.push({ item: priority ?? w, parallelRunning: runningCnt, parallelTotal: siblings.length });
             } else {
               groupedOpen.push({ item: w, parallelRunning: 0, parallelTotal: 1 });
             }
           }
+          // An approval or a question must not disappear behind the two-card limit.
+          const needsMe = (item: WorkSummary) => !viewOnly && (item.status === "waiting_for_user" || needsMyApproval(item));
+          groupedOpen.sort((a, b) => Number(needsMe(b.item)) - Number(needsMe(a.item)));
           const callableCnt = topology?.counts.callable_machines ?? 0;
           const execCnt = topology?.counts.executing_machines ?? 0;
           return (
@@ -3047,7 +3704,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <button
                   type="button"
                   className="topo-strip-summary"
-                  onClick={() => setDagView(true)}
+                  onClick={() => switchView("dag")}
                   title={tr("机器与任务执行拓扑图")}
                 >
                   <span className={`topo-strip-dot${execCnt > 0 ? "" : " idle"}`} aria-hidden="true" />
@@ -3063,37 +3720,20 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <button
                   key={w.work_item_id}
                   className="work-card"
+                  title={liveProgress(w) || progressLine(w, viewOnly)}
                   onClick={(e) =>
-                    w.status === "waiting_for_user" ? beginReply(w.work_item_id) : openWork(w.work_item_id, e.currentTarget)
+                    !viewOnly && w.status === "waiting_for_user" ? beginReply(w.work_item_id) : openWork(w.work_item_id, e.currentTarget)
                   }
                 >
-                  {w.executor ? (
-                    <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live priority={taskMotion(w).priority} />
-                  ) : (
-                    <Icon name="task" size={16} />
-                  )}
+                  {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live priority={taskMotion(w).priority} />}
                   <span className="work-card-title">{w.title}</span>
-                  {parallelTotal > 1 ? (
-                    <span className="topo-parallel-pill">
-                      {parallelRunning >= 2
-                        ? tr("{n} 台并行中", { n: parallelRunning })
-                        : tr("{n} 台并行指派", { n: parallelTotal })}
-                    </span>
-                  ) : (
-                    <>
-                      {externalRoom && w.phase?.code === "waiting_claim"
-                        ? <span className="tag">{tr("已派发，等待接单")}</span>
-                        : externalRoom && w.phase?.code === "running"
-                          ? <span className="tag ok">{tr("已接单，执行中")}</span>
-                          : <PhaseChip w={w} />}
-                      <span className="work-card-meta">{w.executor?.name ?? tr("未指定执行者")}</span>
-                    </>
+                  {parallelTotal > 1 && (
+                    <span className="topo-parallel-pill" title={parallelRunning >= 2
+                      ? tr("{n} 台并行中", { n: parallelRunning })
+                      : tr("{n} 台并行指派", { n: parallelTotal })}>×{parallelTotal}</span>
                   )}
-                  {w.status === "waiting_for_user" ? (
-                    <span className="work-card-cta">{ACTION_LABEL.answer} →</span>
-                  ) : (
-                    w.phase?.new_result && <span className="work-card-cta">{ACTION_LABEL.open_result} →</span>
-                  )}
+                  <PhaseChip w={w} readOnly={viewOnly} variant="card" />
+                  {needsMe(w) && <span className="sr-only">{w.status === "waiting_for_user" ? ACTION_LABEL.answer : ACTION_LABEL.approve_execution}</span>}
                 </button>
               ))}
               {groupedOpen.length > 2 && (
@@ -3105,7 +3745,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           );
         })()}
         {!locateInPanel && locateAlert}
-        {dagMode && sendError && (
+        {chatHidden && sendError && (
           <div className="error-text small composer-note" role="alert">
             {sendError}
           </div>
@@ -3128,7 +3768,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
             loading={topologyLoading}
             readOnly={readOnly || Boolean(conv?.archived)}
             canGrantAgents={!readOnly && (!spaceRole || spaceRole === "owner")}
-            onClose={() => setDagView(false)}
+            onClose={() => switchView("chat")}
             onRefresh={() => void loadTopology()}
             onSelectWork={(wid) => openWork(wid)}
             onReplyQuestion={(wid) => beginReply(wid)}
@@ -3139,18 +3779,34 @@ export default function ConversationView({ conversationId, currentUserId = null,
             }}
           />
         )}
-        <div className="stream-wrap" hidden={dagMode}>
+        {boardMode && (
+          <BoardView userId={currentUserId} readOnly={readOnly || !!conv?.archived} conversationId={conversationId} messages={messages} pins={pins}
+            focusIds={boardFocus.current} onSent={msg => {
+              merge([msg]);
+              setFilesVersion(v => v + 1);
+              reloadConv();
+              onChanged();
+              setHighlight(msg.seq);
+              setHighlightAtt(null);
+              switchView("chat");
+            }}
+            onLocate={seq => void locate(seq)} onClose={() => switchView("chat")} />
+        )}
+        <div className="stream-wrap" hidden={chatHidden}>
           <div
             className="stream"
+            data-phone-part={chatHidden ? undefined : "stream"}
+            data-thread-state={messagesError ? "error" : loading ? (messages.length ? "refreshing" : "loading")
+              : messages.length ? "ready" : "empty"}
             ref={scroller}
             onScroll={(e) => {
-              if (!routeVisible || dagMode) return;
+              if (!routeVisible || chatHidden) return;
               const el = e.currentTarget;
               savedChatScrollTop.current = el.scrollTop;
               if (el.scrollTop < 60) loadOlder();
               const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
               setScrolledUp(dist > 220);
-              if (dist < 120) setReadTo(lastSeq);
+              if (atBottom(el)) setReadTo(lastSeq);
               if (!saveFrame.current)
                 saveFrame.current = requestAnimationFrame(() => {
                   saveFrame.current = 0;
@@ -3196,7 +3852,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
             {!loading && !messagesError && messages.length === 0 && (
               <div className="stream-state">
                 <div className="stream-state-title">{tr("还没有消息")}</div>
-                <div>{tr("发送文字，或把文件拖到这里开始收集资料。")}</div>
+                <div>{phone ? tr("发消息、添加文件，或输入 @ 找智能体。") : tr("发送文字，或把文件拖到这里开始收集资料。")}</div>
               </div>
             )}
             {messages.map((m, i) => {
@@ -3218,7 +3874,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     </div>
                   )}
                   {batch && first === m && (
-                    <DispatchCard batch={batch} expanded={!!expanded} onOpen={openWork}
+                    <DispatchCard readOnly={readOnly || !!conv?.archived} batch={batch} expanded={!!expanded} onOpen={openWork}
                       onToggle={() => {
                         if (locatedDispatch === m.id) setHighlight(null);
                         toggleDispatch(m.id);
@@ -3243,14 +3899,18 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     onAdopt={adoptCurrent}
                     onRequestSummary={readOnly || conv?.archived ? undefined : requestSummary}
                     onClearSummary={readOnly ? undefined : clearSummary}
+                    onConsult={readOnly || conv?.archived || (spaceRole && spaceRole !== "owner") ? undefined :
+                      m => setConsult({ cid: conversationId, source: [m] })}
                     onCreateWork={readOnly || conv?.archived ? undefined : createWorkFrom}
                     workTitle={m.work ? workTitles.get(m.work.work_item_id) : undefined}
                     onOpenWork={openWork}
                     question={m.work?.kind === "question" ? questionState.get(m.id) : undefined}
                     onReplyQuestion={m.work?.kind === "question" && questionState.get(m.id) === "open" && !readOnly && !conv?.archived ? () => beginReply(m.work!.work_item_id, m.id) : undefined}
                     onAddToWork={!readOnly && !conv?.archived && activeOrDoneWork.length > 0 ? addToWork : undefined}
-                    onQuote={readOnly || conv?.archived ? undefined : (x) => addQuote([x])}
+                    onQuote={readOnly || conv?.archived ? undefined : (x, gesture) => addQuote([x], gesture)}
                     onLocate={locate}
+                    onQuoteJump={seq => jumpToSource(m.seq, seq)}
+                    onOpenBoard={ids => switchView("boards", ids)}
                     onCopyProject={getActiveSpaceId() ? undefined : x => { setSelecting(new Set([x.id])); setCopying(true); }}
                     onDispatchBrief={!readOnly && !conv?.archived ? dispatchFromBrief : undefined}
                     onStartBrief={!readOnly && !conv?.archived ? (x) => setBriefSources([x]) : undefined}
@@ -3272,7 +3932,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     continued={!final && !sep && i > 0 && first !== m && (selecting !== null || dispatches.get(messages[i - 1].seq) === batch) && sameRun(messages[i - 1], m)}
                     grouped={i + 1 < messages.length && (selecting !== null || dispatches.get(messages[i + 1].seq) === batch) && sameRun(m, messages[i + 1]) && formatDate(messages[i + 1].created_at) === d}
                   />}
-                  {final && final === results.latest && <CollaborationResult item={final} result={result} onOpen={openWork} />}
+                  {final && final === results.latest && <CollaborationResult item={final} result={result} onOpen={openWork} onLocate={locate} />}
                 </div>
               );
             })}
@@ -3301,29 +3961,23 @@ export default function ConversationView({ conversationId, currentUserId = null,
             {runningWork.length > 0 && (
               <div className="live-work-stack" role="status" aria-live="polite">
                 {runningWork.map((w, index) => {
-                  const whoName = w.executor?.name ?? tr("执行者");
-                  const hint = w.next_step || w.title;
+                  const label = tr("查看进行中的任务：{title}", { title: w.title });
+                  const note = liveProgress(w) || tr("已签收，等待首条进展");
+                  const hint = [w.executor?.name, label, note].filter(Boolean).join(" · ");
                   return (
                     <button
                       key={w.work_item_id}
                       type="button"
                       className="live-work-bubble"
                       onClick={e => openWork(w.work_item_id, e.currentTarget)}
-                      title={tr("查看进行中的任务：{title}", { title: w.title })}
+                      title={hint} aria-label={hint}
                     >
-                      <span className="live-work-avatar" aria-hidden="true">
-                        {w.executor ? (
-                          <AgentAvatar seed={w.executor.token_id} size={28} state="orbit" live={index === 0} priority={8} />
-                        ) : (
-                          <span className="live-dot" />
-                        )}
-                      </span>
-                      <span className="live-work-body">
-                        <span className="live-work-top">
-                          <span className="live-work-who">{whoName}</span>
-                          <span className="live-work-verb">{tr("正在执行")}</span>
-                        </span>
-                        {hint && <span key={hint} className="live-work-sub">{hint}</span>}
+                      {w.executor
+                        ? <AgentAvatar seed={w.executor.token_id} size={26} state="orbit" live={index === 0} priority={8} />
+                        : <PhaseChip w={w} readOnly={readOnly || !!conv?.archived} />}
+                      <span className="live-work-copy">
+                        {runningWork.length > 1 && <bdi className="live-work-title">{w.title}</bdi>}
+                        <bdi>{note}</bdi>
                       </span>
                     </button>
                   );
@@ -3338,7 +3992,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
               <span>{tr("正在定位到消息 #{seq}…", { seq: locatingSeq })}</span>
             </div>
           )}
-          {locatingSeq === null && (scrolledUp || unread > 0) && (
+          {locatingSeq === null && quoteReturn && (
+            <button className="scroll-bottom-btn" type="button" onClick={returnToQuote}>
+              {tr("返回消息 #{seq}", { seq: quoteReturn.seq })}
+            </button>
+          )}
+          {locatingSeq === null && !quoteReturn && draftReturn && (
+            <button type="button" className="scroll-bottom-btn return-draft" onClick={returnToDraft}>
+              {tr("回到草稿")}
+            </button>
+          )}
+          {locatingSeq === null && !quoteReturn && !draftReturn && (scrolledUp || unread > 0) && (
             <button type="button" className={`scroll-bottom-btn${unread > 0 ? " has-unread" : ""}`} onClick={scrollToBottom}>
               <Icon name="arrowDown" size={14} />
               {unread > 0 ? tr("{unread} 条新消息", { unread }) : tr("回到底部")}
@@ -3358,12 +4022,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
         )}
         {panelMode === "work" && (
           <WorkPanel
-            isPrivate={!!conv?.private}
-            canWake={!readOnly && (!spaceRole || spaceRole === "owner")}
+            isPrivate={conv?.private ?? true}
+            canWake={!!conv && !readOnly && (!spaceRole || spaceRole === "owner")}
             locateAlert={locateInPanel && locateAlert}
             onOpenFile={(id: string, nav?: string[]) => openViewer(id, nav)}
             conversationId={conversationId}
-            readOnly={readOnly} archived={readOnly || conv?.archived}
+            readOnly={readOnly || !conv} archived={readOnly || !conv || conv.archived}
             items={work}
             listState={workListState}
             onRetryList={loadWork}
@@ -3372,22 +4036,45 @@ export default function ConversationView({ conversationId, currentUserId = null,
             onWorkUpdated={onWorkLoaded}
             selected={workSel}
             draft={workDraft}
-            attach={workAttach}
-            onAttach={setWorkAttach}
+            attach={panelMaterials}
+            onAttach={setPanelMaterials}
             onSelect={setWorkSel}
             creating={creatingWork}
             onBackFromCreate={showWorkList}
             submitting={!!workSubmission}
             createError={createError}
             onCreate={createDraftedTask}
-            onDraft={editWorkDraft}
+            uploadsBlocked={!!materialError}
+            uploadSection={workDraft && <>
+              {reservedKeys.length > 0 && <div className="small">{tr("开始协作后，以下原件将存入本会话。")}</div>}
+              {reservedFiles.map((p, i) => <div className="work-material" key={reservedKeys[i]}>
+                <span style={{ overflowWrap: "anywhere" }}>{i + 1}. {p?.file.name ?? tr("文件不可用")} {p && (
+                  p.status === "done" ? "✓ " + p.attachment?.id.slice(-6) :
+                  p.status === "error" ? p.error : Math.round(100 * p.loaded / Math.max(p.file.size, 1)) + "%")}</span>
+                {p?.status === "error" && !p.restored && !uploadIssue(p.file) && <button className="btn small" onClick={() => startUpload(p)}>{tr("重试")}</button>}
+                <button className="btn small" onClick={() => editWorkDraft({ ...workDraft,
+                  uploadKeys: reservedKeys.filter((_, n) => n !== i) })}>{tr("移回输入框")}</button>
+              </div>)}
+              {materialError && <div role="status" className="small">{materialError}</div>}
+              {!reply && !!pending.length && workDraft.collaboration?.automatic && config?.coordinated_attachments &&
+                <button className="btn small" onClick={() => editWorkDraft({ ...workDraft,
+                  uploadKeys: [...reservedKeys, ...pending.map(p => p.key)] })}>
+                  {tr("加入输入框的 {n} 个附件", { n: pending.length })}</button>}
+            </>}
+            onDraft={next => {
+              editWorkDraft(next);
+              if (!next && workDraft?.composerSource) closePanel();
+            }}
             onOpenDraft={openWorkDraft}
             onReplyQuestion={(id) => beginReply(id)}
             onChanged={() => {
               loadWork();
               onChanged();
             }}
-            onLocate={locate}
+            onLocate={seq => {
+              if (loading && workSel) setWorkJump({ task: workSel, seq });
+              else void locate(seq);
+            }}
             onClose={closePanel}
           />
         )}
@@ -3410,8 +4097,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
         )}
       </div>
 
-      {!dagMode && selecting && (
-        <div className="select-bar" role="toolbar" aria-label={tr("已选择的消息")}>
+      {!chatHidden && selecting && (
+        <div className="select-bar" data-phone-part="selection" role="toolbar" aria-label={tr("已选择的消息")}>
           <span>{tr("已选 {n} 条", { n: selecting.size })}</span>
           {!readOnly && !conv?.archived && (
             <>
@@ -3422,7 +4109,10 @@ export default function ConversationView({ conversationId, currentUserId = null,
               >
                 <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
               </button>
-              <button className="btn small" disabled={selecting.size === 0} onClick={() => addQuote(messages.filter((m) => selecting.has(m.id)))}>
+              <button className="btn small" disabled={selecting.size === 0} onClick={() => {
+                const byId = new Map(messages.map(m => [m.id, m]));
+                addQuote(Array.from(selecting).flatMap(id => byId.get(id) ?? []));
+              }}>
                 {tr("批量引用")}
               </button>
             </>
@@ -3455,8 +4145,20 @@ export default function ConversationView({ conversationId, currentUserId = null,
           }}
         />
       )}
+      {consult && consult.cid === conversationId && routeVisible && conv && (!spaceRole || spaceRole === "owner") && (
+        <Suspense fallback={null}>
+          <Consultations cid={conversationId} title={conv.title} source={consult.source}
+            readOnly={readOnly || !!conv.archived} close={() => setConsult(null)}
+            onTask={id => { setConsult(null); void loadWork(); openWork(id); }} />
+        </Suspense>
+      )}
       {sharingSelected && selecting && conv && (
         <ShareSelectedDialog
+          onConsult={readOnly || conv.archived ? undefined : () => {
+            setConsult({ cid: conversationId, source: messages.filter(m => selecting.has(m.id)) });
+            setSharingSelected(false);
+            setSelecting(null);
+          }}
           conversationId={conv.id}
           conversationTitle={conv.title}
           messageIds={messages.filter((m) => selecting.has(m.id)).map((m) => m.id)}
@@ -3484,7 +4186,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           />
         </Suspense>
       )}
-      <footer className="composer" hidden={dagMode || selecting !== null}>
+      <footer className="composer" data-phone-part="composer" hidden={chatHidden || selecting !== null}>
         {dropNotice && (
           <div className="error-text small composer-note" role="alert">
             {dropNotice}
@@ -3504,7 +4206,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   const pct = p.file.size ? Math.min(100, Math.floor((p.loaded / p.file.size) * 100)) : 100;
                   return (
                     <li key={p.key} className={`pending ${p.status}`}>
-                      {!p.restored && isLocalImageFile(p.file) ? (
+                      {!p.restored && p.file.size > 0 && isLocalVideoFile(p.file) ? (
+                        <PendingVideoPreview file={p.file} />
+                      ) : !p.restored && isLocalImageFile(p.file) ? (
                         <PendingImageThumb file={p.file} />
                       ) : (
                         <FileBadge name={p.file.name} mime={p.file.type || null} className="mini" />
@@ -3520,7 +4224,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                               : tr("上传中 {pct}% · {v} / {v2}", { pct, v: formatBytes(p.loaded), v2: formatBytes(p.file.size) }))}
                           {p.status === "done" && (
                             <span className="ok">
-                              <Icon name="check" size={13} /> {tr("已上传 ·")} {formatBytes(p.file.size)} {tr("· 随下一条消息发送")}
+                              <Icon name="check" size={13} /> {tr("已上传 ·")} {formatBytes(p.file.size)}{" "}
+                              {Array.isArray(retryMessage?.body.attachment_ids) && retryMessage.body.attachment_ids.includes(p.attachment?.id)
+                                ? tr("· 原消息待确认") : reply ? tr("· 随回答发送") : tr("· 随下一条消息发送")}
                             </span>
                           )}
                           {p.status === "error" && <span className="error-text">{p.error}</span>}
@@ -3534,10 +4240,10 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       </div>
                       <div className="pending-actions">
                         {p.status === "error" && p.restored ? (
-                          <button className="btn small" onClick={() => fileInput.current?.click()}>{tr("重新选择")}</button>
+                          <button className="btn small" onClick={() => chooseAttachment(false, p.key)}>{tr("重新选择")}</button>
                         ) : (
                           p.status === "error" &&
-                          p.file.size <= (config?.max_upload_bytes ?? Infinity) && (
+                          !uploadIssue(p.file) && (
                             <button className="btn small" onClick={() => startUpload(p)}>{tr("重试")}</button>
                           )
                         )}
@@ -3550,11 +4256,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 })}
               </ul>
             )}
-            {sendError && (
-              <div className="error-text small composer-note" role="alert">
-                {sendError}
-              </div>
-            )}
+            <ComposerFeedback sending={sending} saved={savedReceipt} error={sendError}
+              hasText={!!text} memoryOnly={!!drafts.get(compKey)?.memoryOnly}
+              retry={retryMessage ? {
+                preview: String(retryMessage.body.text ?? "").slice(0, 80) || tr("附件"),
+                submit: () => void postMessage(retryMessage.body),
+              } : undefined} />
             {!reply && setAside !== null && (
               <div className="aside-bar" role="status">
                 <span className="muted small">{tr("有一份暂存的消息草稿：")}</span>
@@ -3574,15 +4281,15 @@ export default function ConversationView({ conversationId, currentUserId = null,
             {reply && (
               <ReplyBar
                 reply={reply}
-                sending={sending}
+                sending={sending || recording}
                 issue={replyIssue}
                 materials={workAttach}
                 onLocate={() => locate(reply.seq)}
                 onRemoveMaterial={(id) => setWorkAttach((cur) => cur.filter((m) => m.id !== id))}
-                onCancel={() => {
+                canConvert={canConvertAnswer}
+                onCancel={(convert = false) => {
                   if (sending) return;
-                  // Never turn a half-written answer into instructions for the selected bot.
-                  if (setAside !== null || quickAssign || quoted.length || notifyTokens.length) {
+                  if (!convert || !canConvertAnswer) {
                     if (text.trim()) {
                       const key = `answer:${reply.workId}:${reply.questionId}`;
                       const other = readDraft<string>(key);
@@ -3602,7 +4309,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   updateComposerState(conversationId, { retry: null });
                 }}
                 setAside={setAside}
-                onRebind={(qid) => beginReply(reply.workId, qid)}
+                onRebind={(qid) => beginReply(reply.workId, qid, "rebind")}
                 onUseEarlier={applyEarlierDraft}
                 onKeepCurrent={() => setReplyIssue(null)}
               />
@@ -3610,78 +4317,53 @@ export default function ConversationView({ conversationId, currentUserId = null,
             {!reply && quoted.length > 0 && (
               <div className="quote-bar" role="region" aria-label={tr("已引用的消息")}>
                 <div className="quote-bar-head">
-                  <span className="quote-bar-title">
-                    <Icon name="reply" size={14} />
-                    <span>{quoted.length === 1 ? tr("引用消息") : tr("引用 {n} 条消息", { n: quoted.length })}</span>
-                  </span>
-                  {!quickAssign && suggestedExecutor && (
+                  {compactSources ? (
+                    <button type="button" data-phone-action="sources" className="quote-bar-title link-btn small" aria-expanded={showDraftSources}
+                      onClick={() => setShowDraftSources(v => !v)}>
+                      {showDraftSources ? tr("收起依据") : tr("另 {n} 条依据", { n: quoted.length - 1 })}
+                    </button>
+                  ) : (
+                    <span className="quote-bar-title">
+                      <Icon name="reply" size={14} />
+                      <span>{quoted.length === 1 ? tr("引用消息") : tr("引用 {n} 条消息", { n: quoted.length })}</span>
+                    </span>
+                  )}
+                  {reviewSource && (
+                    <label className="quote-review">
+                      <input type="checkbox" checked={reviewFor === reviewSource && !reviewUnavailable}
+                        disabled={sending || reviewUnavailable}
+                        onChange={e => setReviewFor(e.target.checked ? reviewSource : null)} />
+                      {reviewTooLong ? tr("核对限 500 字以内") : tr("核对关联影响")}
+                    </label>
+                  )}
+                  {!quickAssign && !notifyMembers.length && !sourcesCollapsed && suggestedExecutor && (
                     <button
                       type="button"
                       className="chip quote-quick-at"
-                      onClick={() => {
-                        setQuickAssign({ ...suggestedExecutor });
-                        setQuoteWorkMode("auto");
-                        composerInput.current?.focus({ preventScroll: true });
-                      }}
+                      onClick={() => pickMention(suggestedExecutor)}
                     >
                       @{suggestedExecutor.name}
                     </button>
                   )}
-                  {!quickAssign && (
+                  {!quickAssign && !notifyMembers.length && (
                     <button type="button" className="btn small" onClick={() => openMentionPicker("assign")}>
                       {tr("@ 智能体派单")}
                     </button>
                   )}
-                  {!quickAssign && quoted.length >= 2 && (
+                  {!quickAssign && !sourcesCollapsed && quoted.length >= 2 && (
                     <button type="button" className="btn small" onClick={() => setBriefSources(quoted)}>
                       <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
                     </button>
                   )}
                   {quoted.length > 1 && (
-                    <button type="button" className="btn small ghost" onClick={() => { setQuoted([]); setQuoteWorkMode("auto"); }}>
+                    <button type="button" className="btn small ghost" onClick={() => updateComposerState(conversationId, { quoted: [], quoteWorkMode: "auto" })}>
                       {tr("清空")}
                     </button>
                   )}
                 </div>
-                <div className="quote-chips">
-                  {quoted.map((qm) => {
-                    const who =
-                      qm.source.kind === "agent"
-                        ? (qm.source.sender?.token_name ?? qm.source.sender?.label ?? tr("智能体"))
-                        : qm.source.kind === "im"
-                          ? (qm.source.sender?.display_name ?? qm.source.sender?.username ?? qm.source.provider ?? "")
-                          : qm.source.author_user_id != null && qm.source.author_user_id !== currentUserId
-                            ? (qm.source.author_name ?? "")
-                            : "";
-                    const snip = qm.text.trim()
-                      ? qm.text.replace(/\s+/g, " ").trim().slice(0, 48)
-                      : qm.attachments.length
-                        ? tr("{n} 个附件", { n: qm.attachments.length })
-                        : tr("（无文字）");
-                    return (
-                      <div key={qm.id} className="quote-chip">
-                        <button type="button" className="quote-chip-jump" onClick={() => locate(qm.seq)} title={tr("跳转到消息 #{seq}", { seq: qm.seq })}>
-                          <span className="mono">#{qm.seq}</span>
-                          {who && <span className="quote-chip-who">{who}</span>}
-                          <span className="quote-chip-text">{snip}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="icon-btn quote-chip-rm"
-                          aria-label={tr("移除引用 #{seq}", { seq: qm.seq })}
-                          onClick={() => removeQuote(qm.id)}
-                        >
-                          <Icon name="close" size={12} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-                {!quickAssign && quoted.length > 1 && (
-                  <div className="muted small quote-bar-hint">
-                    {tr("直接发送将回复首条引用；点击「@ 智能体派单」可把全部 {n} 条作为任务资料。", { n: quoted.length })}
-                  </div>
-                )}
+                <DraftQuoteStrip quotes={quoted} collapsed={sourcesCollapsed} assigning={!!quickAssign}
+                  userId={currentUserId} feedback={quoteFeedback} update={setQuoted} remove={removeQuote}
+                  jump={jumpFromDraft} />
               </div>
             )}
             {!reply && quickAssign && (
@@ -3694,7 +4376,6 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       : tr("改派任务「{title}」给「{name}」", { title: linkedWork.title, name: quickAssign.name })
                     : tr("派单给「{name}」", { name: quickAssign.name })}
                 </span>
-                {quickAssign.has_webhook && <span className="tag ok">Webhook</span>}
                 {linkedWork ? (
                   <button
                     type="button"
@@ -3707,13 +4388,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                         ? tr("改为继续原任务")
                         : tr("改为改派原任务")}
                   </button>
-                ) : (
-                  <span className="muted small assign-hint">
-                    {quoted.length > 0
-                      ? tr("发送将携带 {n} 条引用创建任务", { n: quoted.length })
-                      : tr("发送将直接创建任务")}
-                  </span>
-                )}
+                ) : null}
                 <button
                   type="button"
                   className="icon-btn assign-close"
@@ -3722,6 +4397,21 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 >
                   <Icon name="close" size={14} />
                 </button>
+                <div className="assign-hint small muted">
+                  {quoted.length > 0 && <span>{tr("引用 {n} 条消息", { n: quoted.length })} · </span>}
+                  {ready.length > 0 && <span>{tr("{n} 个附件", { n: ready.length })} · </span>}
+                  {dispatchScope([quickAssign], !!conv?.private)}
+                </div>
+              </div>
+            )}
+            {!readOnly && !reply && !quickAssign && notifyMembers.length > 0 && (
+              <div className="member-notify" role="status">
+                <span className="muted small">{tr("提醒成员，空间内可见")}</span>
+                {notifyMembers.map(u => <button type="button" key={u.user_id} className="chip"
+                  aria-label={tr("移除对 {name} 的提醒", { name: u.username })}
+                  onClick={() => setNotifyMembers(cur => cur.filter(m => m.user_id !== u.user_id))}>
+                  <span>@{u.username}</span><Icon name="close" size={12} />
+                </button>)}
               </div>
             )}
             {!readOnly && !reply && !quickAssign && notifyTokens.length > 0 && (
@@ -3751,29 +4441,35 @@ export default function ConversationView({ conversationId, currentUserId = null,
         {!readOnly && !conv?.archived && (
           <>
             {!reply && mention && (
-              <div className="mention-menu" role="dialog" aria-label={tr("选择智能体")}>
+              <div className="mention-menu" role="dialog" aria-label={mentionSpace ? tr("选择成员或智能体") : tr("选择智能体")} onKeyDown={e => {
+                if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setMention(null);
+                composerInput.current?.focus({ preventScroll: true });
+              }}>
                 <div className="mention-tools">
                   <button
                     type="button"
                     className={`chip${mentionTab === "assign" ? " active" : ""}`}
                     aria-pressed={mentionTab === "assign"}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => { setMentionTab("assign"); setMentionIdx(0); ensureExecutors(); }}
+                    onClick={() => { setMentionTab("assign"); resetMentionIndex(); ensureExecutors(); }}
                   >
-                    {tr("派单执行")}
+                    {mentionSpace && !mention.agentsOnly ? tr("成员与 AI") : tr("交给一位")}
                   </button>
                   <button
                     type="button"
                     className={`chip${mentionTab === "notify" ? " active" : ""}`}
                     aria-pressed={mentionTab === "notify"}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => { setMentionTab("notify"); setMentionIdx(0); ensureReadableAgents(); }}
+                    onClick={() => { setMentionTab("notify"); resetMentionIndex(); ensureReadableAgents(); }}
                   >
-                    {tr("仅通知阅读")}
+                    {mentionSpace ? tr("仅通知 AI") : tr("仅通知")}
                     {notifyTokens.length > 0 ? ` (${notifyTokens.length})` : ""}
                   </button>
                   <button className="chip" type="button" onMouseDown={e => e.preventDefault()}
-                    disabled={sending || !!workSubmission} onClick={startCollaboration}>
+                    disabled={sending || !!workSubmission || !!notifyMembers.length} onClick={startCollaboration}>
                     {hasWorkDraft(workDraft) ? tr("任务草稿") : tr("多人协作")}
                   </button>
                   <button
@@ -3781,11 +4477,15 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     className="icon-btn"
                     aria-label={tr("关闭")}
                     onMouseDown={e => e.preventDefault()}
-                    onClick={() => setMention(null)}
+                    onClick={() => { setMention(null); composerInput.current?.focus({ preventScroll: true }); }}
                   >
                     <Icon name="close" size={14} />
                   </button>
                 </div>
+                {mentionSpace && memberError && mentionTab === "assign" && <div className="mention-empty small" role="alert">
+                  {tr("无法加载成员。")} <button type="button" className="link-btn" onClick={() => retryMembers(n => n + 1)}>{tr("重试")}</button>
+                </div>}
+                {membersFirst && memberOptions}
                 {(mentionTab === "assign" ? executorError : readableError) ? (
                   <div className="mention-empty small" role="alert">{tr("无法加载智能体列表。")}{" "}
                     <button className="link-btn" type="button" onClick={mentionTab === "assign" ? ensureExecutors : ensureReadableAgents}>{tr("重试")}</button>
@@ -3793,7 +4493,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 ) : mentionTab === "assign" ? (
                   executorsLoading && executors === null ? (
                     <div className="mention-empty muted small">{tr("加载执行者…")}</div>
-                  ) : mentionMatches.length === 0 ? (
+                  ) : mentionMatches.length === 0 && !memberMatches.length ? (
                     <div className="mention-empty muted small">
                       {(executors ?? []).length === 0 ? (
                         <NoExecutors conversationId={conversationId} />
@@ -3802,8 +4502,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       )}
                     </div>
                   ) : (
-                    mentionMatches.map((ex, idx) => (
-                      <button
+                    mentionMatches.map((ex, index) => {
+                      const idx = index + agentOffset;
+                      return <button
                         key={ex.token_id}
                         type="button"
                         role="option"
@@ -3815,16 +4516,16 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       >
                         <AgentAvatar seed={ex.token_id} size={22} />
                         <span className="mention-name">{ex.name}</span>
-                        {conv?.private && !ex.has_access && <span className="tag warn">{tr("派单时自动授权")}</span>}
+                        {mentionSpace && <span className="muted small mention-owner">{agentLabel(ex)} · {tr("派单")}</span>}
+                        {!getActiveSpaceId() && !ex.has_access && <span className="tag warn">{tr("派单时自动授权")}</span>}
                         {ex.dispatch_mode && ex.dispatch_mode !== "open" && (
                           <span className="tag warn">{DISPATCH_MODE_SHORT[ex.dispatch_mode]}</span>
                         )}
-                        {ex.has_webhook && <span className="tag ok">Webhook</span>}
-                        <span className="mention-status muted small">
+                        {(!mentionSpace || !phone || ex.busy) && <span className="mention-status muted small">
                           {ex.busy ? tr("忙碌中") : ex.has_webhook ? tr("已配置 Webhook") : presenceText(ex.presence, ex.last_poll_at)}
-                        </span>
-                      </button>
-                    ))
+                        </span>}
+                      </button>;
+                    })
                   )
                 ) : readableAgentsLoading && readableAgents === null ? (
                   <div className="mention-empty muted small">{tr("加载可通知的智能体…")}</div>
@@ -3847,42 +4548,45 @@ export default function ConversationView({ conversationId, currentUserId = null,
                             type="checkbox"
                             checked={checked}
                             disabled={!checked && notifyTokens.length >= 20}
-                            onChange={(e) =>
-                              setNotifyTokens(
-                                e.target.checked
-                                  ? [...notifyTokens, t.id]
-                                  : notifyTokens.filter((id) => id !== t.id),
-                              )
-                            }
+                            onChange={() => toggleNotify(t.id)}
                           />
-                          <span>{t.name}</span>
+                          <span>{t.name}{mentionSpace && ` · ${agentLabel(t)}`}</span>
                         </label>
                       );
                     })}
                   </div>
                 )}
+                {!membersFirst && memberOptions}
               </div>
             )}
             <div className="composer-row">
               <input
+                // Ignore a native picker returning after switching drafts or questions.
+                key={answer ?? "message"}
                 ref={fileInput}
                 type="file"
                 multiple
                 hidden
                 onChange={(e) => {
                   setDropNotice("");
-                  addFiles(Array.from(e.target.files ?? []));
+                  addFiles(Array.from(e.target.files ?? []), false, reselectKey.current);
+                  reselectKey.current = undefined;
+                  e.target.removeAttribute("accept");
                   e.target.value = "";
                 }}
               />
-              {clipUrl && !recording && <button type="button" className="btn small clip-shortcut" onClick={() => setClipping("quick")}>
+              {board && !recording ? (
+                <BoardShortcut key={board.url} link={board} retryName={retryBoard?.url === board.url ? retryBoard.name : undefined}
+                  onSend={body => void send(body)} />
+              ) : clipUrl && !recording && <button type="button" className="btn small clip-shortcut" onClick={() => setClipping("quick")}>
                 <Icon name="globe" size={16} /> {tr("剪藏到当前会话")}
               </button>}
               {recording ? (
                 <VoiceRecorderBar
-                  onComplete={(file) => {
+                  key={answer ?? "message"}
+                  onComplete={(files) => {
                     endRecording();
-                    addFiles([file]);
+                    addFiles(files);
                   }}
                   onCancel={endRecording}
                   onError={(msg) => {
@@ -3894,7 +4598,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <div className={`composer-box ${quickAssign && !reply ? "assign-mode" : ""}`}>
                   <button className="icon-btn attach" title={tr("添加附件（也可粘贴图片或拖入文件）") + (config ? tr(" · 单个文件最大 {max}，分块上传，每块 {chunk}，网络中断后可续传", {
                     max: formatBytes(config.max_upload_bytes), chunk: formatBytes(config.upload_chunk_bytes),
-                  }) : "")} aria-label={tr("添加附件")} onClick={() => fileInput.current?.click()}>
+                  }) : "")} aria-label={tr("添加附件")} onClick={() => chooseAttachment()}>
                     <Icon name="plus" size={20} />
                     {pending.length > 0 && (
                       <span className={`attach-badge${pending.some((p) => p.status === "uploading") ? " busy" : ""}`} aria-hidden>
@@ -3902,31 +4606,15 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       </span>
                     )}
                   </button>
-                  <button
-                    type="button"
-                    className="icon-btn clip-btn"
-                    title={tr("剪藏网页链接")}
-                    aria-label={tr("剪藏网页链接")}
-                    onClick={() => setClipping("form")}
-                  >
-                    <Icon name="globe" size={18} />
-                  </button>
-                  {!reply && (
-                    <button
-                      type="button"
-                      className={`icon-btn at-btn${quickAssign || notifyTokens.length > 0 ? " active" : ""}`}
-                      title={tr("@ 派单给智能体或仅通知阅读")}
-                      aria-label={tr("@ 选择智能体")}
-                      onClick={() => openMentionPicker(notifyTokens.length > 0 && !quickAssign ? "notify" : "assign")}
-                    >
-                      <span style={{ fontWeight: 600, fontSize: 16, lineHeight: 1 }} aria-hidden>@</span>
-                      {notifyTokens.length > 0 && !quickAssign && (
-                        <span className="attach-badge" aria-hidden>{notifyTokens.length}</span>
-                      )}
+                  {phone && (
+                    <button type="button" className="icon-btn attach-video" aria-label={tr("添加视频")}
+                      title={tr("添加视频")} onClick={() => chooseAttachment(true)}>
+                      <Icon name="video" size={20} />
                     </button>
                   )}
                   <textarea
                     ref={composerInput}
+                    enterKeyHint={phone ? "enter" : undefined}
                     className={reply || quickAssign ? undefined : "conversation-hint"}
                     value={text}
                     onCompositionStart={() => {
@@ -3941,6 +4629,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       if (composingRef.current || (e.nativeEvent as InputEvent).isComposing) {
                         // Keep controlled value synced without DOM attribute mutations or synchronous storage I/O during iOS T9 IME composition.
                         setTextState(val);
+                        return;
+                      }
+                      if (["insertFromPaste", "insertFromDrop"].includes((e.nativeEvent as InputEvent).inputType)) {
+                        setMention(null);
+                        setText(val);
                         return;
                       }
                       onComposerChange(val, e.target.selectionStart);
@@ -3964,10 +4657,12 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     <button
                       type="button"
                       ref={mic}
+                      disabled={sending}
                       className="icon-btn mic-btn"
                       title={tr("录音速记")}
                       aria-label={tr("录音速记")}
                       onClick={() => {
+                        ++replyRequest.current;
                         setDropNotice("");
                         setRecording(true);
                       }}
@@ -3976,14 +4671,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     </button>
                   )}
                   <button
-                    className={`send ${quickAssign && !reply ? "assign-send" : ""}`}
-                    onClick={send}
+                    className={`send ${quickAssign && !reply ? "assign-send" : ""}${actionLabel ? " text-send" : ""}`}
+                    onClick={() => send()}
                     disabled={!canSend}
-                    aria-label={reply ? tr("发送回答") : quickAssign ? tr("创建并派发任务") : tr("发送")}
+                    aria-label={actionName}
                     aria-busy={sending}
-                    title={sending ? tr("发送中…") : reply ? tr("发送回答") : quickAssign ? tr("派发任务（Enter）") : tr("发送（Enter）")}
+                    title={sending ? tr("发送中…") : actionName}
                   >
-                    <Icon name="arrowUp" size={17} className="send-arrow" />
+                    {actionLabel ? <span className="send-arrow">{actionLabel}</span> : <Icon name="arrowUp" size={17} className="send-arrow" />}
                     {sending && <Icon name="refresh" size={16} className="send-busy" />}
                   </button>
                 </div>
@@ -4035,8 +4730,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
           conversationId={conversationId}
           conversationTitle={conv?.title}
           onClose={() => setLightbox(null)}
-          onLocate={(seq, attachmentId, listAttachmentId) => { void locate(seq, listAttachmentId || attachmentId); }}
-          onDelete={(att) => deleteAttachment(att)}
+          onLocate={(seq, attachmentId) => { void locate(seq, attachmentId); }}
+          onDelete={(att) => deleteAttachment(att, lightbox)}
           deleting={deleting}
         />
       )}
@@ -4118,7 +4813,7 @@ type ReplyIssue =
 
 /** Above the composer while it answers a question: whom and which question, the sources going with it, and
  *  what to do when the question changed or an earlier draft exists. Cancelling keeps the text. */
-function ReplyBar({ reply, sending, issue, materials, onLocate, onRemoveMaterial, onCancel, onRebind, onUseEarlier, onKeepCurrent, setAside }: {
+function ReplyBar({ reply, sending, issue, canConvert, materials, onLocate, onRemoveMaterial, onCancel, onRebind, onUseEarlier, onKeepCurrent, setAside }: {
   setAside: string | null;
   reply: ReplyTarget;
   sending: boolean;
@@ -4126,7 +4821,8 @@ function ReplyBar({ reply, sending, issue, materials, onLocate, onRemoveMaterial
   materials: Message[];
   onLocate: () => void;
   onRemoveMaterial: (id: string) => void;
-  onCancel: () => void;
+  canConvert: boolean;
+  onCancel: (convert?: boolean) => void;
   onRebind: (questionId: string) => void;
   onUseEarlier: (how: "replace" | "append") => void;
   onKeepCurrent: () => void;
@@ -4142,7 +4838,7 @@ function ReplyBar({ reply, sending, issue, materials, onLocate, onRemoveMaterial
           <span className="reply-q">{reply.text}</span>
           <span className="muted small">{tr("任务：{title}", { title: reply.title })}</span>
         </div>
-        <button className="icon-btn" disabled={sending} onClick={onCancel} aria-label={tr("取消回复（草稿保留）")} title={tr("取消回复（草稿保留）")}>
+        <button className="icon-btn" disabled={sending} onClick={() => onCancel()} aria-label={tr("取消回复（草稿保留）")} title={tr("取消回复（草稿保留）")}>
           <Icon name="close" size={16} />
         </button>
       </div>
@@ -4184,7 +4880,7 @@ function ReplyBar({ reply, sending, issue, materials, onLocate, onRemoveMaterial
           </p>
           <div className="row">
             {issue.current && <button className="btn small" onClick={() => onRebind(issue.current!.message_id)}>{tr("改为回复问题 #{seq}", { seq: issue.current.seq })}</button>}
-            <button className="btn small ghost" onClick={onCancel}>{tr("改为普通消息")}</button>
+            <button className="btn small ghost" onClick={() => onCancel(canConvert)}>{canConvert ? tr("改为普通消息") : tr("取消回复（草稿保留）")}</button>
           </div>
         </div>
       )}

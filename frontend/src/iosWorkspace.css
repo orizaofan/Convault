@@ -1,0 +1,569 @@
+/* Only the matching iPhone client opts in. Keep the rules for the React
+   workspace here so a markup change can ship with its corresponding CSS. */
+:root { --cv-phone-layout: 1; }
+html:where([data-cv-ui="1"]) {
+  /* Match the one-column sidebar only. The native dock reports its height including the home inset. */
+  &[data-cv-iphone] .layout > .sidebar {
+    position: relative;
+  }
+  &[data-cv-iphone] .sidebar > .sidebar-head {
+    height: 48px;
+    padding: 0 calc(62px + var(--cv-transfer-space, 0px)) 0 15px;
+    border-bottom: 0;
+  }
+  /* The account sheet observes its trigger with IntersectionObserver and
+     dismisses itself if that trigger no longer has a box in the viewport. */
+  &[data-cv-iphone] .sidebar-head .mobile-account-menu {
+    position: absolute;
+    top: 2px;
+    left: 10px;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  &[data-cv-iphone] .sidebar-head .sidebar-tools,
+  &[data-cv-iphone] .sidebar > .list-tabs,
+  &[data-cv-iphone] .sidebar > .attention-row { display: none; }
+  &[data-cv-iphone] .sidebar-mobile-lead > .space-switcher { max-width: 100%; }
+  &[data-cv-iphone] .sidebar-mobile-lead .space-switcher-btn,
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within) .input-icon:has(input:placeholder-shown) {
+    background: var(--material-pill);
+    backdrop-filter: blur(16px) saturate(135%);
+    border-radius: 24px;
+    box-shadow: inset 0 0 0 0.5px var(--line), 0 2px 8px rgba(0,0,0,.06);
+  }
+  @media (prefers-reduced-transparency: reduce) {
+    &[data-cv-iphone] .layout > .sidebar { --material-pill: var(--surface-raised); }
+  }
+  &[data-cv-iphone] .sidebar-mobile-lead .space-switcher-btn {
+    font-size: 16px;
+    font-weight: 600;
+    padding-inline: 8px 12px;
+    gap: 8px;
+  }
+  &[data-cv-iphone] .sidebar-mobile-lead .space-switcher-btn .space-switcher-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 23%;
+    background: url(/icon.svg) center / contain no-repeat;
+  }
+  &[data-cv-iphone] .space-switcher-icon svg { display: none; }
+  @media (max-width: 360px) {
+    &[data-cv-iphone] .space-switcher-count { display: none; }
+  }
+  &[data-cv-iphone] .space-switcher-caret { color: var(--text-2); }
+  /* Keep the original controlled input. Expand on focus and retain the filter until cleared. */
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within):has(input:placeholder-shown) {
+    position: absolute;
+    top: 2px;
+    right: calc(14px + var(--cv-transfer-space, 0px));
+    width: 44px;
+    padding: 0;
+  }
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within) input:placeholder-shown {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    background: transparent;
+    color: transparent;
+    border: 0;
+  }
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within) input:placeholder-shown::placeholder { color: transparent; }
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within) .input-icon:has(input:placeholder-shown) svg {
+    display: none;
+  }
+  /* Distinguish the local filter from the global search in the dock. */
+  &[data-cv-iphone] .sidebar > .search:not(:focus-within) .input-icon:has(input:placeholder-shown)::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 15px 12px;
+    color: var(--text);
+    background: linear-gradient(currentColor, currentColor) center top / 100% 2px,
+                linear-gradient(currentColor, currentColor) center / 70% 2px,
+                linear-gradient(currentColor, currentColor) center bottom / 40% 2px;
+    background-repeat: no-repeat;
+  }
+  &[data-cv-iphone] .sidebar > .conv-list,
+  &[data-cv-iphone="search"] .search-view {
+    padding-bottom: var(--cv-dock-space, 88px);
+    scroll-padding-bottom: var(--cv-dock-space, 88px);
+  }
+  /* A drag belongs to the inner scroller. Avoid a second bounce from the
+     sidebar or page when the list or message history hits a boundary. */
+  &[data-cv-iphone] .sidebar > .conv-list,
+  &[data-cv-iphone="search"] .search-view,
+  &[data-cv-chat] .conv-body .stream {
+    overscroll-behavior-y: none;
+  }
+  &[data-cv-iphone="search"] .search-view .mobile-back { display: none; }
+  /* A slow swipe across an internal row should not preview the web route. */
+  &[data-cv-iphone] .conv-list a.conv-item {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  /* In a chat SwiftUI already stops at the home indicator or keyboard.
+     The scrolling history, composer and native safe area share one canvas. */
+  &[data-cv-chat] .layout { --safe-bottom: 0px; }
+  &[data-cv-chat] .conversation .stream {
+    padding-bottom: 5px;
+    overflow-x: hidden;
+  }
+  &[data-cv-chat] .stream-inner { min-width: 0; }
+  &[data-cv-chat] .stream-inner > :last-child > .msg:last-child,
+  &[data-cv-chat] .stream-inner > .msg:last-child { margin-bottom: 4px; }
+  &[data-cv-chat] .conversation .composer { padding-block: 5px 2px; }
+  &[data-cv-chat] .composer-box {
+    gap: 2px;
+    padding: 3px 4px;
+    border-radius: 26px;
+  }
+  &[data-cv-chat] .composer-box textarea {
+    font-size: 16px;
+    min-height: 44px;
+    padding: 10px 8px;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    overscroll-behavior-y: none;
+  }
+  &[data-cv-chat] .composer-box textarea:not([rows="1"]) {
+    margin-block: 8px;
+    padding-block: 0;
+    max-height: round(down, clamp(2lh, calc(var(--viewport-height, 100dvh) * .18), 5lh), 1lh);
+  }
+  /* Keep all shortcuts in thumb reach. Multi-line drafts and long action
+     labels get the full width above the buttons on narrow phones. */
+  @media (max-width: 480px) {
+    &[data-cv-chat] .composer-box:has(textarea[rows="1"]):not(:has(.text-send)) {
+      flex-wrap: nowrap;
+    }
+    &[data-cv-chat] .composer-box:not(:has(.text-send)) textarea[rows="1"] {
+      flex: 1 1 0;
+      order: 0;
+      width: auto;
+    }
+  }
+  /* Keep jump, remove and assign on a single line for an ordinary reply.
+     Preserve the full header for multiple sources or extra actions. */
+  @media (min-width: 350px) {
+    &[data-cv-chat] .composer .quote-bar:has(> .quote-chips > .quote-chip:only-child > .quote-chip-rm:nth-child(2)):has(> .quote-bar-head > span.quote-bar-title:first-child + .btn:last-child) {
+      flex-direction: row-reverse;
+      align-items: center;
+      gap: 6px;
+      --cv-quote-heading: none;
+      --cv-quote-width: 42%;
+      --cv-quote-body: 1;
+    }
+    &[data-cv-chat] .quote-bar-head { flex: none; max-width: var(--cv-quote-width, 100%); }
+    &[data-cv-chat] .quote-bar-head .btn { white-space: normal; overflow-wrap: anywhere; }
+    &[data-cv-chat] .quote-bar-head span.quote-bar-title { display: var(--cv-quote-heading, inline-flex); }
+    &[data-cv-chat] .quote-chips { flex: var(--cv-quote-body, initial); min-width: 0; }
+  }
+  &[data-cv-chat] .msg-fold.is-closed {
+    --cv-preview: clamp(132px, calc(var(--viewport-height, 100dvh) * .32), 284px);
+    max-height: var(--cv-preview) !important;
+    max-height: round(down, var(--cv-preview), 1lh) !important;
+  }
+  &[data-cv-chat] .msg-fold-toggle,
+  &[data-cv-chat] .msg-sum-btn { min-height: 44px; }
+  &[data-cv-chat] .msg-fold-bar { padding-top: 0; }
+  &[data-cv-chat] .msg-text { overflow-wrap: anywhere; }
+  &[data-cv-chat] .msg-text pre { max-width: 100%; overflow-x: auto; }
+  &[data-cv-chat] button.scroll-bottom-btn:not(.has-unread):has(> svg) {
+    left: auto;
+    right: 12px;
+    bottom: 8px;
+    transform: none;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    justify-content: center;
+    gap: 0;
+    font-size: 0;
+    border: .5px solid var(--separator);
+    background: color-mix(in srgb, var(--canvas) 84%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
+  }
+  &[data-cv-chat] button.scroll-bottom-btn > svg { width: 19px; height: 19px; }
+  /* The last outgoing message leaves a clear gutter on the left. */
+  &[data-cv-chat] .stream-wrap:has(.stream-inner > :last-child > .msg.outgoing .msg-fold-toggle[aria-expanded=true])
+    button.scroll-bottom-btn:not(.has-unread):has(> svg) { left: 8px; right: auto; }
+  @media (prefers-reduced-transparency: reduce) {
+    &[data-cv-chat] button.scroll-bottom-btn:not(.has-unread):has(> svg) { background: var(--canvas); }
+  }
+  /* Leave the list scrollable behind the dock. Fade only at its lower
+     edge, without clipping hit testing or hiding an entire row. */
+  html:is([data-cv-iphone="chats"], [data-cv-iphone="tasks"]) .sidebar > .conv-list {
+    --edge: var(--cv-dock-space, 88px);
+    mask-image: linear-gradient(to top, transparent, rgba(0,0,0,.08) calc(.40 * var(--edge)),
+      rgba(0,0,0,.32) calc(.74 * var(--edge)), black var(--edge));
+  }
+  /* Landscape has room for five previews above the bar at the default size.
+     Keep text sizes and the row's tap target intact. */
+  @media (orientation: landscape) and (max-height: 500px) {
+    &[data-cv-iphone] .sidebar > .conv-list .conv-item {
+      padding-block: 7.5px;
+      min-height: 44px;
+    }
+  }
+
+  /* My opens a detail directly. Only enhance recognized settings pages.
+     The web app still owns the permitted links, forms and their handlers. */
+  .settings[data-cv-settings] {
+    --cv-base: #f2f2f7;
+    --cv-panel: #fff;
+    --cv-ink: #9b400b;
+    --cv-tint: #f8ede5;
+    background: var(--cv-base);
+  }
+  .settings[data-cv-dark] {
+    --cv-base: #000;
+    --cv-panel: #1c1c1e;
+    --cv-ink: #ffb56e;
+    --cv-tint: #42291b;
+  }
+  .settings[data-cv-settings] > .conv-header {
+    position: relative;
+    height: 48px;
+    padding: 0 12px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .settings[data-cv-settings] > .conv-header h2 > span { display: none; }
+  .settings[data-cv-settings] > .conv-header .header-actions { gap: 0; }
+  .settings[data-cv-settings] > .conv-header :is(h2 > a, .header-actions > a, .header-actions > button) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font-size: 0;
+    gap: 0;
+    box-shadow: none;
+  }
+  .settings[data-cv-settings] > .conv-header :is(h2 > a, .header-actions > a) {
+    background: var(--material-pill);
+    border-radius: 50%;
+    box-shadow: inset 0 0 0 .5px var(--line), 0 2px 7px #00000008;
+  }
+  .settings[data-cv-settings] > .conv-header svg { width: 20px; height: 20px; }
+  .settings[data-cv-settings] > .conv-header h2 > a svg { width: 23px; height: 23px; }
+  .settings[data-cv-settings] .cv-settings-title {
+    display: flex;
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    gap: 7px;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    max-width: calc(100% - 120px);
+    padding: 0;
+    font: inherit;
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
+    color: var(--text);
+    background: none;
+    border: 0;
+    opacity: 1;
+  }
+  .settings[data-cv-team] .cv-settings-title {
+    max-width: calc(100% - 196px);
+    font-size: clamp(14px, 4vw, 17px);
+  }
+  .cv-settings-title:not(:disabled)::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    flex: none;
+    border: solid var(--muted);
+    border-width: 0 1.5px 1.5px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .settings[data-cv-settings] > .settings-body { background: transparent; }
+  .settings[data-cv-settings]:not([data-cv-index]) .settings-tabs,
+  .settings[data-cv-index] .settings-content { display: none; }
+  .settings[data-cv-index] .settings-tabs {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    flex-direction: column;
+    width: 100%;
+    gap: 0;
+    border: 0;
+    padding: 14px 16px 32px;
+    background: none;
+    overflow: hidden auto;
+  }
+  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle) {
+    min-height: 52px;
+    padding: 10px 16px;
+    border-radius: 0;
+    border: 0;
+    box-shadow: inset 0 -.5px var(--separator);
+    font-size: 16px;
+    font-weight: 450;
+    color: var(--text);
+    gap: 12px;
+    white-space: normal;
+    background: var(--cv-panel);
+    flex: none;
+  }
+  .settings[data-cv-index] .settings-tabs > :is(:first-child, .settings-tabs-sep + a, .maintenance-toggle) {
+    border-top-left-radius: 18px;
+    border-top-right-radius: 18px;
+  }
+  .settings[data-cv-index] .settings-tabs > :is(:last-child, :has(+ .settings-tabs-sep), :has(+ .maintenance-toggle)) {
+    border-bottom-left-radius: 18px;
+    border-bottom-right-radius: 18px;
+    box-shadow: none;
+  }
+  .settings[data-cv-index] .settings-tabs .settings-tabs-sep { display: block; margin: 0; height: 16px; background: none; }
+  .settings[data-cv-index] .settings-tabs .maintenance-toggle { margin-top: 16px; }
+  .settings[data-cv-index] .settings-tabs .settings-tab-icon { color: var(--cv-ink); width: 22px; height: 22px; }
+  /* Match the CPU and half-filled circle in My. Keep the people glyph
+     for organizations, and use a person with a badge for administration. */
+  .settings[data-cv-index] .settings-tabs a[href$="/agents"] {
+    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='1.8'%3E%3Crect x='5' y='5' width='14' height='14' rx='3'/%3E%3Cpath d='M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3'/%3E%3C/svg%3E");
+  }
+  .settings[data-cv-index] .settings-tabs a[href$="/appearance"] {
+    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='black' stroke-width='1.8'/%3E%3Cpath d='M12 3a9 9 0 0 0 0 18Z'/%3E%3C/svg%3E");
+  }
+  .settings[data-cv-index] .settings-tabs a[href$="/users"] {
+    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='1.8'%3E%3Ccircle cx='10' cy='7' r='4'/%3E%3Cpath d='M2.5 21a7.5 7.5 0 0 1 12-6M19 13v7m-3.5-3.5h7'/%3E%3C/svg%3E");
+  }
+  .settings[data-cv-index] .settings-tabs a:is([href$="/agents"], [href$="/appearance"], [href$="/users"]) .settings-tab-icon {
+    background: currentColor;
+    mask: var(--cv-icon) center / 17px 17px no-repeat;
+  }
+  .settings[data-cv-index] .settings-tabs[data-cv-space]::before {
+    content: attr(data-cv-space);
+    color: var(--text-2);
+    margin: 0 10px 8px;
+    overflow-wrap: anywhere;
+  }
+  .settings[data-cv-index] .settings-tabs a[data-phone-label] > span:last-child { display: none; }
+  .settings[data-cv-index] .settings-tabs a[data-phone-label]::before {
+    content: attr(data-phone-label);
+    order: 1;
+  }
+  .settings[data-cv-index] .settings-tabs .maintenance-toggle > svg { display: none; }
+  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle)::after {
+    content: "";
+    order: 2;
+    margin-left: auto;
+    width: 7px;
+    height: 7px;
+    border: solid var(--muted);
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(45deg);
+  }
+  .settings[data-cv-index] .settings-tabs .maintenance-toggle[aria-expanded="true"]::after {
+    transform: translateY(-2px) rotate(135deg);
+  }
+  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle):active { background: var(--cv-tint); }
+
+  .settings[data-cv-settings] .settings-content {
+    padding: 14px 16px 32px;
+    overscroll-behavior-y: none;
+  }
+  .settings[data-cv-settings="account"] .settings-content {
+    mask-image: linear-gradient(#000 calc(100% - 15px), transparent);
+  }
+  .settings[data-cv-settings] .settings-content .settings-page-head { margin: 0 0 14px; }
+  .settings[data-cv-settings="account"] .settings-page > .settings-page-head:first-child,
+  .settings:is([data-cv-settings="agents"], [data-cv-settings="appearance"], [data-cv-settings="organizations"],
+    [data-cv-settings="status"], [data-cv-settings="staging"], [data-cv-settings="traces"])
+    .settings-content > * > .settings-page-head:first-child h3 { display: none; }
+  .settings[data-cv-settings="agents"] .settings-page-head > a.btn,
+  .settings[data-cv-settings="tokens"] .settings-page-head > button.primary {
+    min-height: 44px;
+    border: none;
+    box-shadow: none;
+    background: var(--cv-ink);
+    color: var(--cv-panel);
+  }
+  .settings[data-cv-settings="agents"] .org-card > .muted > a,
+  .settings[data-cv-settings="tokens"] .mcp-endpoint .help-inline-link { color: var(--cv-ink); }
+  .settings:is([data-cv-settings="appearance"], [data-cv-settings="staging"], [data-cv-settings="traces"])
+    .settings-page-head .settings-head-title > .help-btn[aria-label] {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    padding-inline: 8px;
+    border-radius: 12px;
+    color: var(--cv-ink);
+    font-size: 14px;
+  }
+  .settings:is([data-cv-settings="appearance"], [data-cv-settings="staging"], [data-cv-settings="traces"])
+    .settings-page-head .settings-head-title > .help-btn[aria-label]::after { content: attr(aria-label); }
+  .settings[data-cv-settings="appearance"] .settings-content .settings-page-head { margin: -8px 0 6px; }
+  .settings[data-cv-settings="tokens"] .settings-page-head .settings-head-title h3 {
+    color: var(--text-2);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .settings[data-cv-settings] .settings-content :is(.settings-group, .account-usage, .local-cache-card, .org-card) {
+    border: none;
+    border-radius: 18px;
+    box-shadow: none;
+    background: var(--cv-panel);
+  }
+  .settings[data-cv-settings] .settings-content .settings-group-title {
+    margin: 20px 10px 7px;
+    font-size: 13px;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+  .settings[data-cv-settings="account"] .account-usage {
+    display: flex;
+    flex-direction: column;
+    padding: 0 16px 18px;
+  }
+  .settings[data-cv-settings="account"] .account-profile-row {
+    order: -1;
+    margin: 0;
+    padding: 18px 0;
+    border-bottom: .5px solid var(--separator);
+    gap: 12px;
+  }
+  .settings[data-cv-settings] .account-profile-meta {
+    flex-flow: row wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 10px;
+  }
+  .settings[data-cv-settings] .account-usage-owner { flex-direction: column; align-items: start; gap: 1px; min-width: 0; }
+  .settings[data-cv-settings] .account-usage-owner bdi { font-size: 17px; font-weight: 600; max-width: 100%; }
+  .settings[data-cv-settings] .account-usage-owner .tag {
+    color: var(--muted);
+    border: 0;
+    padding: 0;
+    background: none;
+    font-size: 13px;
+  }
+  .settings[data-cv-settings] .account-avatar-actions .btn {
+    min-height: 44px;
+    border: 0;
+    color: var(--cv-ink);
+    font-weight: 550;
+    padding-inline: 13px;
+    background: var(--cv-tint);
+  }
+  .settings[data-cv-settings] .account-avatar-actions .btn.ghost { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); }
+  .settings[data-cv-settings] .account-usage-heading { align-items: center; margin-top: 5px; }
+  .settings[data-cv-settings] .account-usage-heading h3 { font-size: 15px; font-weight: 550; }
+  .settings[data-cv-settings] .account-usage-heading a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    font-size: 14px;
+    color: var(--cv-ink);
+  }
+  .settings[data-cv-settings] .account-usage-stats { margin: 6px 0 18px; gap: 0; }
+  .settings[data-cv-settings] .account-usage-stats > div {
+    display: flex;
+    flex: 1 1 0;
+    min-width: 0;
+    flex-direction: column-reverse;
+    align-items: center;
+    text-align: center;
+    padding: 0 4px;
+    background: none;
+    border-radius: 0;
+  }
+  .settings[data-cv-settings] .account-usage-stats > div + div { border-left: .5px solid var(--separator); }
+  .settings[data-cv-settings] .account-usage-stats dd {
+    font-size: clamp(16px, 4.8vw, 19px);
+    margin: 0;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .settings[data-cv-settings] .account-quota-meter:not(.over) { --account-quota-fill: var(--cv-ink); }
+  .settings[data-cv-settings] .settings-row-title { font-size: 16px; font-weight: 400; }
+
+  /* Only hide the fallback after the app has opted into a native bar. */
+  .settings[data-cv-native] > .conv-header { display: none; }
+  .settings[data-cv-native] .account-profile-row { position: relative; }
+  .settings[data-cv-native] .cv-pick-photo {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 52px;
+    height: 52px;
+    padding: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 50%;
+  }
+  .settings[data-cv-native] .cv-pick-photo::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    bottom: -2px;
+    background: #9b400b center / 15px no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' stroke='white' stroke-width='2' fill='none'%3E%3Cpath d='M3 6h4l2-3h6l2 3h4q2 0 2 2v11q0 2-2 2H3q-2 0-2-2V8q0-2 2-2Z'/%3E%3Ccircle cx='12' cy='13' r='4'/%3E%3C/svg%3E");
+    width: 22px;
+    height: 22px;
+    border: 2px solid var(--cv-panel);
+    border-radius: 50%;
+  }
+  .settings[data-cv-native] .cv-pick-photo:active { background: #0002; }
+  .settings[data-cv-native] .settings-tabs :is(a, .maintenance-toggle),
+  .settings[data-cv-native] .settings-row-title,
+  .settings[data-cv-native] .account-usage-owner bdi {
+    font: -apple-system-body;
+    overflow-wrap: anywhere;
+  }
+  .settings[data-cv-native] .account-usage-owner bdi { font-weight: 600; }
+  .settings[data-cv-native] .settings-tabs a::after { flex-shrink: 0; }
+
+  /* The message's original menu trigger remains in the visible portion of a
+     long bubble. WebKit's own text-selection controls are available on demand. */
+  &[data-cv-chat] .stream .msg[data-cv-anchor] > .msg-actions {
+    top: var(--cv-anchor) !important;
+    bottom: auto !important;
+    translate: none !important;
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* Set this before touch-down. Changing selection policy while the finger is
+     held lets WebKit move its selection handles to the composer underneath. */
+  &[data-cv-chat] .stream .msg:has(> .msg-actions .menu-btn) > .bubble:not(.editing,.forward-bubble,.req-brief-bubble,[data-cv-select]) {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  &[data-cv-chat] .bubble :is(a,pre,code,table),
+  &[data-cv-chat] .bubble[data-cv-select] .msg-text {
+    -webkit-touch-callout: default;
+    -webkit-user-select: text;
+    user-select: text;
+  }
+  &[data-cv-chat] .msg[data-cv-anchor] > .bubble {
+    box-shadow: inset 0 0 0 100vmax rgba(89,153,241,.13);
+  }
+  &[data-cv-chat] .msg[data-cv-anchor] .msg-fold.is-closed::after {
+    background: linear-gradient(transparent, color-mix(in srgb, var(--canvas) 87%, #5999f1));
+  }
+  &[data-cv-chat] .msg > .bubble:not(.editing,[data-cv-select],.forward-bubble,.req-brief-bubble,:has(pre,code,table,video,audio,img,canvas)),
+  &[data-cv-chat] .msg > .bubble:not(.editing,[data-cv-select],.forward-bubble,.req-brief-bubble)
+    .msg-text a.msg-link,
+  &[data-cv-chat] .msg:not(.selecting) > .thumbs .thumb-wrap > button.thumb {
+    touch-action: pan-y pinch-zoom;
+  }
+}

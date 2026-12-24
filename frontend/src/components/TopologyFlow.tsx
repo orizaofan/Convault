@@ -800,7 +800,7 @@ export default function TopologyFlow({
                         resultState === "confirmed" ? <span className="tag ok">{tr("已确认")}</span> :
                         resultState === "needs_refresh" ? <span className="tag warn">{tr("需更新")}</span> :
                         resultState === "pending_confirmation" ? <span className="tag">{tr("待确认")}</span> :
-                        primaryBranch && <PhaseChip w={primaryBranch} />
+                        primaryBranch && <PhaseChip w={primaryBranch} readOnly={readOnly} />
                       )}
                     </div>
 
@@ -830,7 +830,7 @@ export default function TopologyFlow({
                             <span className="topo-branch-name" title={b.executor?.name ?? undefined}>
                               {b.executor?.name ?? tr("未指定执行者")}
                             </span>
-                            <PhaseChip w={b} />
+                            <PhaseChip w={b} readOnly={readOnly} />
                           </button>
                         ))}
                       </div>

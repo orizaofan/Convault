@@ -65,12 +65,20 @@ h11==0.16.0
     # via
     #   httpcore2
     #   uvicorn
+h2==4.3.0
+    # via httpx2
+hpack==4.1.0
+    # via h2
 httpcore2==2.16.0
     # via httpx2
 httptools==0.9.0
     # via uvicorn
 httpx2==2.16.0
-    # via mcp
+    # via
+    #   convault (pyproject.toml)
+    #   mcp
+hyperframe==6.1.0
+    # via h2
 idna==3.20
     # via
     #   anyio
@@ -147,7 +155,9 @@ pydantic-core==2.50.1
 pydantic-settings==2.16.2
     # via convault (pyproject.toml)
 pyjwt==2.15.1
-    # via mcp
+    # via
+    #   convault (pyproject.toml)
+    #   mcp
 pypdfium2==5.14.0
     # via convault (pyproject.toml)
 python-dateutil==2.9.0.post0

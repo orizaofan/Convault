@@ -36,6 +36,7 @@ export interface SpaceMemberItem {
 }
 
 export interface SpaceInviteItem {
+  include_signup?: boolean;
   offered_agent_count?: number;
   pending_agent_count?: number;
   id: string;
@@ -58,6 +59,7 @@ export interface SpaceDetail extends SpaceSummary {
 }
 
 export interface SpaceInvitePreview {
+  include_signup?: boolean;
   space_id: number;
   space_kind?: SpaceKind;
   space_name: string;
@@ -303,6 +305,7 @@ export type RevisionVersion =
       based_on_older?: boolean;
     };
 export interface RevisionFamily {
+  conversation_id?: string;
   attachment_id: string;
   linked: boolean;
   versions: RevisionVersion[];
@@ -330,7 +333,18 @@ export interface MessageSource {
   provider_metadata?: Record<string, any> | null;
 }
 
+export type MentionMember = Pick<SpaceMemberItem, "user_id" | "username">;
+export interface MemberNotice {
+  id: string;
+  conversation_id: string;
+  seq: number;
+  author_name: string;
+  title: string;
+  count: number;
+}
+
 export interface QuotedPreview {
+  edited_at?: string | null;
   message_id: string;
   seq?: number;
   speaker?: string;
@@ -341,7 +355,9 @@ export interface QuotedPreview {
 }
 
 export interface Message {
+  board_snapshot?: { version: number; ids: string[] };
   id: string;
+  client_message_id?: string | null;
   conversation_id: string;
   seq: number;
   text: string;
@@ -353,15 +369,31 @@ export interface Message {
   pinned_at?: string | null;
   edited_at?: string | null; // the web admin corrected the text; source still names the author
   text_revision?: number;
-  work?: { work_item_id: string; kind: WorkEntryKind; material_ids: string[]; run_id: string | null; details?: string | null; round?: number | null; answers_question_id?: string; expires_at?: string | null; risk_signals?: RiskSignal[] } | null;
+  work?: { work_item_id: string; kind: WorkEntryKind; changes?: string; collection_warning?: string; material_ids: string[]; run_id: string | null; details?: string | null; round?: number | null; answers_question_id?: string; expires_at?: string | null; risk_signals?: RiskSignal[] } | null;
   risk_signals?: RiskSignal[];
   forward?: ForwardCard | null;
   requirement_brief?: RequirementBrief | null;
   reply_to_message_id?: string | null;
   reply_to?: QuotedPreview | null;
   quoted?: QuotedPreview[];
+  mentioned_members?: MentionMember[];
+  mention_pending?: boolean;
   summary?: { text: string; at: string | null; by_name: string | null; by_token_id: string | null } | null;
   summary_requested_at?: string | null;
+  previous_correction?: Message["correction_check"];
+  correction_check?: {
+    state: "pending" | "done";
+    more: boolean;
+    impact?: string;
+    decision?: string;
+    findings?: {
+      seq: number;
+      status: "changed" | "unchanged" | "uncertain";
+      reason: string;
+      original?: string;
+      draft?: string;
+    }[];
+  } | null;
 }
 
 export type RequirementBriefStatus = "drafting" | "draft" | "pending_confirmation" | "changes_requested" | "locked";
@@ -461,6 +493,8 @@ export interface RequirementBriefCandidates {
 
 /** A forwarded-records card (services/forwards.py view): a snapshot, reference material only. */
 export interface ForwardCard {
+  collection?: boolean;
+  previous?: boolean;
   scope: "same_conversation" | "shared_copy";
   source_conversation_id?: string;
   forwarded_at: string;
@@ -469,6 +503,7 @@ export interface ForwardCard {
     seq: number;
     erased?: boolean;
     source_message_id?: string;
+    source_conversation_id?: string;
     speaker?: { kind: string; name: string; original_author?: string };
     at?: string;
     text?: string;
@@ -505,6 +540,7 @@ export interface RiskRuleDescriptor {
 
 export interface AgentParticipationPolicy {
   dispatch_mode: AgentDispatchMode;
+  workspace_role?: string;
   disabled_rules: string[];
   extensions?: Record<string, unknown>;
 }
@@ -528,10 +564,11 @@ export interface TransferSummary {
   };
 }
 
-export type WorkRead = (items: WorkSummary[], requestedAt: number, source?: "continue" | { conversationId: string }) => void;
+export type WorkRead = (items: WorkSummary[], requestedAt: number, source?: "continue" | { conversationId: string }, membership?: string[]) => void;
 export type WorkCache = Record<string, { item: WorkSummary; requestedAt: number }>;
 
 export interface WorkSummary {
+  grouped_results?: { work_item_id: string; title: string }[];
   dispatch?: { branch_ids: string[]; planner_id: string | null };
   parallel_group_id?: string | null;
   work_item_id: string;
@@ -591,6 +628,9 @@ export interface WorkPhase {
   executor_last_poll_at?: string | null;
   executor_last_seen_at?: string | null;
   executor_wake?: "webhook" | null;
+  wake_receipt?: { ok: boolean; at: string };
+  claimed_at?: string;
+  attempt?: number;
   question_expires_at?: string | null;
 }
 export interface WorkExcerpt {
@@ -602,7 +642,10 @@ export interface WorkExcerpt {
 }
 export type WorkAction = "answer" | "approve_execution" | "continue_additions" | "open_result" | "continue" | "follow" | "change_executor" | "assign_executor" | "setup_executor";
 export interface ContinueSection {
-  key: "needs_you" | "new_results" | "additions" | "in_motion" | "recent";
+  total?: number;
+  page?: number;
+  page_size?: number;
+  key: "needs_you" | "approvals" | "reviews" | "new_results" | "additions" | "in_motion" | "recent";
   items: WorkSummary[];
 }
 
@@ -946,6 +989,7 @@ export interface FileItem extends Attachment {
 }
 
 export interface Conversation {
+  can_check_correction?: boolean;
   id: string;
   title: string;
   created_at: string;
@@ -992,6 +1036,7 @@ export interface AppConfig {
   storage_quota_bytes: number;
   max_attachments_per_message: number;
   max_message_chars: number;
+  coordinated_attachments?: boolean;
   export_ttl_hours: number;
   public_base_url: string;
   mcp_url: string;
@@ -1065,7 +1110,14 @@ export interface ApiToken {
 export type SearchType = "conversation" | "description" | "message" | "attachment" | "content";
 
 /** One search hit. excerpt_parts is [text, is_match][], rendered as text only (never as HTML). */
+export interface Conclusion {
+  title: string;
+  state: "adopted" | "recorded" | "changed" | "previous" | "draft" | "revision";
+  at?: string;
+  by?: string;
+}
 export interface SearchResult {
+  conclusion?: Conclusion;
   type: SearchType;
   conversation_id: string;
   conversation_title: string;
@@ -1099,6 +1151,7 @@ export interface SearchPage {
 
 /** A token as offered by the agent panel's 授权给智能体 (GET /api/conversations/{id}/agent-access). */
 export interface HandoffToken {
+  owner_user_id?: number;
   profile?: AgentBio;
   id: string;
   name: string;
@@ -1240,7 +1293,7 @@ export const url = (path: string, spaceId: number | null = activeSpaceId) => {
 /** The temporary design-preview build (synthetic data behind the production site). */
 export const DESIGN_PREVIEW = import.meta.env.VITE_DESIGN_PREVIEW === "1";
 
-function csrf(): string {
+export function csrf(): string {
   // "__Host-cv_csrf" over HTTPS, "cv_csrf" on plain-HTTP development setups.
   const m = document.cookie.match(/(?:^|;\s*)__Host-cv_csrf=([^;]+)/) ?? document.cookie.match(/(?:^|;\s*)cv_csrf=([^;]+)/);
   return m ? decodeURIComponent(m[1]) : "";
@@ -1275,7 +1328,13 @@ export function isSessionExpired(status: number, data: { detail?: unknown } | nu
   return status === 401 && data?.detail === "Authentication required";
 }
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown, options: { spaceId?: number | null } = {}): Promise<T> {
+// A lost or truncated response does not tell us whether the server committed a write.
+export function receiptUnknown(error: unknown) {
+  return error instanceof ApiError && (error.status === 0 || error.status === 408 ||
+    error.status >= 500 || (error.status >= 200 && error.status < 300));
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, options: { spaceId?: number | null; timeoutMs?: number } = {}): Promise<T> {
   const spaceId = options.spaceId !== undefined ? options.spaceId : activeSpaceId;
   const uid = getStorageUserId();
   const headers: Record<string, string> = { "X-CSRF-Token": csrf() };
@@ -1285,6 +1344,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   let r: Response;
   try {
     r = await fetch(url(path, spaceId), {
+      signal: options.timeoutMs && AbortSignal.timeout ? AbortSignal.timeout(options.timeoutMs) : undefined,
       method,
       headers,
       credentials: "same-origin",
@@ -1295,7 +1355,9 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   }
   noteBuild(r);
   const retryAfter = r.status === 429 ? Math.max(1, Math.min(Number(r.headers.get("Retry-After")) || 2, 86400)) : 0;
-  const text = await r.text();
+  const text = await r.text().catch(() => {
+    throw new ApiError(0, tr("无法连接到服务器，请检查网络后重试。"));
+  });
   if ((r.status === 401 || path === "/api/auth/logout") && !r.headers.get("Content-Type")?.toLowerCase().includes("application/json")) {
     throw new ApiError(r.status, tr("服务器暂时没有正常响应（HTTP {status}），请稍后重试。", { status: r.status }));
   }
@@ -1378,6 +1440,15 @@ interface UploadSession {
 // again (after a network failure or a page reload) continues where the server left off.
 const RESUME_PREFIX = "convault.upload.";
 const resumeKey = (conversationId: string, f: File) => `${scopedPrefix(RESUME_PREFIX)}${conversationId}:${f.name}:${f.size}:${f.lastModified}`;
+// A composer entry can outlive a page, and identical files can be queued for
+// different messages at the same time. Only that entry may resume its session.
+const pendingResumeKey = (conversationId: string, entry: string) =>
+  `${scopedPrefix(RESUME_PREFIX)}${conversationId}:pending:${entry}`;
+
+export function forgetPendingUpload(conversationId: string, entry: string) {
+  store(pendingResumeKey(conversationId, entry), null);
+}
+
 function store(key: string, value: string | null) {
   try {
     if (value === null) localStorage.removeItem(key);
@@ -1413,6 +1484,7 @@ export function uploadFile(
   file: File,
   onProgress: (loaded: number, total: number) => void,
   chunkBytes = 8 * 1024 * 1024,
+  pending?: { key: string; migrateLegacy?: boolean },
 ): UploadHandle {
   let xhr: XMLHttpRequest | null = null;
   let stopped = false;
@@ -1422,8 +1494,19 @@ export function uploadFile(
   const uid = getStorageUserId();
   const spaceId = activeSpaceId;
   const uploadApi = <T = unknown>(method: string, path: string, body?: unknown) => api<T>(method, path, body, { spaceId });
-  const key = resumeKey(conversationId, file);
+  const key = pending ? pendingResumeKey(conversationId, pending.key) : resumeKey(conversationId, file);
+  if (pending?.migrateLegacy && !stored(key)) {
+    const legacy = resumeKey(conversationId, file);
+    const session = stored(legacy);
+    if (session) {
+      store(key, session);
+      if (stored(key) === session) store(legacy, null);
+    }
+  }
   const paused = () => new ApiError(-1, tr("已暂停"));
+  const validOffset = (n: unknown): n is number =>
+    typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= file.size;
+  const missingProgress = () => new ApiError(0, tr("暂时无法确认上传进度，请重试。"));
 
   function putChunk(id: string, offset: number, buf: Uint8Array, sha: string | null): Promise<UploadSession> {
     return new Promise((resolve, reject) => {
@@ -1442,8 +1525,12 @@ export function uploadFile(
         } catch {
           /* non-JSON (e.g. a proxy error page) */
         }
-        if (x.status === 200) resolve(data as UploadSession);
-        else {
+        if (x.status === 200) {
+          // A truncated 200 may still mean the chunk was committed. Reconcile
+          // against the session before advancing or sending the bytes again.
+          if (data?.received_bytes === offset + buf.byteLength) resolve(data);
+          else reject(missingProgress());
+        } else {
           if (isSessionExpired(x.status, data) && x.getResponseHeader("Content-Type")?.toLowerCase().includes("application/json") && uid === getStorageUserId()) onUnauthorized();
           reject(new ApiError(x.status, (typeof data?.detail === "string" && localizeServerText(data.detail)) || tr("上传失败 (HTTP {status})", { status: x.status }), data));
         }
@@ -1461,8 +1548,11 @@ export function uploadFile(
       if (saved) {
         try {
           s = await uploadApi<UploadSession>("GET", `/api/upload-sessions/${saved}`);
+          if (s?.upload_id !== saved || !s.status || !validOffset(s.received_bytes)) throw missingProgress();
           if (s.status !== "pending" && s.status !== "ready") s = null;
-        } catch {
+        } catch (error) {
+          // A failed lookup may be the only link to an already completed upload.
+          if (!(error instanceof ApiError) || ![404, 410].includes(error.status)) throw error;
           s = null;
         }
       }
@@ -1476,6 +1566,7 @@ export function uploadFile(
           size_bytes: file.size,
           mime_type: file.type || null,
         });
+        if (!s?.upload_id || !validOffset(s.received_bytes)) throw missingProgress();
         if (stopped) {
           if (cancelled) uploadApi("DELETE", `/api/upload-sessions/${s.upload_id}`).catch(() => {});
           else if (getStorageUserId() != null) store(key, s.upload_id);
@@ -1507,7 +1598,8 @@ export function uploadFile(
         } catch (e) {
           const err = e as ApiError;
           if (stopped || err.status === -1) throw paused();
-          if (err.status === 409 && typeof err.data?.received_bytes === "number") {
+          if (err.status === 409 && validOffset(err.data?.received_bytes)) {
+            if (err.data.received_bytes > offset) failures = 0;
             offset = err.data.received_bytes; // continue where the server is
             hasher.advance(offset);
             onProgress(offset, file.size);
@@ -1516,12 +1608,19 @@ export function uploadFile(
             await sleep(Math.min(30000, 1000 * 2 ** (failures - 1)));
             if (stopped) throw paused();
             try {
-              offset = (await uploadApi<UploadSession>("GET", `/api/upload-sessions/${id}`)).received_bytes;
-              hasher.advance(offset);
+              const state = await uploadApi<UploadSession>("GET", `/api/upload-sessions/${id}`);
+              if (state?.upload_id === id && validOffset(state.received_bytes)) {
+                // A lost acknowledgement is not a failed chunk once its bytes are confirmed.
+                if (state.received_bytes > offset) failures = 0;
+                offset = state.received_bytes;
+                hasher.advance(offset);
+                onProgress(offset, file.size);
+              }
             } catch {
               /* still offline; the next attempt retries */
             }
           } else {
+            if (RETRIABLE(err.status)) throw missingProgress();
             throw new ApiError(err.status, tr("{message}（已上传 {offset} 字节，可点重试继续）", { message: err.message, offset }));
           }
         }
@@ -1536,12 +1635,24 @@ export function uploadFile(
         throw new ApiError(0, tr("无法校验这个文件（{offset} 字节已上传），可点重试继续。", { offset }));
       }
       if (stopped) throw paused();
-      const done = await uploadApi<UploadSession>("POST", `/api/upload-sessions/${id}/complete`, { sha256 });
+      const complete = async () => {
+        const result = await api<UploadSession>("POST", `/api/upload-sessions/${id}/complete`, { sha256 }, { spaceId, timeoutMs: 60000 });
+        if (!result?.attachment?.id) throw new ApiError(500, tr("上传完成但没有返回附件"));
+        return result.attachment;
+      };
+      let attachment: Attachment;
+      try {
+        attachment = await complete();
+      } catch (error) {
+        if (stopped) throw paused();
+        if (getStorageUserId() !== uid || !receiptUnknown(error) || !navigator.onLine) throw error;
+        // Finalization on the same upload ID verifies the hash and returns the same attachment.
+        attachment = await complete();
+      }
       if (stopped) throw paused();
       store(key, null);
       onProgress(file.size, file.size);
-      if (!done.attachment) throw new ApiError(500, tr("上传完成但没有返回附件"));
-      return done.attachment;
+      return attachment;
     } finally {
       hasher?.close(paused());
     }

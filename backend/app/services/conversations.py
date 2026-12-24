@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, raiseload
 from .. import clock
 from ..events import publish_event
 from ..models import ApiToken, Attachment, Conversation, Message
+from .boards import BoardSnapshot
 
 
 class NotFound(Exception):
@@ -353,19 +354,25 @@ def _quote_preview_entry(m: Message, token_names: dict[str, str]) -> dict[str, A
         "excerpt": text_preview(m.text, 120),
         "attachment_count": len(m.attachments),
         "deleted": False,
+        "edited_at": iso(m.edited_at),
     }
 
 
+def _references(m: Message):
+    yield from m.reference_message_ids or ()
+    if m.work and isinstance(m.work.get("refs"), list):
+        for ref in m.work["refs"]:
+            if isinstance(ref, dict) and ref.get("type") == "message" and isinstance(ref.get("id"), str):
+                yield ref["id"]
+
+
 def preload_quotes(db: Session, conversation_id: str, rows: list[Message]) -> dict[str, dict[str, Any]]:
-    """Batch-load previews for all reply_to_message_id and work.refs message IDs in `rows`."""
+    """Batch-load previews for primary replies, additional chat references and work.refs in `rows`."""
     ref_ids: set[str] = set()
     for m in rows:
         if m.reply_to_message_id:
             ref_ids.add(m.reply_to_message_id)
-        if m.work and isinstance(m.work.get("refs"), list):
-            for r in m.work["refs"]:
-                if isinstance(r, dict) and r.get("type") == "message" and isinstance(r.get("id"), str):
-                    ref_ids.add(r["id"])
+        ref_ids.update(_references(m))
     if not ref_ids:
         return {}
     found = list(
@@ -388,6 +395,8 @@ def preload_quotes(db: Session, conversation_id: str, rows: list[Message]) -> di
 def message_dict(
     m: Message,
     *,
+    collection_sources: bool = False,
+    include_correction: bool = False,
     preloaded_quotes: dict[str, dict[str, Any]] | None = None,
     author_avatars: dict[int, str] | None = None,
     im_senders: dict[str, dict[str, Any]] | None = None,
@@ -419,13 +428,10 @@ def message_dict(
     if reply_to:
         quoted_list.append(reply_to)
         seen_q.add(reply_to["message_id"])
-    if m.work and isinstance(m.work.get("refs"), list):
-        for r in m.work["refs"]:
-            if isinstance(r, dict) and r.get("type") == "message" and isinstance(r.get("id"), str):
-                rid = r["id"]
-                if rid not in seen_q:
-                    seen_q.add(rid)
-                    quoted_list.append((quotes or {}).get(rid) or {"message_id": rid, "deleted": True})
+    for rid in _references(m):
+        if rid not in seen_q:
+            seen_q.add(rid)
+            quoted_list.append((quotes or {}).get(rid) or {"message_id": rid, "deleted": True})
     out: dict[str, Any] = {
         "id": m.id,
         "conversation_id": m.conversation_id,
@@ -443,7 +449,7 @@ def message_dict(
         "edited_at": iso(m.edited_at),
         "text_revision": m.text_revision,
         "work": work_tag(m),
-        "forward": _forward_view(m),
+        "forward": _forward_view(m, collection_sources),
         "requirement_brief": m.requirement_brief,
         "reply_to_message_id": m.reply_to_message_id,
         "reply_to": reply_to,
@@ -457,19 +463,30 @@ def message_dict(
         **({"risk_signals": (m.provider_metadata or {}).get("risk_signals")}
            if (m.provider_metadata or {}).get("risk_signals") else {}),
     }
+    if m.source_kind == "web" and m.attachments and (m.provider_metadata or {}).get("board_snapshot"):
+        out["board_snapshot"] = m.provider_metadata["board_snapshot"]
+    if m.mentioned_members:
+        out["mentioned_members"] = m.mentioned_members
+    if include_correction and m.correction_check:
+        from .corrections import public_view
+        out["correction_check"] = public_view(m.correction_check)
+        if m.correction_check["state"] == "held":
+            # Still belongs to the original message. Never present it as current,
+            # or expose the internal token, scope, basis or check id.
+            out["previous_correction"] = public_view({**m.correction_check, "state": "done"})
     if quoted_list:
         out["quoted"] = quoted_list
     return out
 
 
-def _forward_view(m: Message) -> dict[str, Any] | None:
+def _forward_view(m: Message, collection_sources: bool) -> dict[str, Any] | None:
     if not m.forward:
         return None
     from sqlalchemy.orm import object_session
 
     from .forwards import view
 
-    return view(object_session(m), m)
+    return view(object_session(m), m, collection_sources=collection_sources)
 
 
 def work_tag(m: Message) -> dict[str, Any] | None:
@@ -479,6 +496,7 @@ def work_tag(m: Message) -> dict[str, Any] | None:
     w = m.work or {}
     return {"work_item_id": m.work_item_id, "kind": w.get("kind"), "material_ids": [r["id"] for r in w.get("refs", [])],
             "run_id": w.get("run_id"), "details": w.get("details"), "round": w.get("round"),
+            **{k: w[k] for k in ("changes", "collection_warning") if w.get(k)},
             **({"answers_question_id": w["answers_question_id"]} if w.get("answers_question_id") else {}),
             **({"expires_at": w["expires_at"]} if w.get("expires_at") else {}),
             **({"risk_signals": w["risk_signals"]} if w.get("risk_signals") else {})}
@@ -602,6 +620,7 @@ def edit_message(
     base_revision: int,
     *,
     max_chars: int = 100_000,
+    check_correction: bool | None = None,
     actor_user_id: int | None = None,
     can_moderate: bool = True,
 ) -> Message:
@@ -644,12 +663,22 @@ def edit_message(
     db.execute(update(ExportItem).where(ExportItem.message_id == m.id, ExportItem.text.is_(None))
                .values(text=m.text, edited_at=m.edited_at))
     m.text = text
+    # Only an edit of the live correction may reuse its original citation.
+    current = m.correction_check or {}
+    source_id = current.get("source") if current.get("state") in ("pending", "done") else None
     record_text_change(db, m)
+    if m.reply_to_message_id and m.source_kind == "web":
+        from ..security.permissions import in_shared_space
+        from .corrections import consider
+        if not in_shared_space():
+            consider(db, m, requested=check_correction, edited_source_id=source_id)
     return m
 
 
 def record_text_change(db: Session, m: Message) -> None:
     """Advance the revision visible to sync, invalidate the old summary and notify readers."""
+    from .corrections import invalidate
+    invalidate(db, m)
     m.edited_at = clock.now()
     m.text_revision += 1
     m.summary = None
@@ -658,6 +687,10 @@ def record_text_change(db: Session, m: Message) -> None:
     m.summary_by_token_id = None
     m.summary_by_name = None
     m.summary_requested_at = None
+    if m.work and ("changes" in m.work or "collection_warning" in m.work):
+        # A condensed result only describes the revision that produced it.
+        m.work = {k: v for k, v in m.work.items() if k != "changes" and
+                  (k != "collection_warning" or m.text.startswith(v))}
     db.flush()
     publish_event(db, "message", m.conversation_id, seq=m.seq, action="edited")
 
@@ -783,8 +816,11 @@ def post_message(
     *,
     client_message_id: str | None = None,
     reply_to_message_id: str | None = None,
+    reference_message_ids: list[str] | None = None,
+    mention_user_ids: list[int] | None = None,
     mention_token_ids: list[str] | None = None,
     provenance: Provenance | None = None,
+    board_snapshot: BoardSnapshot | None = None,
     author_user_id: int | None = None,
     author_name: str | None = None,
     created_by_token_id: str | None = None,
@@ -817,6 +853,11 @@ def post_message(
             )
         )
         if existing is not None:
+            if board_snapshot and (existing.author_user_id != author_user_id or
+                                   [a.id for a in existing.attachments] != attachment_ids or
+                                   existing.text != text or (existing.provider_metadata or {}).get("board_snapshot") !=
+                                   {"version": board_snapshot.version, "ids": list(board_snapshot.revisions)}):
+                raise Invalid("白板消息已变化 / Snapshot request changed")
             return existing, False
 
     atts: list[Attachment] = []
@@ -833,10 +874,26 @@ def post_message(
                 raise Invalid(f"attachment {aid} is already attached to a message")
             atts.append(a)
 
+    if board_snapshot:
+        if conv.archived_at or not client_message_id:
+            raise Invalid("白板不可写或缺少消息编号 / Board read-only or missing message ID")
+        if len(atts) != 1 or atts[0].detected_mime != "image/png" or atts[0].preview_status != "ready":
+            raise Invalid("需要一张白板图片 / Expected one PNG board snapshot")
+        prov = Provenance(provider_metadata={"board_snapshot": board_snapshot.reference(db, conversation_id)})
+
+    references = list(dict.fromkeys(r for r in reference_message_ids or () if r != reply_to_message_id))
+    if references and (not reply_to_message_id or len(references) > 19):
+        raise Invalid("请指定主回复，最多引用 20 条消息 / Invalid reply references")
     if reply_to_message_id:
-        replied = db.get(Message, reply_to_message_id)
-        if replied is None or replied.conversation_id != conversation_id:
-            raise Invalid("replied message not found in this conversation")
+        ids = [reply_to_message_id, *references]
+        found_ids = set(db.scalars(select(Message.id).where(
+            Message.conversation_id == conversation_id, Message.id.in_(ids))))
+        if len(found_ids) != len(ids):
+            raise Invalid("引用的消息已不可用，请检查引用 / Referenced message unavailable in this conversation")
+    members = []
+    if mention_user_ids:
+        from . import member_mentions
+        members = member_mentions.resolve(db, author_user_id, mention_user_ids, conv)
 
     now = clock.now()
     if author_user_id is None and prov.source_kind == "web":
@@ -855,6 +912,8 @@ def post_message(
         created_at=now,
         client_message_id=client_message_id,
         reply_to_message_id=reply_to_message_id,
+        reference_message_ids=references,
+        mentioned_members=members,
         source_kind=prov.source_kind,
         provider=prov.provider,
         connection_id=prov.connection_id,
@@ -871,6 +930,9 @@ def post_message(
     )
     db.add(msg)
     db.flush()
+    if members:
+        from ..models import PendingMention
+        db.add_all(PendingMention(user_id=m["user_id"], message_id=msg.id) for m in members)
     for pos, a in enumerate(atts):
         a.message_id = msg.id
         a.status = "bound"
@@ -887,7 +949,7 @@ def post_message(
 
         idx_svc.auto_queue_bound(db, get_settings(), conv.id, atts)
     db.refresh(msg, ["attachments"])
-    publish_event(db, "message", conv.id, seq=msg.seq, action="posted")
+    publish_event(db, "message", conv.id, seq=msg.seq, action="posted", work_item_id=work_item_id)
     if mention_token_ids:
         from .attention import mention, author_token
         mention(db, conv.id, msg.id, mention_token_ids, author=author_token(msg))
@@ -903,9 +965,15 @@ def list_messages(
     limit: int = 50,
 ) -> tuple[list[Message], bool]:
     """Chronological page. With before_seq: the newest `limit` messages older than it."""
-    get_conversation(db, conversation_id)
+    return message_page(db, get_conversation(db, conversation_id),
+                        after_seq=after_seq, before_seq=before_seq, limit=limit)
+
+
+def message_page(db: Session, conversation: Conversation, *, after_seq: int | None,
+                 before_seq: int | None, limit: int) -> tuple[list[Message], bool]:
+    """Read a page for a conversation already loaded in the caller's visibility scope."""
     limit = max(1, min(limit, 500))
-    stmt = select(Message).where(Message.conversation_id == conversation_id)
+    stmt = select(Message).where(Message.conversation_id == conversation.id)
     if before_seq is not None:
         stmt = stmt.where(Message.seq < before_seq)
         if after_seq is not None:

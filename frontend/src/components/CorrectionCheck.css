@@ -1,0 +1,25 @@
+:is(.correction-note, .correction-history) {
+  max-width: 100%;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  margin-top: 3px;
+}
+:is(.correction-note, .correction-history) summary { cursor: pointer; padding: 7px 0; color: var(--text-2); }
+:is(.correction-note, .correction-history) summary:hover { color: var(--accent-text); }
+:is(.correction-note, .correction-history) details[open] { width: min(32em, 100%); }
+.correction-decision, .correction-draft { color: var(--text); font-size: 14px; white-space: pre-wrap; }
+.correction-finding { border-top: 1px solid var(--border); padding: 7px 0 10px; }
+.correction-reason { display: flex; gap: 8px; align-items: center; text-wrap: balance; }
+.correction-finding button { appearance: none; background: transparent; border: none; cursor: pointer; color: var(--accent-text); padding: 6px 0; font: inherit; white-space: nowrap; }
+@media (pointer: coarse) {
+  .correction-finding button { min-width: 44px; }
+  :is(.correction-note, .correction-history) summary, .correction-finding button { min-height: 44px; }
+  :is(.correction-note, .correction-history) summary { padding: 12px 0; }
+  .correction-finding { padding-top: 0; }
+}
+.correction-finding button:hover { text-decoration: underline; }
+.correction-finding strong { white-space: nowrap; font-weight: 500; color: var(--text-2); }
+.correction-draft { margin-top: 3px; }

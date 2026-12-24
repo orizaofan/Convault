@@ -10,6 +10,7 @@
     "i18n:check": "node scripts/i18n-check.mjs"
   },
   "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
