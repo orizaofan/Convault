@@ -104,4 +104,14 @@ async function mockApi(page, overrides = {}) {
   });
 }
 
-export { conversation, conversationResponses, file, list, message, mockApi, prefix };
+/** Phone sheets, menus and viewers add a history entry, and closing one steps back after it has left the
+ *  screen. Navigating before that step lands lets it undo the navigation. */
+async function layersClosed(page) {
+  const deadline = Date.now() + 5000;
+  while (await page.evaluate(() => history.state?.cvLayer != null)) {
+    assert.ok(Date.now() < deadline, 'a closed layer is still in the browser history');
+    await page.waitForTimeout(20);
+  }
+}
+
+export { layersClosed, conversation, conversationResponses, file, list, message, mockApi, prefix };

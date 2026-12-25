@@ -46,7 +46,8 @@ let wanted: Locale = current; // the latest choice, while its texts are still lo
 let english: Record<string, Entry> | null = null;
 let loading: Promise<void> | null = null;
 
-/** Make a language's texts available to t() / tIn(). Rejects when they cannot be fetched; a later call retries. */
+/** Make a language's texts available to t() / tIn(). Rejects when they cannot be fetched. A later
+ *  call tries again, but browsers that remember a failed import (Chrome 151 does) need a page reload. */
 export function loadLocale(l: Locale): Promise<void> {
   if (l === "zh" || english) return Promise.resolve();
   loading ??= import("./en").then(
@@ -74,9 +75,14 @@ export const intlLocale = () => (current === "zh" ? "zh-CN" : "en");
 
 /** An explicit choice: kept in this browser and applied at once, without reloading the page (drafts,
  *  selected files, uploads and the reading position stay as they are). If its texts cannot be loaded the
- *  interface stays as it is, and choosing again retries. */
+ *  interface stays as it is, and the choice applies from the next page load. */
 export async function setLocale(l: Locale): Promise<void> {
   wanted = l;
+  try {
+    localStorage.setItem(KEY, l);
+  } catch {
+    /* private mode: the choice lasts for this page */
+  }
   try {
     await loadLocale(l);
   } catch (e) {
@@ -86,11 +92,6 @@ export async function setLocale(l: Locale): Promise<void> {
   }
   if (wanted !== l || l === current) return; // a newer choice won while this one was loading
   current = l;
-  try {
-    localStorage.setItem(KEY, l);
-  } catch {
-    /* private mode: the choice lasts for this page */
-  }
   applyDocument();
   listeners.forEach((f) => f());
 }

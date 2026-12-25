@@ -57,6 +57,8 @@ async function proxy401(page) {
 
 async function renewedSession(page) {
   await openChat(page);
+  // Each failed event stream also checks the account. Keep it connecting, so only the probes under test count.
+  await page.route('**/api/events', () => {});
   await editor(page).fill('same user, newer login');
   const peer = await page.context().newPage();
   try {

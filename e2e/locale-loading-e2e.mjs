@@ -1,5 +1,5 @@
 // The English texts are a separate chunk: Chinese readers never download it, English ones get it before the
-// first render, and a failed download leaves the interface usable and can be retried.
+// first render, and a failed download leaves the interface usable and is retried on the next page load.
 import assert from "node:assert/strict";
 import { chromium, webkit } from "playwright";
 
@@ -25,19 +25,24 @@ for (const engine of [chromium, webkit]) {
     await zhLogin(zh.page).waitFor();
     assert.equal(zh.english.length, 0, "a Chinese interface must not download the English texts");
 
-    // The first attempt fails: nothing changes, and choosing again works without a reload.
+    // The first attempt fails: nothing changes, and the choice applies after a reload.
     let block = true;
     await zh.page.route(isEnglishUrl, (r) => (block ? r.abort() : r.continue()));
-    await zh.page.evaluate(() => (window.__sameDocument = true));
     const refused = zh.page.waitForEvent("console", (m) => m.text().includes("could not load"));
     await pick(zh.page, "en");
     await refused;
     assert.ok(await zhLogin(zh.page).isVisible(), "a failed download keeps the current language");
     assert.equal(await zh.page.evaluate(() => document.documentElement.lang), "zh-CN");
     block = false;
-    await pick(zh.page, "en");
+    await zh.page.reload();
     await enLogin(zh.page).waitFor();
-    assert.equal(await zh.page.evaluate(() => window.__sameDocument), true, "switching must not reload the page");
+
+    const direct = await open("zh-CN");
+    await direct.page.goto(base);
+    await direct.page.evaluate(() => (window.__sameDocument = true));
+    await pick(direct.page, "en");
+    await enLogin(direct.page).waitFor();
+    assert.equal(await direct.page.evaluate(() => window.__sameDocument), true, "switching must not reload the page");
 
     const en = await open("en-US");
     await en.page.goto(base);

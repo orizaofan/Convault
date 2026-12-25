@@ -21,5 +21,5 @@ const render = () => createRoot(root).render(
     <App />
   </StrictMode>,
 );
-// If the English texts cannot be fetched even on a second try, the Chinese ones are better than a blank page.
-loadLocale(locale()).catch(() => loadLocale(locale())).then(render, render);
+// If the English texts cannot be fetched, the Chinese ones are better than a blank page.
+loadLocale(locale()).then(render, render);
