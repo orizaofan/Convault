@@ -7,6 +7,11 @@ only content-index jobs (text extraction / OCR, services/content_index.py), so a
 delays an export or a purge; `all` (the default, and what the tests use) runs everything. The
 compose file runs one `worker` (main) and one `indexer` container with its own CPU/memory limits.
 
+A `main` or `all` process runs two lanes side by side, so a multi-gigabyte export or staging upload
+never holds up an agent wake-up, a notification, a schedule or Telegram intake:
+  - `prompt`: notifications (PROMPT_KINDS), schedules, handoffs, question expiry, Telegram polling
+  - `bulk`: everything else, including all cleanup, so cleanup still never overlaps an export build
+
 All durable state is in PostgreSQL (jobs, exports, staged_objects), so a
 restarted worker simply resumes: expired job leases are re-claimed and due
 staging deletions are picked up by `next_attempt_at`.
@@ -46,15 +51,20 @@ from .storage.blobs import build_blob_store
 
 log = logging.getLogger("app.worker")
 ROLES = ("all", "main", "indexer")
+LANES = ("prompt", "bulk")
+PROMPT_KINDS = frozenset({wh_svc.JOB_KIND, feishu_notify.JOB_KIND, apple_push.JOB_KIND})
 
 
 class Worker:
     def __init__(self, settings: Settings, staging: StagingRegistry | None = None, worker_id: str | None = None,
-                 role: str = "all"):
+                 role: str = "all", lane: str | None = None):
         if role not in ROLES:
             raise ValueError(f"unknown worker role {role!r}")
+        if lane is not None and (lane not in LANES or role == "indexer"):
+            raise ValueError(f"unknown worker lane {lane!r} for role {role!r}")
         self.settings = settings
         self.role = role
+        self.lane = lane  # None: this worker does the work of both lanes
         self.store = build_blob_store(settings, read_only=(role == "indexer"))
         # The indexer touches no staging provider (and needs none of their credentials).
         self.staging = staging or (StagingRegistry() if role == "indexer" else build_registry(settings))
@@ -78,6 +88,8 @@ class Worker:
             del self.handlers[idx_svc.JOB_KIND]
         elif role == "indexer":
             self.handlers = {idx_svc.JOB_KIND: self.handlers[idx_svc.JOB_KIND]}
+        if lane is not None:
+            self.handlers = {k: h for k, h in self.handlers.items() if (k in PROMPT_KINDS) == (lane == "prompt")}
         # An extraction may run for index_file_timeout_seconds; its lease must outlast it.
         self.lease = (settings.index_file_timeout_seconds + 300 if role == "indexer"
                       else max(settings.job_lease_seconds, settings.index_file_timeout_seconds + 300) if role == "all"
@@ -172,7 +184,8 @@ class Worker:
         if force or self._due("heartbeat", 15):
             self.heartbeat()
         enabled_tenants = self._active_tenants(include_disabled=False)
-        if self.role != "main" and (force or self._due("index_reconcile", 60)):
+        prompt, bulk = self.lane != "bulk", self.lane != "prompt"
+        if bulk and self.role != "main" and (force or self._due("index_reconcile", 60)):
             total_failed = 0
             for uid, sid, sc in enabled_tenants:
                 try:
@@ -184,10 +197,10 @@ class Worker:
             out["index_rows_failed"] = total_failed
         if self.role == "indexer":
             return out
-        if force or self._due("space_cleanup", 5):
+        if bulk and (force or self._due("space_cleanup", 5)):
             from .services.space_cleanup import cleanup_pending_spaces
             out["space_cleanup"] = cleanup_pending_spaces(s, self.store)
-        if force or self._due("telegram_polling", 5):
+        if prompt and (force or self._due("telegram_polling", 5)):
             try:
                 from .messaging.ingest import poll_telegram_connections
                 from .messaging.registry import build_adapters
@@ -195,7 +208,7 @@ class Worker:
                 out["telegram_polling"] = poll_telegram_connections(s, self.store, build_adapters())
             except Exception:  # noqa: BLE001
                 log.exception("telegram_polling failed")
-        if force or self._due("schedules", 20):
+        if prompt and (force or self._due("schedules", 20)):
             sched_totals: dict[str, int] = {"triggered": 0, "skipped": 0, "disabled": 0}
             for uid, sid, sc in enabled_tenants:
                 try:
@@ -205,7 +218,7 @@ class Worker:
                 except Exception:  # noqa: BLE001 — isolate per-tenant failures
                     log.exception("schedules.run_due failed for tenant %s", sc)
             out["schedules"] = sched_totals
-        if force or self._due("handoff_settlement", 5):
+        if prompt and (force or self._due("handoff_settlement", 5)):
             from .services import work as work_svc
 
             settled_total = 0
@@ -217,7 +230,7 @@ class Worker:
                 except Exception:  # noqa: BLE001 — isolate per-tenant failures
                     log.exception("work.settle_due_handoffs failed for tenant %s", sc)
             out["handoffs_settled"] = settled_total
-        if force or self._due("question_expiry", 30):
+        if prompt and (force or self._due("question_expiry", 30)):
             from .services import work as work_svc
 
             expired_questions = 0
@@ -229,10 +242,10 @@ class Worker:
                 except Exception:  # noqa: BLE001 — isolate per-tenant failures
                     log.exception("work.settle_due_questions failed for tenant %s", sc)
             out["questions_expired"] = expired_questions
-        if force or self._due("staging_cleanup", s.staging_cleanup_interval_seconds):
+        if bulk and (force or self._due("staging_cleanup", s.staging_cleanup_interval_seconds)):
             with tenant_context(None):
                 out["staging_cleanup"] = stg.run_cleanup(s, self.staging)
-        if force or self._due("maintenance", s.maintenance_interval_seconds):
+        if bulk and (force or self._due("maintenance", s.maintenance_interval_seconds)):
             all_tenants = self._active_tenants(include_disabled=True)
             exp_total = ab_total = tr_total = 0
             rec_totals: dict[str, int] = {}
@@ -269,20 +282,20 @@ class Worker:
                         p.unlink(missing_ok=True)
                 except FileNotFoundError:
                     pass
-        if force or self._due("staging_reconcile", s.staging_reconcile_interval_seconds):
+        if bulk and (force or self._due("staging_reconcile", s.staging_reconcile_interval_seconds)):
             with tenant_context(None):
                 out["staging_reconcile"] = stg.reconcile(s, self.staging)
         return out
 
     def heartbeat(self) -> None:
+        info = {"pid": os.getpid(), "role": self.role, "staging_providers": list(self.staging.providers),
+                **({"lane": self.lane} if self.lane else {})}
         with control_session() as db:
             db.execute(
                 pg_insert(WorkerHeartbeat)
-                .values(worker_id=self.worker_id, started_at=clock.now(), last_seen_at=clock.now(),
-                        info={"pid": os.getpid(), "role": self.role, "staging_providers": list(self.staging.providers)})
+                .values(worker_id=self.worker_id, started_at=clock.now(), last_seen_at=clock.now(), info=info)
                 .on_conflict_do_update(index_elements=["worker_id"],
-                                       set_={"last_seen_at": clock.now(), "info": {"pid": os.getpid(), "role": self.role,
-                                             "staging_providers": list(self.staging.providers)}})
+                                       set_={"last_seen_at": clock.now(), "info": info})
             )
 
     def _busy_heartbeat(self) -> None:
@@ -330,6 +343,36 @@ class Worker:
         self._stop.set()
 
 
+def lane_workers(settings: Settings, role: str) -> tuple[Worker, Worker]:
+    """The two lanes of one process. Each has its own id (job leases, heartbeat), storage and staging clients."""
+    host, pid = socket.gethostname(), os.getpid()
+    return (Worker(settings, worker_id=f"{host}:{role}:{pid}", role=role, lane="prompt"),
+            Worker(settings, worker_id=f"{host}:{role}-bulk:{pid}", role=role, lane="bulk"))
+
+
+def run_lanes(prompt: Worker, bulk: Worker) -> None:
+    """Run both lanes until either stops. A lane that dies takes the process down, so it is restarted whole."""
+    failed: list[BaseException] = []
+
+    def run_bulk() -> None:
+        try:
+            bulk.run_forever()
+        except BaseException as e:  # noqa: BLE001 — re-raised below, in the main thread
+            failed.append(e)
+        finally:
+            prompt.stop()
+
+    t = threading.Thread(target=run_bulk, name="bulk-lane")
+    t.start()
+    try:
+        prompt.run_forever()
+    finally:
+        bulk.stop()
+        t.join()  # like a single worker, let the current job finish (or the container's stop timeout end it)
+    if failed:
+        raise failed[0]
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="python -m app.worker")
     ap.add_argument("--role", choices=ROLES, default="all")
@@ -339,15 +382,25 @@ def main() -> None:
     if role != "indexer":  # the indexer mounts the files read-only
         settings.ensure_dirs()
     schema_guard.check(init_engine(settings.database_url))  # fail closed on a newer database
-    w = Worker(settings, worker_id=f"{socket.gethostname()}:{role}:{os.getpid()}", role=role)
-    signal.signal(signal.SIGTERM, lambda *_: w.stop())
-    signal.signal(signal.SIGINT, lambda *_: w.stop())
-    if role == "indexer" and settings.task_reader_socket:
-        from .services import attachment_reader
-        with attachment_reader.serve(settings, w.store):
-            w.run_forever()
+    if role == "indexer":
+        workers = (Worker(settings, worker_id=f"{socket.gethostname()}:{role}:{os.getpid()}", role=role),)
     else:
-        w.run_forever()
+        workers = lane_workers(settings, role)
+
+    def stop(*_: object) -> None:
+        for w in workers:
+            w.stop()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    if role != "indexer":
+        run_lanes(*workers)
+    elif settings.task_reader_socket:
+        from .services import attachment_reader
+        with attachment_reader.serve(settings, workers[0].store):
+            workers[0].run_forever()
+    else:
+        workers[0].run_forever()
 
 
 if __name__ == "__main__":
