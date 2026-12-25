@@ -104,6 +104,13 @@ async function mockApi(page, overrides = {}) {
   });
 }
 
+/** React may paint a send error one render before restoring the text. */
+async function draftIs(page, text) {
+  await page.waitForFunction(expected => document.querySelector('.composer-box textarea')?.value === expected,
+    text, { timeout: 3000 });
+  assert.equal(await page.getByLabel('消息内容').inputValue(), text);
+}
+
 /** Phone sheets, menus and viewers add a history entry, and closing one steps back after it has left the
  *  screen. Navigating before that step lands lets it undo the navigation. */
 async function layersClosed(page) {
@@ -114,4 +121,4 @@ async function layersClosed(page) {
   }
 }
 
-export { layersClosed, conversation, conversationResponses, file, list, message, mockApi, prefix };
+export { draftIs, layersClosed, conversation, conversationResponses, file, list, message, mockApi, prefix };

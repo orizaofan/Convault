@@ -2,7 +2,7 @@
 // Responses are synthetic, including the delayed acknowledgements and logout failures.
 import assert from 'node:assert/strict';
 import { chromium, devices, webkit } from 'playwright';
-import { conversation, file, list, message, mockApi, prefix } from './conversation-fixture.mjs';
+import { draftIs, conversation, file, list, message, mockApi, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const chat = base + '/#/c/' + conversation.id;
@@ -17,8 +17,10 @@ async function revisit(page) {
   await editor(page).waitFor();
 }
 
-async function openChat(page) {
+async function openChat(page, { holdEvents = false } = {}) {
   await mockApi(page);
+  // Reconnecting SSE also probes auth/me. Isolate the 401 tests before the first request.
+  if (holdEvents) await page.route('**/api/events', () => {});
   await page.route('**' + prefix + '/messages?limit=*', route => route.fulfill({ json: list([first, second]) }));
   await page.goto(chat);
   await page.locator('#msg-2').waitFor();
@@ -166,7 +168,7 @@ async function failedMessage(page) {
     await page.locator('.composer .send').click();
     await response;
     await page.locator('.send[aria-busy=false]').waitFor();
-    assert.equal(await editor(page).inputValue(), 'retry unchanged');
+    await draftIs(page, 'retry unchanged');
     if (i === 0) await page.reload();
     else await revisit(page);
   }
@@ -328,40 +330,40 @@ async function crossTabReceipt(page) {
 }
 
 async function proxy401(page) {
-  await openChat(page);
+  await openChat(page, { holdEvents: true });
   await editor(page).fill('my unsent note');
   const other = await page.context().newPage();
   try {
     await openChat(other);
-    let expired = false;
+    let sends = 0;
     await page.route('**' + prefix + '/messages', route => {
       if (route.request().method() !== 'POST') return route.fallback();
-      return route.fulfill(expired
+      return route.fulfill(++sends > 1
         ? { status: 401, json: { detail: 'Authentication required' } }
         : { status: 401, contentType: 'text/html', body: '<p>Sign in to the proxy</p>' });
     });
     await page.locator('.composer .send').click();
     await page.getByText(/发送失败/).waitFor();
-    assert.equal(await editor(page).inputValue(), 'my unsent note');
+    await draftIs(page, 'my unsent note');
     assert.equal(await other.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
     const previous = await other.evaluate(key => JSON.parse(localStorage.getItem(key)).v, draftKey);
     assert.equal(previous, 'my unsent note');
-    expired = true;
     const validSession = page.waitForResponse(r => r.url().endsWith('/api/auth/me') && r.ok());
     await page.locator('.composer .send').click();
     await validSession;
     await page.getByText(/发送失败/).waitFor();
-    assert.equal(await editor(page).inputValue(), 'my unsent note');
-    await page.route('**/api/auth/me', r => r.fulfill({ status: 401, json: { detail: 'Authentication required' } }));
+    await draftIs(page, 'my unsent note');
+    await page.route('**/api/auth/me', r => sends < 3 ? r.fallback() : r.fulfill({ status: 401, json: { detail: 'Authentication required' } }));
     await page.locator('.composer .send').click();
     await page.locator('.login-card').waitFor();
     await other.locator('.login-card').waitFor();
+    assert.equal(sends, 3);
     assert.equal(await other.evaluate(key => localStorage.getItem(key), draftKey), null);
   } finally { await other.close(); }
 }
 
 async function renewedSession(page) {
-  await openChat(page);
+  await openChat(page, { holdEvents: true });
   await editor(page).fill('same user, newer login');
   const peer = await page.context().newPage();
   try {
@@ -387,7 +389,7 @@ async function renewedSession(page) {
     const late = page.waitForResponse(r => r.url().endsWith('/api/auth/me') && r.status() === 401);
     release();
     await late;
-    assert.equal(await editor(page).inputValue(), 'same user, newer login');
+    await draftIs(page, 'same user, newer login');
     assert.equal(await peer.evaluate(() => JSON.parse(localStorage.getItem('convault.auth-sync')).kind), 'login');
     assert.equal(probes, 2);
   } finally { await peer.close(); }
@@ -404,7 +406,7 @@ async function proxyChunk401(page) {
   }));
   await page.locator('.composer input[type=file]').setInputFiles({ name: 'four.txt', mimeType: 'text/plain', buffer: Buffer.from('four') });
   await page.locator('.pending.error').waitFor();
-  assert.equal(await editor(page).inputValue(), 'draft next to my upload');
+  await draftIs(page, 'draft next to my upload');
   assert.equal(await page.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
 }
 
@@ -533,7 +535,7 @@ async function logout(page) {
     assert.equal(await page.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
     await page.getByRole('alert').getByRole('button').click();
     await page.locator('.sidebar .conv-item').click();
-    assert.equal(await editor(page).inputValue(), 'keep me until signed out');
+    await draftIs(page, 'keep me until signed out');
   }
   outcome = 'success';
   await confirmSignout();

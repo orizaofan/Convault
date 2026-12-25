@@ -1,7 +1,7 @@
 // Run with BASE_URL pointing at a local preview. No real invitations, agents or accounts.
 import assert from "node:assert/strict";
 import { chromium, webkit } from "playwright";
-import { mockApi, prefix, message, conversation, list } from "./conversation-fixture.mjs";
+import { draftIs, mockApi, prefix, message, conversation, list } from "./conversation-fixture.mjs";
 
 const base = process.env.BASE_URL || "http://127.0.0.1:5173";
 const chat = base + "/#/c/" + conversation.id;
@@ -69,10 +69,7 @@ async function handoff(page, scenario) {
   await send.click();
   if (scenario === "conflict") {
     await page.getByText(/任务状态已变化/).waitFor();
-    // The error banner can render before React restores the submitted text.
-    await page.waitForFunction(() => document.querySelector(".composer-box textarea")?.value === "请新同事复核",
-      undefined, { timeout: 3000 });
-    assert.equal(await editor.inputValue(), "请新同事复核");
+    await draftIs(page, "请新同事复核");
   } else {
     await page.getByText(scenario === "lost" ? /任务已改派给/ : /已发送补充并通知原设备交接/).waitFor();
     assert.equal(await editor.inputValue(), "");

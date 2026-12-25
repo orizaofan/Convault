@@ -144,6 +144,7 @@ jobs:
           BASE_URL: http://127.0.0.1:5173
           DEV_URL: http://localhost:5174
           SHARD: ${{ matrix.shard }}/3
+          JOBS: "2"
         run: |
           (cd frontend && exec ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5173 --strictPort) > "$RUNNER_TEMP/preview.log" 2>&1 &
           preview=$!
