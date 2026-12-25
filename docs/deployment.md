@@ -117,6 +117,11 @@ All work is DB-backed, so a restart loses nothing:
   - staging reconcile (hourly): deletes orphaned remote objects created by this instance, and
     marks rows whose remote object vanished
 
+A `main` or `all` worker process runs two lanes at the same time, so a large export or staging upload
+does not delay wake-ups. The `prompt` lane delivers wake-ups and notifications and runs schedules,
+handoffs, question expiry and Telegram polling. The `bulk` lane does everything else. Both report a
+heartbeat, and the health check needs both to be fresh. Within the `bulk` lane jobs still run one by one.
+
 Running several workers is safe (row locks plus leases). `--role main` runs everything except
 content-index jobs, `--role indexer` only those (its lease is `INDEX_FILE_TIMEOUT_SECONDS` + 300 s,
 and at start it releases the jobs its previous run still held), `--role all` (the default without

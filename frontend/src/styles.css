@@ -1436,7 +1436,7 @@ label.check { display: flex; flex-direction: row; align-items: center; gap: 6px;
 .work-item-row .conv-top { grid-column: 1 / -1; grid-row: 1; gap: 7px; }
 .work-item-row .task-title-split { display: flex; min-width: 0; }
 .task-title-split > span { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
-.task-title-split > span:last-child { flex: none; max-width: 54%; }
+.task-title-split > span:last-child { flex: none; max-width: 60%; }
 .work-list { overflow-anchor: none; }
 .answer-task { display: flex; align-items: center; gap: 4px; padding-right: 10px; }
 .answer-task > .work-item-row { min-width: 0; flex: 1; }

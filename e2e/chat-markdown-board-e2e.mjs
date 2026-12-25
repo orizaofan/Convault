@@ -1,7 +1,7 @@
 // Run on a production frontend build with BASE_URL set. All API traffic is synthetic.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
-import { conversation, conversationResponses, file, list, message, mockApi, prefix } from './conversation-fixture.mjs';
+import { conversation, conversationResponses, file, layersClosed, list, message, mockApi, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const chat = base + '/#/c/' + conversation.id;
@@ -128,7 +128,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
         await page.getByRole('menuitem',{name:'白板',exact:true}).click();
       } else await button(page.locator('.conv-view-switch'),'白板').click();
     }
-    assert.equal(await page.locator('.composer-box button:not(.attach):not(.mic-btn):not(.send)').count(),0);
+    assert.equal(await page.locator('.composer-box button:not(.attach):not(.attach-video):not(.mic-btn):not(.send)').count(),0);
     await input.fill('reader@example.org');
     assert.equal(await page.locator('.mention-menu').count(),0);
     await button(page,'会话操作').click();
@@ -245,6 +245,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await page.keyboard.press('Escape');
     await viewer.waitFor({state:'hidden'});
     messages[1].text=short;
+    await layersClosed(page);
     await page.goto(base+'/#/settings/appearance');
     await page.locator('input[name=rawMessages]').last().evaluate(el=>el.click());
     await page.goto(chat);

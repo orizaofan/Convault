@@ -42,20 +42,14 @@ npm run build
 ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-In another terminal run the fixture tests. They supply synthetic API responses and do not require a running backend. Stop the preview afterward.
+In another terminal run the fixture tests. They supply synthetic API responses and do not require a running backend. Stop the preview afterward. Pass suite names, such as `node run-fixtures.mjs organizations`, to run only those. A few suites import source modules: start `./node_modules/.bin/vite --host localhost --port 5174` in `frontend` and run `DEV_URL=http://localhost:5174 node run-fixtures.mjs --source`. CI runs both groups.
 
 ```bash
 cd e2e
 npm ci
 npx playwright install chromium webkit
 export BASE_URL=http://127.0.0.1:5173
-for name in login-captcha external-member organizations agent-collaboration \
-  collaboration-flow collaboration-navigation collaboration-dispatch \
-  collaboration-context collaboration-result sidebar-work-refresh \
-  topology-navigation work-brief-materials token-creation-summary \
-  help-context help-reading help-navigation help-config invite-layout; do
-  node "$name-e2e.mjs" || exit 1
-done
+node run-fixtures.mjs
 ```
 
 [Live UI](e2e/ui-e2e.mjs) and [task delivery](e2e/work-journey-check.py) tests need a disposable installation with its own synthetic administrator. Set `BASE_URL` to the exact `PUBLIC_BASE_URL` and supply `ADMIN_PASSWORD` privately. They change data. Run one at a time and keep all screenshots outside the source tree. Use the backend virtual environment for Python clients. Scripted MCP clients do not test the output quality of a model.

@@ -11,7 +11,9 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
     for (const originSpace of [null, 7]) for (const fail of [false, true]) {
       const context = await browser.newContext({viewport:{width:402,height:874},locale:'zh-CN',serviceWorkers:'block'});
       const page = await context.newPage(); page.setDefaultTimeout(8000);
-      const errors = []; page.on('pageerror', e => errors.push(e.message));
+      // WebKit reports any same-origin request that a reload cancels in these words; it is not an app error.
+      const cancelled = m => engineName === 'webkit' && m.includes('/api/') && m.endsWith('due to access control checks.');
+      const errors = []; page.on('pageerror', e => { if (!cancelled(e.message)) errors.push(e.message); });
       const origin = {...conversation,title:'Upload origin'};
       const other = {...conversation,id:'conv_other',title:'Other space'};
       const attachment = {...file,id:'att_scope',conversation_id:origin.id,message_id:null,original_name:'scope.txt',size_bytes:5};

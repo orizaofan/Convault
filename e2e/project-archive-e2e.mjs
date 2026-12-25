@@ -1,6 +1,6 @@
 import { chromium, webkit } from 'playwright';
 import assert from 'node:assert/strict';
-import { mockApi, conversation } from './conversation-fixture.mjs';
+import { layersClosed, mockApi, conversation } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL || 'http://localhost:56123';
 for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
@@ -36,6 +36,7 @@ for (const [engine, width] of [[webkit, 402], [chromium, 1280]]) {
       assert(await page.getByRole('menuitem',{name,exact:true}).isDisabled());
     }
     await page.keyboard.press('Escape');
+    await layersClosed(page);
     await page.goto(base + '/#/w/7/settings/space');
     await button('恢复项目').click();
     await button('归档项目').click();

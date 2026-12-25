@@ -622,6 +622,18 @@ export function triggerAnchorDownload(href: string, fileName: string): void {
   a.remove();
 }
 
+/** Remove a file this page just created. The browser can hold its write lock briefly after an abort. */
+async function removeNewFile(dir: FsDirHandle, name: string): Promise<void> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      return await dir.removeEntry(name);
+    } catch (err) {
+      if ((err as DOMException)?.name !== "NoModificationAllowedError") return;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+}
+
 /** Save attachment to OS disk: writes cleanly to bound local folder if configured, instant 0ms save if cached, else native download. */
 export async function saveAttachmentToDisk(meta: LocalCacheMeta): Promise<{ boundPath?: string } | void> {
   meta = { ...meta, spaceId: meta.spaceId !== undefined ? meta.spaceId : getStorageSpaceId() };
@@ -984,7 +996,10 @@ export async function syncAttachmentToBoundDirectory(
     const extension = dot > 0 ? original.slice(dot) : "";
     const fileName = `${stem}-${crypto.randomUUID()}${extension}`;
     let writable: FsWritable | undefined;
-    const cancel = () => { if (writable) void writable.abort().catch(() => {}); };
+    // Logout may already be aborting: a second abort() rejects at once, while the file is still locked.
+    let aborted: Promise<void> | undefined;
+    const abort = () => (writable ? (aborted ??= writable.abort().catch(() => {})) : Promise.resolve());
+    const cancel = () => void abort();
     const cancels = directoryCancels.get(userId) ?? new Set<() => void>();
     directoryCancels.set(userId, cancels);
     cancels.add(cancel);
@@ -1007,9 +1022,9 @@ export async function syncAttachmentToBoundDirectory(
       });
       return { dirName: rec.name, relativePath: `${folderName}/${fileName}` };
     } catch (err) {
-      if (writable) await writable.abort().catch(() => {});
+      await abort();
       // Only our newly generated file is removed; existing user files are untouched.
-      await subDir.removeEntry(fileName).catch(() => {});
+      await removeNewFile(subDir, fileName);
       // Browser aborts may reject write() with InvalidStateError rather than AbortError.
       check();
       throw err;

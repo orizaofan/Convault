@@ -1,7 +1,7 @@
 """Container health checks.
 
   python -m app.healthcheck web     -> GET /readyz on the local web server
-  python -m app.healthcheck worker  -> this host's worker heartbeat is fresh
+  python -m app.healthcheck worker  -> every lane of this host's worker has a fresh heartbeat
 """
 
 from __future__ import annotations
@@ -10,6 +10,18 @@ import socket
 import sys
 import urllib.request
 from datetime import timedelta
+
+
+def worker_healthy(heartbeats, now) -> bool:  # noqa: ANN001
+    """One worker process is healthy only if all its lanes are (app.worker LANES)."""
+    processes: dict[tuple, dict[str | None, bool]] = {}
+    for h in heartbeats:
+        info = h.info or {}
+        lanes = processes.setdefault((info.get("role"), info.get("pid")), {})
+        lane = info.get("lane")
+        lanes[lane] = lanes.get(lane, False) or now - h.last_seen_at < timedelta(seconds=90)
+    return any(lanes.get(None, False) or (lanes.get("prompt", False) and lanes.get("bulk", False))
+               for lanes in processes.values())
 
 
 def main() -> int:
@@ -27,8 +39,7 @@ def main() -> int:
     init_engine(get_settings().database_url)
     with session_scope() as db:
         hb = db.scalars(select(WorkerHeartbeat).where(WorkerHeartbeat.worker_id.startswith(socket.gethostname() + ":"))).all()
-        fresh = [h for h in hb if clock.now() - h.last_seen_at < timedelta(seconds=90)]
-    return 0 if fresh else 1
+        return 0 if worker_healthy(hb, clock.now()) else 1
 
 
 if __name__ == "__main__":

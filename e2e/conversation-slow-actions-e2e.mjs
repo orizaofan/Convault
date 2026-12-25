@@ -20,6 +20,7 @@ for (const engine of [chromium, webkit]) {
       Object.defineProperty(navigator, 'mediaDevices', {
         value: { getUserMedia: () => new Promise(() => {}), enumerateDevices: async () => [] },
       });
+      window.MediaRecorder ??= class {}; // absent from WebKit builds for Linux; nothing is recorded here
     });
     const overview = '/api/work-items/' + task.work_item_id;
     await mockApi(page, { '/api/conversations': list([conversation, other]), ...conversationResponses(other, [], []),

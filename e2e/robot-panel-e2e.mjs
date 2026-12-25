@@ -65,8 +65,7 @@ async function check(browser, width, hasSummary) {
 
     const composer = page.getByRole('textbox', { name: '消息内容' });
     await composer.fill('@');
-    await page.getByRole('option', { name: new RegExp(agent.name) }).waitFor();
-    await composer.press('Enter');
+    await page.getByRole('option', { name: new RegExp(agent.name) }).click();
     const assignee = page.getByText('派单给「' + agent.name + '」', { exact: true });
     await assignee.waitFor();
     const draft = '核对会议材料，再告诉我有哪几处改动。';

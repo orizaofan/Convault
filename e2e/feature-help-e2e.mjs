@@ -123,7 +123,7 @@ async function contextualHelp(page, t, trigger, articleTitle, closeBy) {
   else if (closeBy === 'browser') await page.goBack();
   else await button(modal, t.close).click();
   await modal.waitFor({ state: 'hidden' });
-  assert.equal(page.url(), location);
+  await page.waitForURL(location); // closing goes back in history, which can finish after the dialog is gone
   await focused(trigger);
 }
 

@@ -7,7 +7,8 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:5208';
 const browser = await chromium.launch();
 const deadline = setTimeout(() => void browser.close(), 90_000);
 try {
-  const context = await browser.newContext();
+  // Office links are offered only on macOS and Windows, so the result must not depend on the test machine.
+  const context = await browser.newContext({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36' });
   await context.route('**/qa-cache-blank', r => r.fulfill({contentType:'text/html',body:'<html><body></body></html>'}));
   const page = await context.newPage();
   await page.goto(`${base}/qa-cache-blank`);
