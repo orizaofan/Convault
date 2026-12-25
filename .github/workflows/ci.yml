@@ -96,3 +96,64 @@ jobs:
       - name: Production build
         working-directory: frontend
         run: npm run build
+
+  scripts:
+    name: Setup, storage policy, restore and proxy scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Nginx for the proxy test
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx-light
+      - run: python -m unittest discover -v -s scripts/tests
+
+  browser:
+    name: Web UI on synthetic data (${{ matrix.shard }}/3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
+      - name: Build the web client
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Install browsers from the locked Playwright version
+        working-directory: e2e
+        run: |
+          npm ci --no-audit --no-fund
+          ./node_modules/.bin/playwright install --with-deps webkit chromium
+      - name: Run the fixture suites
+        env:
+          BASE_URL: http://127.0.0.1:5173
+          DEV_URL: http://127.0.0.1:5174
+          SHARD: ${{ matrix.shard }}/3
+        run: |
+          python3 -m http.server 5173 --bind 127.0.0.1 --directory frontend/dist > "$RUNNER_TEMP/preview.log" 2>&1 &
+          preview=$!
+          (cd frontend && exec ./node_modules/.bin/vite --host 127.0.0.1 --port 5174 --strictPort) > "$RUNNER_TEMP/dev.log" 2>&1 &
+          dev=$!
+          trap 'kill "$preview" "$dev" 2>/dev/null || true' EXIT
+          for url in "$BASE_URL" "$DEV_URL"; do
+            curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$url/" -o /dev/null
+          done
+          failed=0
+          node e2e/run-fixtures.mjs || failed=1
+          node e2e/run-fixtures.mjs --source || failed=1
+          exit "$failed"
