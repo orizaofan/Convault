@@ -109,7 +109,8 @@ for (const engine of [chromium, webkit]) {
 
       // Force IndexedDB and pause inside a storage write. Clear must wait for it.
       scope.setStorageUserId(99123);
-      Object.defineProperty(navigator.storage, 'getDirectory', { configurable: true, value: async () => { throw new Error('test fallback'); } });
+      // WebKit builds for Linux have no navigator.storage at all on a plain http address.
+      Object.defineProperty(navigator, 'storage', { configurable: true, value: { getDirectory: async () => { throw new Error('test fallback'); } } });
       const arrayBuffer = Blob.prototype.arrayBuffer;
       let releaseWrite, startWrite;
       const writeGate = new Promise(r => { releaseWrite = r; });
