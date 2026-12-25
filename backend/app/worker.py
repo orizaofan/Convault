@@ -316,6 +316,10 @@ class Worker:
         with control_session() as db:
             handled_kinds = list(self.handlers)
             jobs.release_held(db, self.worker_id, kinds=handled_kinds)
+            # Before the split, both lanes leased work under today's prompt id.
+            # Only release bulk kinds there: the live prompt lane may already be running.
+            if self.lane == "bulk":
+                jobs.release_held(db, f"{socket.gethostname()}:{self.role}:{os.getpid()}", kinds=handled_kinds)
             legacy_id = f"{socket.gethostname()}:{os.getpid()}"
             if legacy_id != self.worker_id:
                 jobs.release_held(db, legacy_id, kinds=handled_kinds)

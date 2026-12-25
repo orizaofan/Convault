@@ -42,6 +42,33 @@ def test_lanes_split_every_handler_exactly_once(settings, role):
     assert prompt.worker_id != bulk.worker_id
 
 
+@pytest.mark.parametrize("role", ["main", "all"])
+def test_bulk_start_recovers_pre_split_leases_without_touching_live_work(settings, monkeypatch, role):
+    import os
+    import socket
+
+    prompt, bulk = lane_workers(settings, role)
+    previous_id = f"{socket.gethostname()}:{role}:{os.getpid()}"
+    export = _enqueue("build_export")
+    upload = _enqueue("stage_upload")
+    wake = _enqueue("wake_agent")
+    other = _enqueue("purge_deleted")
+    with control_session() as db:
+        assert jobs.claim(db, previous_id, 600, ["build_export"]).id == export
+        assert jobs.claim(db, previous_id, 600, ["stage_upload"]).id == upload
+        assert jobs.claim(db, prompt.worker_id, 600, ["wake_agent"]).id == wake
+        assert jobs.claim(db, "other-host:main:1", 600, ["purge_deleted"]).id == other
+
+    # Inspect just after startup, before the bulk lane starts polling.
+    monkeypatch.setattr(bulk, "_run_loop", lambda: None)
+    bulk.run_forever()
+    assert _status(export) == _status(upload) == "queued"
+    assert _status(wake) == _status(other) == "running"
+    with control_session() as db:
+        assert jobs.claim(db, bulk.worker_id, 600, ["build_export"]).id == export
+        assert jobs.claim(db, bulk.worker_id, 600, ["stage_upload"]).id == upload
+
+
 def test_lanes_split_every_periodic_task_exactly_once(settings):
     prompt, bulk = (w.periodic(force=True) for w in lane_workers(settings, "all"))
     assert not set(prompt) & set(bulk)
