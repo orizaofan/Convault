@@ -7,12 +7,15 @@
 // Only interface text goes through t(); people's and agents' records (messages, titles, names, files)
 // are shown as stored, never translated.
 //
+// Chinese needs no table, so en.ts is a separate chunk: main.tsx loads it before the first render of an
+// English interface, setLocale() before switching, and a language picker before tIn(lang) needs it.
+//
 // Preference: an explicit choice is kept in this browser (localStorage "cv_lang") and wins; otherwise
 // the browser's preferred languages decide (first supported one), with English for anything else.
 // Recipient pages served by the server (share links, invitations) keep their own choice (cookie
 // cv_guest_lang), so the owner's preference never decides a recipient's language.
 import { useSyncExternalStore } from "react";
-import { EN, type Entry } from "./en";
+import type { Entry } from "./en";
 
 export type Locale = "zh" | "en";
 export const LOCALES: [Locale, string][] = [
@@ -39,6 +42,25 @@ function stored(): Locale | null {
 }
 
 let current: Locale = stored() ?? detectLocale();
+let wanted: Locale = current; // the latest choice, while its texts are still loading
+let english: Record<string, Entry> | null = null;
+let loading: Promise<void> | null = null;
+
+/** Make a language's texts available to t() / tIn(). Rejects when they cannot be fetched; a later call retries. */
+export function loadLocale(l: Locale): Promise<void> {
+  if (l === "zh" || english) return Promise.resolve();
+  loading ??= import("./en").then(
+    (m) => {
+      english = m.EN;
+    },
+    (e) => {
+      loading = null;
+      throw e;
+    },
+  );
+  return loading;
+}
+
 const listeners = new Set<() => void>();
 
 function applyDocument() {
@@ -51,9 +73,18 @@ export const locale = () => current;
 export const intlLocale = () => (current === "zh" ? "zh-CN" : "en");
 
 /** An explicit choice: kept in this browser and applied at once, without reloading the page (drafts,
- *  selected files, uploads and the reading position stay as they are). */
-export function setLocale(l: Locale) {
-  if (l === current) return;
+ *  selected files, uploads and the reading position stay as they are). If its texts cannot be loaded the
+ *  interface stays as it is, and choosing again retries. */
+export async function setLocale(l: Locale): Promise<void> {
+  wanted = l;
+  try {
+    await loadLocale(l);
+  } catch (e) {
+    console.warn("i18n: could not load", l, e);
+    if (wanted === l) wanted = current;
+    return;
+  }
+  if (wanted !== l || l === current) return; // a newer choice won while this one was loading
   current = l;
   try {
     localStorage.setItem(KEY, l);
@@ -84,9 +115,9 @@ export function t(zh: string, vars?: Record<string, string | number | boolean | 
 
 /** t() in a given language: for text chosen separately from the interface (copyable agent instructions). */
 export function tIn(lang: Locale, zh: string, vars?: Record<string, string | number | boolean | null | undefined>): string {
-  let e: Entry | undefined = lang === "zh" ? zh : EN[zh];
+  let e: Entry | undefined = lang === "zh" ? zh : english?.[zh];
   if (e === undefined) {
-    if (import.meta.env.DEV && !missing.has(zh)) {
+    if (import.meta.env.DEV && english && !missing.has(zh)) {
       missing.add(zh);
       console.warn("i18n: no English for", JSON.stringify(zh));
     }

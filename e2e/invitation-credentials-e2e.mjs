@@ -10,6 +10,7 @@ for (const engine of [chromium, webkit]) {
     await page.goto(process.env.BASE_URL || "http://localhost:56123");
     const result = await page.evaluate(async () => {
       const { buildInvitation, containsCredential, containsOtherCredential } = await import("/src/agentPrompt.ts");
+      await (await import("/src/i18n.ts")).loadLocale("en");
       const baseUrl = "https://example.invalid";
       const url = baseUrl + "/i/cvi_" + "a".repeat(24);
       const blocked = [];
