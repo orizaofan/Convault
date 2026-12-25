@@ -69,6 +69,9 @@ async function handoff(page, scenario) {
   await send.click();
   if (scenario === "conflict") {
     await page.getByText(/任务状态已变化/).waitFor();
+    // The error banner can render before React restores the submitted text.
+    await page.waitForFunction(() => document.querySelector(".composer-box textarea")?.value === "请新同事复核",
+      undefined, { timeout: 3000 });
     assert.equal(await editor.inputValue(), "请新同事复核");
   } else {
     await page.getByText(scenario === "lost" ? /任务已改派给/ : /已发送补充并通知原设备交接/).waitFor();

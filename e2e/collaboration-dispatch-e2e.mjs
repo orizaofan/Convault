@@ -140,6 +140,8 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await synced('成果依据已变化，需要更新汇总');
     assert.equal(await page.locator('.work-detail .collaboration-status').count(), 1);
     await button(page, '关闭任务面板').click();
+    // Let the sidebar refresh finish before reloading. WebKit reports aborted fetches as page errors.
+    await page.waitForLoadState('networkidle');
     await page.reload();
     await composer.waitFor();
     assert.equal(await composer.inputValue(), '');
@@ -156,6 +158,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await page.waitForFunction(() => !Object.keys(localStorage).some(k => k.endsWith('new-work:' + location.hash.split('/').pop())));
     const expected = width === 402 ? goal : '下一条消息';
     assert.equal(await composer.inputValue(), expected);
+    await page.waitForLoadState('networkidle');
     await page.reload();
     assert.equal(await composer.inputValue(), expected);
     assert.equal(attempts, 3);
@@ -172,6 +175,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await openTeam();
     await page.locator('.progress-trigger').waitFor();
     assert.equal(await composer.inputValue(), '');
+    await page.waitForLoadState('networkidle');
     await page.reload();
     assert.equal(await composer.inputValue(), expected);
     assert.equal(attempts, 4);

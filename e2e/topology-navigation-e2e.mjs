@@ -74,7 +74,9 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 402]) {
     await atPosition(500);
 
     // A reload on /dag restores the saved reading anchor once the stream is visible.
-    await page.goto(base + '/#/c/' + conv.id + '/dag');
+    await page.evaluate(id => { location.hash = '#/c/' + id + '/dag'; }, conv.id);
+    await page.locator('.topo-shell').waitFor();
+    await page.waitForLoadState('networkidle');
     await page.reload();
     await page.locator('.topo-shell').waitFor();
     await page.locator('#msg-40').waitFor({ state: 'attached' });
