@@ -17,7 +17,7 @@ import ExtensionKeyPanel, {
   parseInitialLeasePreset,
 } from "./ExtensionKeyPanel";
 import { BotRiskCallout, ensureBotRiskAcknowledged } from "./OnboardingGuide";
-import { DISPATCH_MODE_LABEL, DISPATCH_MODE_OPTIONS, DISPATCH_MODE_SHORT } from "./RiskSignals";
+import { DEFAULT_JOIN_MODE, DISPATCH_MODE_LABEL, DISPATCH_MODE_OPTIONS, DISPATCH_MODE_SHORT } from "./RiskSignals";
 import "./Organizations.css";
 
 type Participant = {
@@ -72,7 +72,7 @@ export default function ProjectAgents({
   const [ownError, setOwnError] = useState("");
   const writable = !archived && role !== "viewer";
   const [agent, setAgent] = useState("");
-  const [joinMode, setJoinMode] = useState<AgentDispatchMode>("open");
+  const [joinMode, setJoinMode] = useState<AgentDispatchMode>(DEFAULT_JOIN_MODE);
   const [leasePreset, setLeasePreset] = useState<InitialLeasePreset>(
     spaceKind === "external_group" ? "default_7d" : "unlimited",
   );

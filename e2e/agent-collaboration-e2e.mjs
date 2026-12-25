@@ -70,7 +70,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
     await page.route('**/api/spaces/7/participants**', async route => {
       const req = route.request();
       if (req.method() === 'POST') {
-        assert.deepEqual(req.postDataJSON(), { agent_id: 'agent_1', policy: { dispatch_mode: 'open' } });
+        assert.deepEqual(req.postDataJSON(), { agent_id: 'agent_1', policy: { dispatch_mode: 'confirm_others' } });
         participants.push({ agent_id: 'agent_1', name: '我的分析员', mine: true, accepting_work: true });
         agents[0].spaces = [{ ...activity, space_id: 7, name: space.name, active: true, archived: false, accepting_work: true }];
       } else if (req.method() === 'PATCH' && req.postDataJSON().duration_mode) {

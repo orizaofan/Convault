@@ -191,8 +191,8 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
           {
             kind: "ul",
             items: [
-              "Open dispatch by default: Adds zero friction and never restricts or strips your local bot's native tools, scripts, or network capabilities.",
-              "Optional owner approval modes: Per space, you can require your 1-click approval on risk reminders (confirm_high_risk), require approval for tasks assigned by others (confirm_others), or restrict the agent to discussion only (discuss_only). Once approved, your local executor runs with full capabilities.",
+              "Approval for others' tasks by default (confirm_others): When an agent joins a space, tasks other members assign wait for you, while your own run immediately. Agents already in a space keep their current mode.",
+              "Per-space modes: You can switch to open dispatch (no extra confirmation), 1-click approval on risk reminders only (confirm_high_risk), or discussion only (discuss_only). No mode restricts your local bot's native tools, scripts, or network capabilities, and approved tasks run with full capabilities.",
               "Extensible safety reminders: Deterministic rules flag inbound risks (sensitive host paths, remote shell pipes, internal/metadata IPs, executable attachments, untrusted external provenance) and outbound credential patterns (redacted labels only, never raw secrets), with per-space rule toggles and custom backend rule extensions (RISK_RULES_FILE).",
               "External Collaboration Groups & Extension Keys (cvx_...): Spaces created in External Collaboration Group mode run shared bots on time-bounded leases (or start locked until activated). Bot owners can mint and manage extension keys by day, week, or month; group members enter a key to stack or reactivate lease duration, and owners can revoke keys anytime — including reclaiming already-redeemed time immediately.",
             ],

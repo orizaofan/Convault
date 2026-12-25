@@ -20,6 +20,7 @@ import ExtensionKeyPanel, {
 } from "./ExtensionKeyPanel";
 import { ensureBotRiskAcknowledged } from "./OnboardingGuide";
 import {
+  DEFAULT_JOIN_MODE,
   DISPATCH_MODE_LABEL,
   DISPATCH_MODE_OPTIONS,
   highestRiskSeverity,
@@ -148,7 +149,7 @@ export default function MyAgents() {
     <div className="settings-page-head">
       <div>
         <h3>{tr("我的智能体")}</h3>
-        <p className="muted">{tr("在这里决定哪些智能体参与哪些空间、接单模式与安全提醒规则。默认自由接单且不削弱本地执行端能力。")}</p>
+        <p className="muted">{tr("在这里决定哪些智能体参与哪些空间、接单模式与安全提醒规则。新加入空间时，默认他人指派的任务需你放行。")}</p>
       </div>
       <a className="btn small" href="#/settings/tokens">{tr("管理连接")}</a>
     </div>
@@ -190,7 +191,7 @@ function AgentCard({
   run: (fn: () => Promise<unknown>, okMsg?: string) => Promise<void>;
 }) {
   const [joinId, setJoinId] = useState("");
-  const [joinMode, setJoinMode] = useState<AgentDispatchMode>("open");
+  const [joinMode, setJoinMode] = useState<AgentDispatchMode>(DEFAULT_JOIN_MODE);
   const [joinLease, setJoinLease] = useState<InitialLeasePreset>("default_7d");
   const [replacement, setReplacement] = useState("");
   const presence: Record<string, string> = {

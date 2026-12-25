@@ -9,6 +9,10 @@ export const DISPATCH_MODE_OPTIONS: AgentDispatchMode[] = [
   "discuss_only",
 ];
 
+/** What "join a space" offers first: other members' tasks wait for the agent's owner. An agent already in a
+ *  space keeps its mode, and one without a stored mode still counts as "open". */
+export const DEFAULT_JOIN_MODE: AgentDispatchMode = "confirm_others";
+
 export const DISPATCH_MODE_LABEL: Record<AgentDispatchMode, string> = localized({
   open: tk("自由接单（仅安全提醒）"),
   confirm_high_risk: tk("命中风险提醒时需我放行"),
