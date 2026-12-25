@@ -679,6 +679,12 @@ def record_text_change(db: Session, m: Message) -> None:
     """Advance the revision visible to sync, invalidate the old summary and notify readers."""
     from .corrections import invalidate
     invalidate(db, m)
+    advance_text_revision(db, m)
+    publish_event(db, "message", m.conversation_id, seq=m.seq, action="edited")
+
+
+def advance_text_revision(db: Session, m: Message) -> None:
+    """Persist the revision and reset derived text without running live edit hooks."""
     m.edited_at = clock.now()
     m.text_revision += 1
     m.summary = None
@@ -692,7 +698,6 @@ def record_text_change(db: Session, m: Message) -> None:
         m.work = {k: v for k, v in m.work.items() if k != "changes" and
                   (k != "collection_warning" or m.text.startswith(v))}
     db.flush()
-    publish_event(db, "message", m.conversation_id, seq=m.seq, action="edited")
 
 
 def pinned_messages(db: Session, conversation_id: str) -> list[Message]:

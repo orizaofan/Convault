@@ -25,7 +25,7 @@ Source changes:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import any_, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
@@ -245,7 +245,8 @@ def _redact_entry(entry: dict, gone: set[str], changed: dict[str, str], whole: b
     return {**entry, "text": changed.get(entry["source_message_id"], entry["text"]), "attachments": kept}, dropped
 
 
-def refresh_dependents(db: Session, *, gone: set[str], changed: dict[str, str]) -> None:
+def refresh_dependents(db: Session, *, gone: set[str], changed: dict[str, str],
+                       record_change: Callable[[Session, Message], None] = record_text_change) -> None:
     """Follow direct references in existing snapshots. Forward cards are immutable to user edits, so a
     surviving source card's redacted transcript can replace its quoted text without losing edit history."""
     from .deletion import _revoke_exports, delete_attachment
@@ -280,7 +281,7 @@ def refresh_dependents(db: Session, *, gone: set[str], changed: dict[str, str]) 
                 continue
             card.forward = {**fw, "entries": entries}
             card.text = transcript(card.forward)
-            record_text_change(db, card)
+            record_change(db, card)
             new_text[card.id] = card.text
             _revoke_exports(db, card.conversation_id, [card.id])
         db.flush()

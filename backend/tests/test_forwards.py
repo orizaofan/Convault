@@ -235,11 +235,14 @@ def test_tenant_upgrade_repairs_preexisting_nested_text_and_keeps_valid_snapshot
 
     def replay_upgrade():
         command.downgrade(cfg, "t0001")
-        from app.services import attention
-        def no_agent_attention(*args, **kwargs):
-            raise AssertionError("Historical repair must not query or notify modern agent subscriptions")
+        from app.services import attention, corrections
+
+        def no_live_hooks(*args, **kwargs):
+            raise AssertionError("Historical repair must not query modern checks or notify agents")
+
         with monkeypatch.context() as patch:
-            patch.setattr(attention, "observe", no_agent_attention)
+            patch.setattr(attention, "observe", no_live_hooks)
+            patch.setattr(corrections, "invalidate", no_live_hooks)
             migrations.upgrade_tenant(settings.database_url, "u_1")
 
     replay_upgrade()

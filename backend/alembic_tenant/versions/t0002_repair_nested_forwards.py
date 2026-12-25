@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session, load_only
 from app.db import tenant_context, validate_tenant_schema
 from app.jobs import enqueue
 from app.models import Message
+from app.services.conversations import advance_text_revision
 from app.services.forwards import lock_forward_graph, refresh_dependents
 
 revision = "t0002"
@@ -45,7 +46,9 @@ def upgrade() -> None:
         lock_forward_graph(db, deleting=True)
         repaired = False
         while rows := db.execute(stale).all():
-            refresh_dependents(db, gone=set(), changed={row.id: row.text for row in rows})
+            # t0002 predates correction checks (t0023) and other live edit hooks.
+            refresh_dependents(db, gone=set(), changed={row.id: row.text for row in rows},
+                               record_change=advance_text_revision)
             repaired = True
         if repaired:
             enqueue(db, "purge_deleted", {}, max_attempts=5)
