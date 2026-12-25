@@ -677,8 +677,10 @@ def edit_message(
 
 def record_text_change(db: Session, m: Message) -> None:
     """Advance the revision visible to sync, invalidate the old summary and notify readers."""
-    from .corrections import invalidate
-    invalidate(db, m)
+    # A migration repairing old text runs before the correction columns exist, so there is nothing to invalidate.
+    if not db.info.get("suppress_events"):
+        from .corrections import invalidate
+        invalidate(db, m)
     m.edited_at = clock.now()
     m.text_revision += 1
     m.summary = None
