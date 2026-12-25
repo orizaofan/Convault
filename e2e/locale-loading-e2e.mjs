@@ -33,6 +33,10 @@ for (const engine of [chromium, webkit]) {
     await refused;
     assert.ok(await zhLogin(zh.page).isVisible(), "a failed download keeps the current language");
     assert.equal(await zh.page.evaluate(() => document.documentElement.lang), "zh-CN");
+    await zh.page.reload();
+    await zhLogin(zh.page).waitFor();
+    assert.equal(await zh.page.locator(".lang-switch select").inputValue(), "zh");
+    assert.equal(await zh.page.evaluate(() => localStorage.getItem("cv_lang")), "en");
     block = false;
     await zh.page.reload();
     await enLogin(zh.page).waitFor();
@@ -57,7 +61,14 @@ for (const engine of [chromium, webkit]) {
     const broken = await open("en-US");
     await broken.page.route(isEnglishUrl, (r) => r.abort());
     await broken.page.goto(base);
-    await zhLogin(broken.page).waitFor(); // readable, not blank
+    await zhLogin(broken.page).waitFor();
+    assert.equal(await broken.page.evaluate(() => document.documentElement.lang), "zh-CN");
+    assert.equal(await broken.page.locator(".lang-switch select").inputValue(), "zh");
+    assert.equal(await broken.page.evaluate(() => localStorage.getItem("cv_lang")), null);
+    await broken.page.unroute(isEnglishUrl);
+    await broken.page.reload();
+    await enLogin(broken.page).waitFor();
+    assert.equal(await broken.page.locator(".lang-switch select").inputValue(), "en");
     console.log(`PASS ${engine.name()}: English texts load only when needed`);
   } finally {
     await browser.close();

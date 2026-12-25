@@ -70,6 +70,18 @@ function applyDocument() {
 }
 applyDocument();
 
+/** Before mounting React, use Chinese if the English chunk is unavailable. Leave
+ *  the stored preference intact so a reload can retry the requested language. */
+export async function initializeLocale(): Promise<void> {
+  try {
+    await loadLocale(current);
+  } catch (e) {
+    console.warn("i18n: could not load", current, e);
+    current = wanted = "zh";
+    applyDocument();
+  }
+}
+
 export const locale = () => current;
 export const intlLocale = () => (current === "zh" ? "zh-CN" : "en");
 

@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { installFileDropGuard } from "./dnd";
 import { registerPwa } from "./pwa";
-import { loadLocale, locale } from "./i18n";
+import { initializeLocale } from "./i18n";
 import { trackVisualViewport } from "./layout";
 import "./styles.css";
 import "./phoneSwipes.css";
@@ -21,5 +21,4 @@ const render = () => createRoot(root).render(
     <App />
   </StrictMode>,
 );
-// If the English texts cannot be fetched, the Chinese ones are better than a blank page.
-loadLocale(locale()).then(render, render);
+void initializeLocale().then(render);
