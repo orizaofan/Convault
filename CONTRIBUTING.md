@@ -42,7 +42,7 @@ npm run build
 ./node_modules/.bin/vite preview --host 127.0.0.1 --port 5173 --strictPort
 ```
 
-In another terminal run the fixture tests. They supply synthetic API responses and do not require a running backend. Stop the preview afterward. Pass suite names, such as `node run-fixtures.mjs organizations`, to run only those. A few suites import source modules: start `./node_modules/.bin/vite --host 127.0.0.1 --port 5174` in `frontend` and run `DEV_URL=http://127.0.0.1:5174 node run-fixtures.mjs --source`. CI runs both groups.
+In another terminal run the fixture tests. They supply synthetic API responses and do not require a running backend. Stop the preview afterward. Pass suite names, such as `node run-fixtures.mjs organizations`, to run only those. A few suites import source modules: start `./node_modules/.bin/vite --host localhost --port 5174` in `frontend` and run `DEV_URL=http://localhost:5174 node run-fixtures.mjs --source`. CI runs both groups.
 
 ```bash
 cd e2e

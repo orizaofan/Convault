@@ -29,8 +29,9 @@ for (const engine of [chromium, webkit]) {
     let block = true;
     await zh.page.route(isEnglishUrl, (r) => (block ? r.abort() : r.continue()));
     await zh.page.evaluate(() => (window.__sameDocument = true));
+    const refused = zh.page.waitForEvent("console", (m) => m.text().includes("could not load"));
     await pick(zh.page, "en");
-    await zh.page.waitForTimeout(300);
+    await refused;
     assert.ok(await zhLogin(zh.page).isVisible(), "a failed download keeps the current language");
     assert.equal(await zh.page.evaluate(() => document.documentElement.lang), "zh-CN");
     block = false;

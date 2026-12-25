@@ -8,6 +8,12 @@ const chat = base + '/#/c/' + conversation.id;
 const first = { ...message, id: 'first', text: 'First source', attachments: [] };
 const second = { ...first, seq: 2, id: 'second', text: 'Second source' };
 const editor = page => page.getByLabel('消息内容');
+// The error can paint one render before the restored text, so wait for the text instead of sampling it.
+const draftIs = async (page, text) => {
+  const deadline = Date.now() + 3000;
+  while (await editor(page).inputValue() !== text && Date.now() < deadline) await page.waitForTimeout(20);
+  assert.equal(await editor(page).inputValue(), text);
+};
 const draftKey = 'convault.draft.u1.message:' + conversation.id;
 
 async function openChat(page) {
@@ -32,7 +38,7 @@ async function proxy401(page) {
     });
     await page.locator('.composer .send').click();
     await page.getByText(/发送失败/).waitFor();
-    assert.equal(await editor(page).inputValue(), 'my unsent note');
+    await draftIs(page, 'my unsent note');
     assert.equal(await other.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
     const previous = await other.evaluate(key => JSON.parse(localStorage.getItem(key)).v, draftKey);
     assert.equal(previous, 'my unsent note');
@@ -40,7 +46,7 @@ async function proxy401(page) {
     const validSession = page.waitForResponse(r => r.url().endsWith('/api/auth/me') && r.ok());
     await page.locator('.composer .send').click();
     await validSession;
-    assert.equal(await editor(page).inputValue(), 'my unsent note');
+    await draftIs(page, 'my unsent note');
     await page.route('**/api/auth/me', r => r.fulfill({ status: 401, json: { detail: 'Authentication required' } }));
     await page.locator('.composer .send').click();
     await page.locator('.login-card').waitFor();
@@ -76,7 +82,7 @@ async function renewedSession(page) {
     const late = page.waitForResponse(r => r.url().endsWith('/api/auth/me') && r.status() === 401);
     release();
     await late;
-    assert.equal(await editor(page).inputValue(), 'same user, newer login');
+    await draftIs(page, 'same user, newer login');
     assert.equal(await peer.evaluate(() => JSON.parse(localStorage.getItem('convault.auth-sync')).kind), 'login');
     assert.equal(probes, 2);
   } finally { await peer.close(); }
@@ -93,7 +99,7 @@ async function proxyChunk401(page) {
   }));
   await page.locator('.composer input[type=file]').setInputFiles({ name: 'four.txt', mimeType: 'text/plain', buffer: Buffer.from('four') });
   await page.locator('.pending.error').waitFor();
-  assert.equal(await editor(page).inputValue(), 'draft next to my upload');
+  await draftIs(page, 'draft next to my upload');
   assert.equal(await page.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
 }
 
@@ -123,7 +129,7 @@ async function logout(page) {
     assert.equal(await page.evaluate(() => localStorage.getItem('convault.auth-sync')), null);
     await page.getByRole('alert').getByRole('button').click();
     await page.locator('.sidebar .conv-item').click();
-    assert.equal(await editor(page).inputValue(), 'keep me until signed out');
+    await draftIs(page, 'keep me until signed out');
   }
   outcome = 'success';
   await confirmSignout();

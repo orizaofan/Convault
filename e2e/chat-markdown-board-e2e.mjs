@@ -128,7 +128,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
         await page.getByRole('menuitem',{name:'白板',exact:true}).click();
       } else await button(page.locator('.conv-view-switch'),'白板').click();
     }
-    assert.equal(await page.locator('.composer-box button:not(.attach):not(.mic-btn):not(.send)').count(),0);
+    assert.equal(await page.locator('.composer-box button:not(.attach):not(.attach-video):not(.mic-btn):not(.send)').count(),0);
     await input.fill('reader@example.org');
     assert.equal(await page.locator('.mention-menu').count(),0);
     await button(page,'会话操作').click();

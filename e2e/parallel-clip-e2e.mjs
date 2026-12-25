@@ -7,7 +7,7 @@ for (const [engine,width] of [[webkit,402],[chromium,1280]]) {
   try {
     const page = await browser.newPage({viewport:{width,height:874},hasTouch:width===402,locale:'zh-CN',serviceWorkers:'block'});
     page.setDefaultTimeout(5000);
-    const agents = Array.from({length:6}, (_,i)=>({token_id:'tok'+i,name:'Bot'+i,permissions:['read','execute_work']}));
+    const agents = Array.from({length:6}, (_,i)=>({token_id:'tok'+i,name:'Bot'+i,permissions:['read','execute_work'],has_access:true}));
     await mockApi(page,{[prefix+'/schedules']:{items:[]},[prefix+'/executors']:{executors:agents}});
     const writes = [];
     await page.route('**/api/clip/url', route => {
