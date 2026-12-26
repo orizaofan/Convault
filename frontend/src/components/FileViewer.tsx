@@ -356,12 +356,12 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
     controls[next]?.focus();
   }
 
-  // The same scale for every version on screen, so differences in size are real differences.
+  // Only side-by-side versions share a scale. A hidden portrait must not shrink the visible landscape.
   const natural = (v?: Available) => (v ? sizes[v.attachment_id] ?? (v.image_width && v.image_height ? { w: v.image_width, h: v.image_height } : null) : null);
   const paneW = compare && !narrow ? (box.w - 24) / 2 : box.w;
   const paneH = box.h - (compare ? 30 : 0);
   const shown = narrow && cur ? [cur] : panes;
-  const fit = Math.min(1, ...panes.map((v) => {
+  const fit = Math.min(1, ...shown.map((v) => {
     const n = natural(v);
     return n ? Math.min(paneW / n.w, paneH / n.h) : 1;
   }));

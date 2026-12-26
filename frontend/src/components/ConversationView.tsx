@@ -4329,7 +4329,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   {compactSources ? (
                     <button type="button" data-phone-action="sources" className="quote-bar-title link-btn small" aria-expanded={showDraftSources}
                       onClick={() => setShowDraftSources(v => !v)}>
-                      {showDraftSources ? tr("收起依据") : tr("另 {n} 条依据", { n: quoted.length - 1 })}
+                      {showDraftSources ? (
+                        <>{tr("收起 {n} 条依据", { n: quoted.length })}<span aria-hidden="true">↔</span></>
+                      ) : tr("另 {n} 条依据", { n: quoted.length - 1 })}
                     </button>
                   ) : (
                     <span className="quote-bar-title">

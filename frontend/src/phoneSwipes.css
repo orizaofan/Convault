@@ -1,6 +1,28 @@
 /* Keep the same breakpoint as PHONE_QUERY in layout.ts. */
 .swipe-quote-cue { display: none; }
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  /* Keep the whole thumbnail inside the rounded frame and clear of its badges. */
+  .thumb img, .library-card-media img { object-fit: contain; padding: 6px; }
+  .thumb:has(.thumb-badges) img { padding-bottom: 28px; }
+  .library-card-media:has(.library-card-badge) img { padding-top: 28px; }
+
+  /* Reserve the last cell even when the assignee or the action wraps. */
+  .assign-bar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) fit-content(36%) 44px;
+    gap: 2px 6px;
+    padding: 2px 4px 6px 10px;
+  }
+  .assign-bar .assign-close { grid-area: 1 / 4; align-self: start; width: 44px; height: 44px; }
+  .assign-bar .assign-mode-toggle {
+    min-width: 44px;
+    height: auto;
+    min-height: 44px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .assign-bar .assign-hint { grid-column: 1 / -1; }
+
   /* A row of references stays one line high even with the keyboard open.
      Only the row scrolls. The first quote remains the primary reply. */
   .composer .quote-bar { padding: 3px 6px; gap: 2px; border-radius: 16px; }
@@ -26,7 +48,19 @@
   .quote-chip .quote-chip-rm { width: 44px; min-height: 44px; }
   .quote-chip:not(:only-child) {
     flex: none;
-    max-width: 94%;
+    max-width: calc(100% - 76px);
+  }
+  /* Keep the file name legible beside the primary-reply and remove controls. */
+  @media (max-width: 360px) {
+    .quote-chip:not(:only-child):has(.material-picker) { max-width: calc(100% - 50px); }
+    .quote-chip .material-picker .material-caption { padding-inline: 2px; gap: 2px; }
+  }
+  .quote-bar-title[aria-expanded=true] { white-space: nowrap; }
+  .quote-chip:not(:only-child) .primary-source {
+    max-width: 34%;
+    white-space: normal;
+    line-height: 1.2;
+    text-align: center;
   }
   .quote-chip:has(.primary-source) .quote-material { max-width: 27%; }
   .quote-chip:has(.quote-material) .quote-chip-jump { min-width: 4.5em; }
@@ -108,6 +142,10 @@
   .phone-row-tools a:last-child { background: var(--cta-bg); color: var(--cta-fg); }
   .phone-row-tools a:active, .phone-row-toggle:active { opacity: .65; }
   .phone-row :focus-visible { outline-offset: -3px; }
+
+  @media (orientation: landscape) and (max-height: 500px) {
+    .viewer-stage:has(.viewer-switch) { height: 100%; }
+  }
 
   .stream:has(.msg[data-drag]) { overflow-x: hidden; }
   .msg[data-quote-swipe] > .bubble:not(.forward-bubble, .req-brief-bubble, :has(pre, code, table, video, audio, canvas, img)),

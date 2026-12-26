@@ -227,6 +227,7 @@ export const EN: Record<string, Entry> = {
   "追问": "Question",
   "查看依据": "View sources",
   "收起依据": "Hide sources",
+  "收起 {n} 条依据": "Hide {n}",
   "暂无可查看的依据": "No sources available",
   "{name} 于 {time} 采用": "Adopted by {name} · {time}",
   "需要你核对": "For your review",

@@ -645,8 +645,8 @@ html:where([data-cv-ui="1"]) {
   .composer-extras:has(> .reply-bar) > .pending-list:has(.error) { max-height: none; }
   .quote-bar-head .btn { padding-inline: 8px; }
   .quote-chip:has(.material-picker) {
-    flex: 0 0 96%;
-    max-width: 96%;
+    flex: none;
+    width: 100%;
   }
   .quote-chip:has(.material-picker) .quote-chip-jump {
     flex: none;
