@@ -93,7 +93,11 @@ function useBox(ref: React.RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const ro = new ResizeObserver(() => setBox({ w: el.clientWidth, h: el.clientHeight }));
+    // Fit media inside the content box. On phones, padding also reserves the version switch.
+    const ro = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setBox({ w: Math.floor(width), h: Math.floor(height) });
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, [ref]);
