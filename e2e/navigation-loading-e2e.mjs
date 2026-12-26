@@ -21,7 +21,7 @@ async function check(browser, width) {
   let stallNextRead = false;
   let documentReads = 0;
   let api;
-  await mockApi({ route: async (_, handler) => { api = handler; } }, { '/api/work-items': {items:[],next_cursor:null} });
+  await mockApi({ addInitScript: async () => {}, route: async (_, handler) => { api = handler; } }, { '/api/work-items': {items:[],next_cursor:null} });
   const pending = new Promise(resolve => { resume = resolve; });
   // Serve the failure over HTTP to exercise browser module caching and reload.
   const server = createServer(async (req, res) => {
