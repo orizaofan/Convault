@@ -27,7 +27,11 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
         close() { delete window.workEvent; }
       };
     });
-    page.on('pageerror', e => errors.push(e.message));
+    // The last reloads can overtake a debounced sidebar refresh. WebKit reports a same-origin read that a reload
+    // cancels in these words; it is not an app error.
+    const cancelled = m => engine === webkit && /\/api\/(work-items\/continue|conversations\?)/.test(m) &&
+      m.endsWith('due to access control checks.');
+    page.on('pageerror', e => { if (!cancelled(e.message)) errors.push(e.message); });
     page.on('console', e => { if (/same key/.test(e.text())) errors.push(e.text()); });
     const task = { work_item_id: 'wi_plan', title: goal, conversation_id: conversation.id,
       executor: agents[0], status: 'pending', created_at: message.created_at, updated_at: message.created_at,
