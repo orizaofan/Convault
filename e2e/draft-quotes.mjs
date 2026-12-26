@@ -92,7 +92,8 @@ export async function checkDraftQuotes() {
   await until(() => one('.send.assign-send:not(:disabled)'), 'assign action');
   one('.send.assign-send').click();
   await until(() => one('.delivery-issue[role=alert]'), 'missing failed assignment notice');
-  check(one('.quote-material')?.value === 'att_selected' && editor.value === '只处理选好的文件' &&
+  // The notice can be painted before the failed text is back in the composer.
+  await until(() => one('.quote-material')?.value === 'att_selected' && editor.value === '只处理选好的文件' &&
     one('.send.assign-send:not(:disabled)'), 'retry did not preserve material and draft');
   return distance;
 }
