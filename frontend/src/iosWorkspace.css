@@ -1,5 +1,4 @@
-/* Only the matching iPhone client opts in. Keep the rules for the React
-   workspace here so a markup change can ship with its corresponding CSS. */
+/* The bridge owns native controls. Mobile web shares composer and settings styles only. */
 :root { --cv-phone-layout: 1; }
 html:where([data-cv-ui="1"]) {
   /* Match the one-column sidebar only. The native dock reports its height including the home inset. */
@@ -113,13 +112,17 @@ html:where([data-cv-ui="1"]) {
   &[data-cv-chat] .stream-inner { min-width: 0; }
   &[data-cv-chat] .stream-inner > :last-child > .msg:last-child,
   &[data-cv-chat] .stream-inner > .msg:last-child { margin-bottom: 4px; }
-  &[data-cv-chat] .conversation .composer { padding-block: 5px 2px; }
-  &[data-cv-chat] .composer-box {
+}
+
+/* Keep safe areas, native swipe handling and the dock separate from shared typography. */
+html:where([data-cv-ui="1"])[data-cv-chat], .layout[data-web-phone] {
+  .conversation .composer { padding-block: 5px 2px; }
+  .composer-box {
     gap: 2px;
     padding: 3px 4px;
     border-radius: 26px;
   }
-  &[data-cv-chat] .composer-box textarea {
+  .composer-box textarea {
     font-size: 16px;
     min-height: 44px;
     padding: 10px 8px;
@@ -127,7 +130,7 @@ html:where([data-cv-ui="1"]) {
     overflow-y: auto;
     overscroll-behavior-y: none;
   }
-  &[data-cv-chat] .composer-box textarea:not([rows="1"]) {
+  .composer-box textarea:not([rows="1"]) {
     margin-block: 8px;
     padding-block: 0;
     max-height: round(down, clamp(2lh, calc(var(--viewport-height, 100dvh) * .18), 5lh), 1lh);
@@ -135,10 +138,10 @@ html:where([data-cv-ui="1"]) {
   /* Keep all shortcuts in thumb reach. Multi-line drafts and long action
      labels get the full width above the buttons on narrow phones. */
   @media (max-width: 480px) {
-    &[data-cv-chat] .composer-box:has(textarea[rows="1"]):not(:has(.text-send)) {
+    .composer-box:has(textarea[rows="1"]:not([data-wide])):not(:has(.text-send)) {
       flex-wrap: nowrap;
     }
-    &[data-cv-chat] .composer-box:not(:has(.text-send)) textarea[rows="1"] {
+    .composer-box:not(:has(.text-send)) textarea[rows="1"]:not([data-wide]) {
       flex: 1 1 0;
       order: 0;
       width: auto;
@@ -147,7 +150,7 @@ html:where([data-cv-ui="1"]) {
   /* Keep jump, remove and assign on a single line for an ordinary reply.
      Preserve the full header for multiple sources or extra actions. */
   @media (min-width: 350px) {
-    &[data-cv-chat] .composer .quote-bar:has(> .quote-chips > .quote-chip:only-child > .quote-chip-rm:nth-child(2)):has(> .quote-bar-head > span.quote-bar-title:first-child + .btn:last-child) {
+    .composer .quote-bar:has(> .quote-chips > .quote-chip:only-child > .quote-chip-rm:nth-child(2)):has(> .quote-bar-head > span.quote-bar-title:first-child + .btn:last-child) {
       flex-direction: row-reverse;
       align-items: center;
       gap: 6px;
@@ -155,11 +158,14 @@ html:where([data-cv-ui="1"]) {
       --cv-quote-width: 42%;
       --cv-quote-body: 1;
     }
-    &[data-cv-chat] .quote-bar-head { flex: none; max-width: var(--cv-quote-width, 100%); }
-    &[data-cv-chat] .quote-bar-head .btn { white-space: normal; overflow-wrap: anywhere; }
-    &[data-cv-chat] .quote-bar-head span.quote-bar-title { display: var(--cv-quote-heading, inline-flex); }
-    &[data-cv-chat] .quote-chips { flex: var(--cv-quote-body, initial); min-width: 0; }
+    .quote-bar-head { flex: none; max-width: var(--cv-quote-width, 100%); }
+    .quote-bar-head .btn { white-space: normal; overflow-wrap: anywhere; }
+    .quote-bar-head span.quote-bar-title { display: var(--cv-quote-heading, inline-flex); }
+    .quote-chips { flex: var(--cv-quote-body, initial); min-width: 0; }
   }
+}
+
+html:where([data-cv-ui="1"]) {
   &[data-cv-chat] .msg-fold.is-closed {
     --cv-preview: clamp(132px, calc(var(--viewport-height, 100dvh) * .32), 284px);
     max-height: var(--cv-preview) !important;
@@ -209,6 +215,9 @@ html:where([data-cv-ui="1"]) {
     }
   }
 
+}
+
+html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
   /* My opens a detail directly. Only enhance recognized settings pages.
      The web app still owns the permitted links, forms and their handlers. */
   .settings[data-cv-settings] {
@@ -217,6 +226,12 @@ html:where([data-cv-ui="1"]) {
     --cv-ink: #9b400b;
     --cv-tint: #f8ede5;
     background: var(--cv-base);
+  }
+  .settings[data-cv-settings]:where(.layout[data-web-phone] *) {
+    --cv-base: light-dark(#f2f2f7, #000);
+    --cv-panel: light-dark(#fff, #1c1c1e);
+    --cv-ink: light-dark(#9b400b, #ffb56e);
+    --cv-tint: light-dark(#f8ede5, #42291b);
   }
   .settings[data-cv-dark] {
     --cv-base: #000;
@@ -234,7 +249,7 @@ html:where([data-cv-ui="1"]) {
   }
   .settings[data-cv-settings] > .conv-header h2 > span { display: none; }
   .settings[data-cv-settings] > .conv-header .header-actions { gap: 0; }
-  .settings[data-cv-settings] > .conv-header :is(h2 > a, .header-actions > a, .header-actions > button) {
+  .settings[data-cv-settings] > .conv-header :is(h2 > :is(a, .icon-btn), .header-actions > a, .header-actions > button) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -248,13 +263,13 @@ html:where([data-cv-ui="1"]) {
     gap: 0;
     box-shadow: none;
   }
-  .settings[data-cv-settings] > .conv-header :is(h2 > a, .header-actions > a) {
+  .settings[data-cv-settings] > .conv-header :is(h2 > :is(a, .icon-btn), .header-actions > a) {
     background: var(--material-pill);
     border-radius: 50%;
     box-shadow: inset 0 0 0 .5px var(--line), 0 2px 7px #00000008;
   }
   .settings[data-cv-settings] > .conv-header svg { width: 20px; height: 20px; }
-  .settings[data-cv-settings] > .conv-header h2 > a svg { width: 23px; height: 23px; }
+  .settings[data-cv-settings] > .conv-header h2 > :is(a, .icon-btn) svg { width: 23px; height: 23px; }
   .settings[data-cv-settings] .cv-settings-title {
     display: flex;
     position: absolute;
@@ -496,6 +511,9 @@ html:where([data-cv-ui="1"]) {
   .settings[data-cv-settings] .account-quota-meter:not(.over) { --account-quota-fill: var(--cv-ink); }
   .settings[data-cv-settings] .settings-row-title { font-size: 16px; font-weight: 400; }
 
+}
+
+html:where([data-cv-ui="1"]) {
   /* Only hide the fallback after the app has opted into a native bar. */
   .settings[data-cv-native] > .conv-header { display: none; }
   .settings[data-cv-native] .account-profile-row { position: relative; }
@@ -565,5 +583,102 @@ html:where([data-cv-ui="1"]) {
     .msg-text a.msg-link,
   &[data-cv-chat] .msg:not(.selecting) > .thumbs .thumb-wrap > button.thumb {
     touch-action: pan-y pinch-zoom;
+  }
+}
+
+/* Browser navigation stays reachable without the native dock. */
+.material-picker { display: contents; }
+.material-caption { display: none; }
+.layout[data-web-phone] {
+  .sidebar-head, .conversation > .conv-header { height: 48px; }
+  .sidebar-mobile-lead .space-switcher-btn {
+    background: var(--material-pill);
+    border-radius: 24px;
+    font-size: 16px;
+    font-weight: 600;
+    box-shadow: inset 0 0 0 .5px var(--line), 0 2px 8px #0000000d;
+  }
+  .sidebar .search .input-icon input { border-radius: 22px; }
+  .list-tabs button { min-height: 44px; font-size: 15px; }
+  .list-tabs button.active { color: var(--accent-text); }
+  .attention-row, .work-list-group { border-radius: 16px; }
+  .conv-list .conv-item { padding-block: 10px; }
+  .library-view { background: var(--sidebar); }
+  .library-head { min-height: 44px; }
+  .library-head h1 { font-size: 18px; margin: 0; }
+  .library-tools input, .library-tools .seg, .library-tools .seg button { border-radius: 22px; }
+  .library-tools input { background: var(--surface-raised); }
+  .library-list { background: var(--surface-raised); padding-inline: 12px; border-radius: 18px; }
+  .library-row:last-child { border-bottom: 0; }
+  .library-row .file-name-button { white-space: normal; overflow-wrap: anywhere; }
+  .settings[data-cv-index] .settings-tabs a.active { color: var(--cv-ink); font-weight: 600; }
+  .settings[data-cv-settings] .account-usage-stats > div { flex: 1 0 max-content; }
+  .settings .cv-settings-title { font-weight: 600; text-wrap: balance; border-radius: 12px; }
+  .settings :is(.cv-settings-title, .settings-tabs a):focus-visible {
+    outline: 2px solid var(--cv-ink);
+    outline-offset: -2px;
+  }
+  .settings .cv-settings-title::after { flex: none; }
+  .settings[data-cv-team] .cv-settings-title { left: calc(50% - 22px); max-width: calc(100% - 164px); }
+  .settings[data-cv-team] .header-actions button { color: var(--text); }
+  .settings[data-cv-settings] .settings-tabs :is(a, button) { overflow-wrap: anywhere; }
+  .settings[data-cv-settings] .settings-tabs a::after { flex-shrink: 0; }
+
+  /* Leave room for the prompt and the attachment's remove action when answering. */
+  .composer-extras:has(> .reply-bar) > .pending-list {
+    margin-bottom: 4px !important;
+    max-height: max(52px, calc(var(--viewport-height, 100dvh) * .16));
+  }
+  .composer-extras:has(> .reply-bar) .pending:not(.error) { padding-block: 0; min-height: 44px; }
+  .reply-bar { padding-block: 4px; margin-bottom: 4px; border-radius: 12px; }
+  .composer .quote-bar { margin-bottom: 3px; padding-block: 0; gap: 0; }
+  .quote-bar-head { gap: 3px; }
+  .quote-bar-head .btn, .quote-bar-head button.quote-bar-title { min-width: 44px; min-height: 44px; }
+  .composer-box textarea:not([rows="1"]) { margin-block: 4px; }
+  .quote-chip .primary-source { white-space: nowrap; }
+  .quote-chip:has(.material-picker) .primary-source {
+    max-width: 28%;
+    line-height: 1.2;
+    white-space: normal;
+    text-align: center;
+  }
+  .composer-extras:has(> .reply-bar) > .pending-list:has(.error) { max-height: none; }
+  .quote-bar-head .btn { padding-inline: 8px; }
+  .quote-chip:has(.material-picker) {
+    flex: 0 0 96%;
+    max-width: 96%;
+  }
+  .quote-chip:has(.material-picker) .quote-chip-jump {
+    flex: none;
+    min-width: 44px;
+    justify-content: center;
+  }
+  .quote-chip:has(.material-picker) .quote-chip-jump > :not(.mono) { display: none; }
+  .material-picker { display: flex; position: relative; flex: 1; min-width: 44px; }
+  .material-caption {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 44px;
+    width: 100%;
+    padding: 0 6px;
+    border-radius: 10px;
+    color: var(--accent-text);
+    background: var(--fill);
+    font-size: 13px;
+  }
+  .material-caption bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .material-caption .material-end { flex: none; margin-inline-start: -4px; }
+  .material-caption svg, .material-caption strong { flex: none; }
+  .material-picker:focus-within { box-shadow: var(--ring); border-radius: 10px; }
+  .quote-chip .material-picker select.quote-material {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    max-width: none;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
   }
 }

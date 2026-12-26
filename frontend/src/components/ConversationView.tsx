@@ -17,7 +17,7 @@ import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
 import Icon from "./Icon";
 import PendingVideoPreview from "./PendingVideoPreview";
-import { isPhone, navigate, RouteVisible, usePhone } from "../layout";
+import { isPhone, navigate, RouteVisible, usePhone, useWebPhone } from "../layout";
 import Menu from "./Menu";
 import { boardLink, boardMessage, BoardShortcut, BoardView } from "./Whiteboard";
 import { openFeatureHelp } from "./FeatureHelp";
@@ -160,6 +160,14 @@ interface Props {
   onChanged: () => void;
   onMessagePosted: () => void;
   onDeleted: (conversationId: string) => void;
+}
+
+// Reserve the full row for longer unbroken drafts too. Only update on
+// committed edits, so a composing IME never moves the caret between rows.
+function composerSize(text: string) {
+  const rows = Math.min(8, text.split("\n", 8).length);
+  const wide = text.slice(0, 16).replace(/[^\x00-\x7f]/g, "xx").length >= 16;
+  return { rows, wide };
 }
 
 const PAGE = 40;
@@ -558,7 +566,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   textRef.current = text;
   const composingRef = useRef(false);
   const composerExtrasRef = useRef<HTMLDivElement>(null);
-  const [composerRows, setComposerRows] = useState(() => Math.min(8, Math.max(1, savedDraft(conversationId).split("\n").length)));
+  const [composer, setComposerSize] = useState(() => composerSize(text));
   const compKey = composerMapKey(conversationId);
   const draftScope = scopedPrefix("convault.draft.");
   const persistDraftText = useCallback((v: string, persist = true) => {
@@ -571,7 +579,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const setText = (v: string, persist = true) => {
     persistDraftText(v, persist);
     setTextState(v);
-    setComposerRows(Math.min(8, Math.max(1, v.split("\n").length)));
+    setComposerSize(composerSize(v));
   };
   restorePending(conversationId);
   const allUploads = usePending(conversationId);
@@ -622,6 +630,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
   const [transfers, setTransfers] = useState<TransferSummary[]>([]);
   const routeVisible = useContext(RouteVisible);
+  const webPhone = useWebPhone();
   const phone = usePhone(); // the header and the message box have less room
   const [workSel, setWorkSel] = useState<string | null>(target?.work ?? null);
   const [workListState, setWorkListState] = useState<WorkListState>("loading");
@@ -1384,7 +1393,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
       }
       if (!drafts.has(compKey) && !composingRef.current) {
         setTextState("");
-        setComposerRows(1);
+        setComposerSize(composerSize(""));
         setMention(null);
       }
       memoryOnlyDraft.current = undefined;
@@ -2513,7 +2522,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     setQuoteReturn(null);
     if (retry.draftRevision === undefined || retry.draftRevision === (sent.draft?.revision ?? null)) {
       setTextState("");
-      setComposerRows(1);
+      setComposerSize(composerSize(""));
     }
     scrollMode.current = "bottom";
     composerListeners.forEach((l) => l());
@@ -2527,7 +2536,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (!textRef.current && sent.submittedText && !composingRef.current && drafts.get(sent.mapKey) === sent.draft &&
         (sent.request.draftRevision === undefined || sent.request.draftRevision === (sent.draft?.revision ?? null))) {
       setTextState(sent.submittedText);
-      setComposerRows(Math.min(8, Math.max(1, sent.submittedText.split("\n").length)));
+      setComposerSize(composerSize(sent.submittedText));
     }
   }
 
@@ -4346,13 +4355,13 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     </button>
                   )}
                   {!quickAssign && !notifyMembers.length && (
-                    <button type="button" className="btn small" onClick={() => openMentionPicker("assign")}>
-                      {tr("@ 智能体派单")}
+                    <button type="button" className="btn small" aria-label={tr("@ 智能体派单")} onClick={() => openMentionPicker("assign")}>
+                      {webPhone ? tr("派单") : tr("@ 智能体派单")}
                     </button>
                   )}
                   {!quickAssign && !sourcesCollapsed && quoted.length >= 2 && (
-                    <button type="button" className="btn small" onClick={() => setBriefSources(quoted)}>
-                      <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
+                    <button type="button" className="btn small" aria-label={tr("提炼此次要求…")} onClick={() => setBriefSources(quoted)}>
+                      <Icon name="sparkle" size={13} /> {webPhone ? tr("提炼") : tr("提炼此次要求…")}
                     </button>
                   )}
                   {quoted.length > 1 && (
@@ -4650,7 +4659,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
                             : tr("发消息")
                     }
                     aria-label={tr("消息内容")}
-                    rows={composerRows}
+                    rows={composer.rows}
+                    data-wide={webPhone && composer.wide ? true : undefined}
                     maxLength={config?.max_message_chars}
                   />
                   {canRecordVoice && (

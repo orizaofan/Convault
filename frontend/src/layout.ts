@@ -72,3 +72,13 @@ const subscribe = (notify: () => void) => {
 export function usePhone(): boolean {
   return useSyncExternalStore(subscribe, () => phoneNow);
 }
+
+// WKWebView's script handler lives in an isolated content world. Its DOM flag
+// is the shared signal, including delayed startup and fallback to web controls.
+const bridge = new MutationObserver(() => listeners.forEach(notify => notify()));
+bridge.observe(document.documentElement, { attributes: true, attributeFilter: ["data-cv-ui"] });
+if (import.meta.hot) import.meta.hot.dispose(() => bridge.disconnect());
+
+export function useWebPhone(): boolean {
+  return useSyncExternalStore(subscribe, () => phoneNow && document.documentElement.dataset.cvUi !== "1");
+}

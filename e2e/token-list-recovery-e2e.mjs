@@ -58,10 +58,12 @@ for (const engine of [chromium, webkit]) {
     await retried;
     await region.getByRole('status').waitFor();
     assert.ok(await row.getByText(token.name, { exact: true }).isVisible());
+    await page.locator('.cv-settings-title').click();
     await page.locator('.settings-tabs a[href="#/settings/account"]').click();
     await page.getByRole('region', { name: '我的工作区' }).waitFor();
     // Re-enter and finish the new read first, then fail the abandoned request.
     response = { json: list([]) };
+    await page.locator('.cv-settings-title').click();
     await page.locator('.settings-tabs a[href="#/settings/tokens"]').click();
     await empty.waitFor();
     const abandoned = page.waitForResponse(r => r.url().endsWith('/api/tokens') && r.status() === 503);

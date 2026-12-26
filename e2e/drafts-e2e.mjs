@@ -11,6 +11,9 @@
 //   BASE_URL=... ADMIN_PASSWORD=... [SHOTS_DIR=...] node drafts-e2e.mjs
 import { chromium } from "playwright";
 import crypto from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8080";
 const PASSWORD = process.env.ADMIN_PASSWORD;
@@ -56,6 +59,7 @@ const stored = () => page.evaluate(() => Object.keys(localStorage).filter((k) =>
 
 const EXECUTOR = ["read", "append_messages", "upload_attachments", "execute_work"];
 const cleanup = { convs: [], tokens: [] };
+const uploadDir = await mkdtemp(join(tmpdir(), "convault-upload-"));
 try {
   const conv = await json("POST", "/api/conversations", { title: `Drafts ${STAMP}` });
   cleanup.convs.push(conv.id);
@@ -84,8 +88,11 @@ try {
   await page.locator(".pending.done", { hasText: "done.txt" }).waitFor();
   // The next upload cannot reach the server: the reload cuts it off.
   const cut = { name: "cut.txt", mimeType: "text/plain", buffer: Buffer.from(`interrupted ${STAMP}\n`.repeat(50)) };
+  // Re-select the same file. Two in-memory payloads get different lastModified timestamps.
+  const originalFile = join(uploadDir, cut.name);
+  await writeFile(originalFile, cut.buffer);
   await page.route("**/api/upload-sessions/*/chunks/*", (route) => route.abort("connectionreset"));
-  await fileInput.setInputFiles(cut);
+  await fileInput.setInputFiles(originalFile);
   await page.locator(".pending", { hasText: "cut.txt" }).waitFor();
   await page.waitForTimeout(600);
   await page.reload();
@@ -99,7 +106,7 @@ try {
   await page.getByText("An attachment did not finish uploading; choose it again or remove it").waitFor();
   assert((await box.inputValue()) === `With files ${STAMP}`, "the text with them is back too");
   await shot(page, "drafts-1-uploads-restored");
-  await fileInput.setInputFiles(cut);
+  await fileInput.setInputFiles(originalFile);
   await page.locator(".pending.done", { hasText: "cut.txt" }).waitFor();
   assert((await page.locator(".pending", { hasText: "cut.txt" }).count()) === 1, "the re-chosen file replaces its entry");
   await page.getByRole("button", { name: "Send" }).click();
@@ -192,6 +199,7 @@ try {
   assert(!errors.length, `no page errors: ${errors.join("; ")}`);
   console.log(`ALL ${step} CHECKS PASSED`);
 } finally {
+  await rm(uploadDir, { recursive: true, force: true });
   for (const id of cleanup.convs) await json("DELETE", `/api/conversations/${id}`).catch(() => {});
   for (const id of cleanup.tokens) await json("DELETE", `/api/tokens/${id}`).catch(() => {});
   console.log(`cleanup: deleted ${cleanup.convs.length} test conversation(s), revoked ${cleanup.tokens.length} temporary token(s)`);

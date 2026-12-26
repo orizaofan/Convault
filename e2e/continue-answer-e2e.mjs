@@ -125,13 +125,20 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 402], [c
         document.dispatchEvent(new Event('visibilitychange'));
       });
       await page.context().setOffline(false);
-      await page.setViewportSize({width, height: 488});
+      await page.setViewportSize({width, height: 346});
+      await page.waitForFunction(() => {
+        const extras = document.querySelector('.composer-extras').getBoundingClientRect();
+        return ['.reply-q', '.pending.done'].every(selector => {
+          const rect = document.querySelector(selector)?.getBoundingClientRect();
+          return rect && rect.top >= extras.top - 1 && rect.bottom <= extras.bottom + 1;
+        });
+      });
       assert.equal(await input.inputValue(), '是，按地区统计。');
       assert.deepEqual(await input.evaluate(el => [el.selectionStart, el.selectionEnd]), [4, 4]);
       assert.match(await reply.innerText(), /#2/);
       const send = button(page, '发送回答');
       const bounds = await send.boundingBox();
-      assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 488, 'send control in reduced viewport');
+      assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= 346, 'send control in reduced viewport');
       assert.equal(posts.length, 0);
       await page.setViewportSize({width, height:874});
     }

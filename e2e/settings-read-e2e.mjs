@@ -31,7 +31,10 @@ for (const engine of [chromium, webkit]) {
           ? { status: 503, json: { detail: 'fixture failure ' + path } }
           : { json: data }));
       }
-      const open = tab => page.locator('.settings-tabs a[href="#/settings/' + tab + '"]').click();
+      const open = async tab => {
+        if (page.viewportSize().width <= 760) await page.locator('.cv-settings-title').click();
+        await page.locator('.settings-tabs a[href="#/settings/' + tab + '"]').click();
+      };
       const issue = path => page.getByRole('alert').filter({ hasText: 'fixture failure ' + path });
       const recover = async path => {
         await issue(path).waitFor();

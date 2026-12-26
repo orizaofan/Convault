@@ -33,7 +33,10 @@ for (const engine of [chromium, webkit]) {
         await active.waitFor();
         assert.equal(await active.evaluate(link => getComputedStyle(link.parentElement).flexDirection), 'column');
         await page.setViewportSize({ width, height: 1024 });
-        await page.waitForFunction(() => {
+        if (width <= 760) {
+          await page.locator('.cv-settings-title').waitFor();
+          assert.equal(await active.isVisible(), false);
+        } else await page.waitForFunction(() => {
           const link = document.querySelector('.settings-tabs a.active');
           const nav = link.parentElement;
           const linkRect = link.getBoundingClientRect();
@@ -46,6 +49,11 @@ for (const engine of [chromium, webkit]) {
         assert.ok(await page.locator('.heartbeat-detail').isVisible());
         await page.keyboard.press('ArrowLeft');
         assert.ok(await heartbeat.locator('.unknown:focus').isVisible());
+        if (width <= 760) {
+          await page.locator('.cv-settings-title').click();
+          await active.waitFor();
+          assert.equal(await active.evaluate(link => getComputedStyle(link.parentElement).flexDirection), 'column');
+        }
         await active.focus();
         await page.keyboard.press(engine === webkit ? 'Alt+Shift+Tab' : 'Shift+Tab');
         assert.equal(await page.locator(':focus').getAttribute('href'), '#/settings/im');

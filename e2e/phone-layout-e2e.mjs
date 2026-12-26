@@ -141,10 +141,18 @@ async function phonePages(page) {
   await onScreen(page.getByLabel('搜索范围'), { scroll: true });
   await onScreen(page.getByLabel('结束日期'), { scroll: true });
   await page.goto(base + '/#/settings/account');
+  const title = page.locator('.cv-settings-title');
+  await onScreen(title);
+  await title.click();
   const tabs = page.locator('.settings-tabs');
+  await tabs.waitFor();
+  assert.equal(await tabs.evaluate(el => getComputedStyle(el).flexDirection), 'column');
   const lineHeight = await tabs.locator('a').first().evaluate(el => el.getBoundingClientRect().height);
   assert.ok(lineHeight < 60, 'settings navigation should fit labels on one line');
-  await onScreen(tabs.locator('.active'));
+  await onScreen(tabs.locator('.active'), { scroll: true });
+  await page.goBack();
+  await tabs.waitFor({ state: 'hidden' });
+  await onScreen(title);
 }
 
 // Playwright does not open the native iOS keyboard. Send its visual-viewport geometry changes

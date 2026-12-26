@@ -39,6 +39,8 @@ export const EN: Record<string, Entry> = {
   "加入输入框的 {n} 个附件": { one: "Add {n} file from the composer", other: "Add {n} files from the composer" },
   "· 随回答发送": "· Send with answer",
   "派单材料 #{seq}": "Assignment material #{seq}",
+  "提炼": "Distill",
+  "整条消息": "Whole message",
   "派单引用整条": "Use whole message for assignment",
   "暂时无法核对智能体访问范围。": "Unable to check agent access right now.",
   "返回文件库": "Back to files",

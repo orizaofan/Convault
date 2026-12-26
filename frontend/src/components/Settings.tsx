@@ -4,7 +4,8 @@ import { BotCheck, BotConnect } from "./BotConnect";
 import FeishuInbox from "./FeishuInbox";
 import { getActiveSpaceId } from "../api";
 import WorkerHealth from "./WorkerHealth";
-import { RouteVisible } from "../layout";
+import { navigate, RouteVisible, useWebPhone } from "../layout";
+import { useMobileBack } from "./useMobileBack";
 import { HelpButton } from "./FeatureHelp";
 import { SettingsReadNotice, useSettingsRead } from "./SettingsRead";
 import { useContext, ChangeEvent, FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
@@ -93,17 +94,39 @@ export default function Settings({
     if (activeTab === "traces") setMaintenanceOpen(true);
   }, [activeTab]);
   const activeLink = useRef<HTMLAnchorElement>(null);
+  const title = useRef<HTMLButtonElement>(null);
+  const webPhone = useWebPhone();
+  const [directory, setDirectory] = useState(false);
+  const showDirectory = webPhone && visible && directory;
+  const closeDirectory = () => {
+    setDirectory(false);
+    requestAnimationFrame(() => title.current?.focus({ preventScroll: true }));
+  };
+  useMobileBack(showDirectory, closeDirectory, true);
+  useEffect(() => { setDirectory(false); }, [activeTab, visible, webPhone]);
+  useEffect(() => {
+    if (!showDirectory) return;
+    activeLink.current?.focus({ preventScroll: true });
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      // The mounted form underneath must not discard its draft on the same Escape.
+      event.preventDefault();
+      closeDirectory();
+    };
+    window.addEventListener("keydown", escape, true);
+    return () => window.removeEventListener("keydown", escape, true);
+  }, [showDirectory]);
 
   useEffect(() => {
     const link = activeLink.current;
     const nav = link?.parentElement;
-    if (!link || !nav) return;
+    if (!link || !nav || (webPhone && !showDirectory)) return;
     const reveal = () => link.scrollIntoView({ block: "nearest", inline: "nearest" });
     reveal();
     const resize = new ResizeObserver(reveal);
     resize.observe(nav);
     return () => resize.disconnect();
-  }, [activeTab, activeTab === "traces" && maintenanceOpen]);
+  }, [activeTab, activeTab === "traces" && maintenanceOpen, webPhone, showDirectory]);
   const returnTo = backHash && !backHash.includes("/settings") ? backHash : spaceHash("#/");
   const pageTitle = privateRoom ? tr("独立工作区") : inSpace ? tr("{name} · 空间设置", { name: activeSpace.name }) : tr("设置");
   const phoneLabels: Record<string, string> = {
@@ -130,33 +153,56 @@ export default function Settings({
     );
   };
   return (
-    <div className="settings" data-phone-settings={visible ? "1" : undefined}
+    <div className="settings" data-cv-settings={webPhone ? activeTab : undefined}
+      data-cv-index={showDirectory || undefined} data-cv-team={webPhone && inSpace ? true : undefined}
+      data-phone-settings={visible ? "1" : undefined}
       data-settings-tab={activeTab} data-settings-title={activeLabel} data-settings-directory={tr("全部设置")}
       data-settings-space={inSpace ? pageTitle : undefined}>
       <header className="conv-header">
         <div className="title-wrap">
           <h2 data-phone-part="settings-heading">
-            <a className="icon-btn" data-phone-part="settings-back" href={returnTo} aria-label={tr("返回会话")} title={tr("返回会话")}>
+            {showDirectory ? (
+              <button type="button" className="icon-btn" aria-label={tr("返回")} onClick={closeDirectory}>
+                <Icon name="back" size={18} />
+              </button>
+            ) : <a className="icon-btn" data-phone-part="settings-back" href={returnTo} aria-label={tr("返回会话")} title={tr("返回会话")}>
               <Icon name="back" size={18} />
-            </a>
+            </a>}
             <span>{pageTitle}</span>
+            {webPhone && (
+              <button ref={title} type="button" className="cv-settings-title"
+                aria-label={showDirectory ? tr("全部设置") : activeLabel + " · " + tr("全部设置")}
+                aria-expanded={showDirectory} disabled={showDirectory} onClick={() => setDirectory(true)}>
+                {showDirectory ? tr("全部设置") : activeLabel}
+              </button>
+            )}
           </h2>
         </div>
         <div className="header-actions">
           {inSpace && onExitSpace && (
-            <button type="button" className="btn small ghost" onClick={onExitSpace}>
+            <button type="button" className="btn small ghost" aria-label={tr("返回我的空间")} onClick={onExitSpace}>
               <Icon name="user" size={15} />
               {tr("返回我的空间")}
             </button>
           )}
-          <a className="btn small ghost" data-phone-part="settings-help" href="#/help" aria-label={tr("帮助文档")} title={tr("帮助文档")}>
+          <a className="btn small ghost" data-phone-part="settings-help" href="#/help"
+            onClick={showDirectory ? e => { e.preventDefault(); navigate("#/help"); } : undefined} aria-label={tr("帮助文档")} title={tr("帮助文档")}>
             <Icon name="book" size={15} />
             {!privateRoom && tr("帮助文档")}
           </a>
         </div>
       </header>
       <div className="settings-body">
-        <nav className="settings-tabs" data-phone-part="settings-tabs" aria-label={tr("设置分类")}>
+        <nav className="settings-tabs" data-phone-part="settings-tabs" aria-label={tr("设置分类")}
+          data-cv-space={showDirectory && inSpace ? pageTitle : undefined}
+          onClick={event => {
+            if (!showDirectory || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            const link = (event.target as Element).closest("a");
+            if (!link) return;
+            event.preventDefault();
+            if (link.hash !== location.hash) navigate(link.hash);
+            closeDirectory();
+          }}>
           {userTabs.filter(([k]) => k !== "traces").map(renderTab)}
           {adminTabs.length > 0 && <div className="settings-tabs-sep" aria-hidden="true" />}
           {adminTabs.map(renderTab)}

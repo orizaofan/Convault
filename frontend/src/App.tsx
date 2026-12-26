@@ -27,7 +27,8 @@ import { restartEvents, setSseReconnectHandler, startEvents, stopEvents } from "
 import { forgetSearchResults } from "./uiState";
 import { AUTH_SYNC_KEY, broadcastAuthChange, clearServiceWorkerShare, clearUserBrowserStorage, setStorageSpaceId, setStorageUserId } from "./storageScope";
 import { closeHelp } from "./help/bus";
-import { RouteVisible } from "./layout";
+import { ownsMenuEntry } from "./components/useMobileBack";
+import { RouteVisible, useWebPhone } from "./layout";
 
 // Route-level code splitting keeps the initial conversation bundle fast on mobile and slow links.
 const Settings = lazy(() => import("./components/Settings"));
@@ -147,6 +148,7 @@ function validSessionUser(me: Me | null): me is Me {
 }
 
 export default function App() {
+  const webPhone = useWebPhone();
   const { motion } = useAppearance();
   useLocale(); // a language switch re-renders the whole app in place (nothing is reloaded or remounted)
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -718,7 +720,7 @@ export default function App() {
   const active = convs.find((c) => c.id === activeId) ?? null;
 
   return (
-    <div data-motion={motion} data-phone-layout="1" data-phone-main={hasMain ? "detail" : "list"} className={`layout ${hasMain ? "has-main" : ""} ${fullMain ? "full-main" : ""}`} key={`${userId ?? "anon"}-${spaceKey}`}
+    <div data-motion={motion} data-phone-layout="1" data-web-phone={webPhone || undefined} data-phone-main={hasMain ? "detail" : "list"} className={`layout ${hasMain ? "has-main" : ""} ${fullMain ? "full-main" : ""}`} key={`${userId ?? "anon"}-${spaceKey}`}
       onFocusCapture={event => {
         const target = event.target;
         if (route.view !== "help" && !target.closest(".cmd-palette, .feature-help, .help-drawer, .menu-layer")) {
@@ -804,7 +806,7 @@ export default function App() {
                 onAvatarChange={setAvatarUrl}
                 activeSpace={activeSpace}
                 onSpacesChanged={() => void loadSpaces()}
-                onExitSpace={() => selectSpace(null)}
+                onExitSpace={() => ownsMenuEntry() ? window.location.replace("#/") : selectSpace(null)}
                 backHash={backHash}
               />
             ) : readOnly && (page.view === "new" || page.view === "share") ? (

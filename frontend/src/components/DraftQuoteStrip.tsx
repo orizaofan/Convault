@@ -57,6 +57,8 @@ export default function DraftQuoteStrip({ quotes, collapsed, assigning, userId, 
         const snip = file?.original_name ?? (m.selectedFile ? tr("文件不可用") :
           m.text.trim() ? m.text.replace(/\s+/g, " ").trim().slice(0, 48) :
           m.attachments.length ? tr("{n} 个附件", { n: m.attachments.length }) : tr("（无文字）"));
+        const extension = selected?.original_name.match(/\.[a-z0-9]{1,6}$/i)?.[0];
+        const materialIndex = selected ? m.attachments.indexOf(selected) + 1 : 0;
         const marked = feedback?.id === m.id;
         const label = file ? tr("定位附件 {name} · 消息 #{seq}", { name: snip, seq: m.seq })
           : tr("跳转到消息 #{seq}", { seq: m.seq });
@@ -71,17 +73,26 @@ export default function DraftQuoteStrip({ quotes, collapsed, assigning, userId, 
               <span className="quote-chip-text" dir="auto">{snip}</span>
             </button>
             {(m.attachments.length > 1 || m.selectedFile) && !m.requirement_brief && (
-              <select className="quote-material" aria-label={tr("派单材料 #{seq}", { seq: m.seq })}
-                value={m.selectedFile ?? ""} onChange={e => {
-                  const selectedFile = e.target.value || undefined;
-                  update(rows => rows.map(row => row.id === m.id ? { ...row, selectedFile } : row));
-                }}>
-                <option value="">{tr("派单引用整条")}</option>
-                {m.selectedFile && !selected && <option disabled value={m.selectedFile}>{tr("文件不可用")}</option>}
-                {m.attachments.map((a, i) => <option value={a.id} key={a.id}>
-                  {i + 1}. {a.original_name} · {a.id.slice(-6)}
-                </option>)}
-              </select>)}
+              <span className="material-picker">
+                <span className="material-caption" aria-hidden="true">
+                  {selected ? <><strong>{materialIndex}.</strong>
+                    <bdi>{extension ? selected.original_name.slice(0, -extension.length) : selected.original_name}</bdi>
+                    {extension && <span className="material-end">{extension}</span>}</>
+                    : m.selectedFile ? tr("文件不可用") : tr("整条消息")}
+                  <Icon name="chevronDown" size={14} />
+                </span>
+                <select className="quote-material" aria-label={tr("派单材料 #{seq}", { seq: m.seq })}
+                  value={m.selectedFile ?? ""} onChange={e => {
+                    const selectedFile = e.target.value || undefined;
+                    update(rows => rows.map(row => row.id === m.id ? { ...row, selectedFile } : row));
+                  }}>
+                  <option value="">{tr("派单引用整条")}</option>
+                  {m.selectedFile && !selected && <option disabled value={m.selectedFile}>{tr("文件不可用")}</option>}
+                  {m.attachments.map((a, i) => <option value={a.id} key={a.id}>
+                    {i + 1}. {a.original_name} · {a.id.slice(-6)}
+                  </option>)}
+                </select>
+              </span>)}
             {!assigning && quotes.length > 1 && (index === 0
               ? <span className="primary-source small">{tr("主回复")}</span>
               : <button className="primary-source link-btn small" type="button"

@@ -30,7 +30,9 @@ for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
       const toggle = page.getByRole('button',{name:'维护工具'});
       const link = page.getByRole('link',{name:'调用追踪',exact:true});
       await page.goto(base + (personal ? '/#/settings/account' : '/#/w/7/settings/traces'));
+      const directory = page.locator('.cv-settings-title');
       if (personal) {
+        if (width <= 760) await directory.click();
         assert.equal(await toggle.getAttribute('aria-expanded'),'false');
         assert.equal(await link.count(),0);
         await toggle.click();
@@ -38,8 +40,13 @@ for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
       }
       await page.locator('.wf-group summary .tag.err').waitFor();
       assert.equal(await page.locator('.wf-group[open]').count(),0);
+      if (width <= 760) await directory.click();
       assert.equal(await toggle.getAttribute('aria-expanded'),'true');
       assert.equal(await link.getAttribute('aria-current'),'page');
+      if (width <= 760) {
+        await page.goBack();
+        await page.locator('.settings-content').waitFor();
+      }
       const show = page.getByRole('button',{name:'导出日志'});
       if (role === 'member') {
         assert.equal(await show.count(),0);

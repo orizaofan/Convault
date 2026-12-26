@@ -5,6 +5,9 @@ import { chromium, webkit } from "playwright";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import crypto from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const base = process.env.BASE_URL;
 const browser = await (process.env.BROWSER === "webkit" ? webkit : chromium).launch();
@@ -14,6 +17,7 @@ const failures = [], errors = [];
 page.on("pageerror", e => errors.push(e.message));
 const check = (value, name) => { console.log(`${value ? "PASS" : "FAIL"}: ${name}`); if (!value) failures.push(name); };
 let cid, json;
+const uploadDir = await mkdtemp(join(tmpdir(), "convault-upload-"));
 try {
   await page.goto(base);
   await page.locator('input[autocomplete="username"]').fill(process.env.ADMIN_USERNAME ?? "admin");
@@ -59,11 +63,14 @@ try {
   const input = page.locator('input[type="file"]').first();
   await box.waitFor();
   const file = { name: "failed-unsent.txt", mimeType: "text/plain", buffer: Buffer.from("Unsent content must survive failure and reload.") };
+  // Re-select the same file. Two in-memory payloads get different lastModified timestamps.
+  const originalFile = join(uploadDir, file.name);
+  await writeFile(originalFile, file.buffer);
   // A final, non-retriable response deterministically reaches the same error->persistence path as
   // the transient failed hint observed before Safari navigation. It does not prove unload timing.
   await page.route("**/api/upload-sessions/*/chunks/*", route => route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ detail: "Synthetic upload rejection" }) }));
   await box.fill("KEEP-TEXT-DRAFT");
-  await input.setInputFiles(file);
+  await input.setInputFiles(originalFile);
   await page.locator(".pending.error", { hasText: file.name }).waitFor();
   const key = `convault.draft.u${(await json("GET", "/api/auth/me")).user_id}.uploads:${cid}`;
   check(await page.evaluate(k => !!localStorage.getItem(k), key), "failed unsent upload remains in the saved queue");
@@ -75,7 +82,7 @@ try {
   check(await restored.count() === 1 && (await restored.innerText()).includes("Synthetic upload rejection"), "restored failed file keeps its actual failure reason");
   check(await box.inputValue() === "KEEP-TEXT-DRAFT", "text draft survives the upload failure and reload");
   check(await page.getByRole("button", { name: "Send", exact: true }).isDisabled(), "recovered failed attachment still prevents sending an incomplete draft");
-  await input.setInputFiles(file);
+  await input.setInputFiles(originalFile);
   await page.locator(".pending.done", { hasText: file.name }).waitFor();
   check(await page.locator(".pending", { hasText: file.name }).count() === 1, "choosing the original file replaces its recovered row");
   await page.getByRole("button", { name: "Send", exact: true }).click();
@@ -106,6 +113,7 @@ try {
   console.log(JSON.stringify({ browser: process.env.BROWSER ?? "chromium", failures }));
   if (!process.env.BASELINE) assert.equal(failures.length, 0, failures.join("; "));
 } finally {
+  await rm(uploadDir, { recursive: true, force: true });
   if (cid) await json("DELETE", `/api/conversations/${cid}`);
   await browser.close();
 }
