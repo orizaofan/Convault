@@ -26,8 +26,9 @@
     <footer class="clip-footer">
       <div id="clip-status" class="msg hidden" role="status"></div>
       <button type="button" class="btn primary" id="btn-clip" disabled>保存至 Drive 并剪藏帖子</button>
-      <div id="clip-done" class="done-bar hidden">
-        <span>已归档到 Convault</span>
+      <div id="clip-done" class="done-bar hidden" role="status">
+        <svg class="tick" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.4"/></svg>
+        <span></span>
         <a id="open-conv-link" href="#" target="_blank" rel="noreferrer">打开会话 ↗</a>
       </div>
     </footer>
@@ -50,6 +51,7 @@
       <div class="progress" role="status"></div>
     </section>
   </template>
+  <script src="save.js"></script>
   <script src="drive.js"></script>
   <script src="x-media.js"></script>
   <script src="video.js"></script>

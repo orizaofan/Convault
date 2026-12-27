@@ -1,4 +1,4 @@
-// A capture lives only in this popup. No screenshot bytes go into extension storage.
+// A capture lives only in this popup until the reader saves it. See shotStore in save.js for the hand-over.
 const screenshot = (() => {
   let full = false;
   let result = null;
@@ -142,7 +142,7 @@ const screenshot = (() => {
     busy = value;
     for (const button of document.querySelectorAll(".shot-tools button")) button.disabled = value;
     $("shot-copy").disabled = value || !!result?.copying;
-    $("btn-clip").disabled = value || !result;
+    syncSave();
   }
 
   async function copyImage() {
@@ -170,11 +170,10 @@ const screenshot = (() => {
   async function take(long) {
     if (busy || state.mode !== "screenshot") return;
     clear();
+    resetClip();
     full = long;
     const current = revision;
     lock(true);
-    $("clip-done").classList.add("hidden");
-    hideMsg($("clip-status"));
     $("shot-visible").setAttribute("aria-pressed", String(!long));
     $("shot-full").setAttribute("aria-pressed", String(long));
     const info = $("shot-info");
@@ -211,7 +210,7 @@ const screenshot = (() => {
     if (active) return take(false);
     clear();
     busy = false;
-    $("btn-clip").disabled = false;
+    syncSave();
   }
 
   function init() {
@@ -220,5 +219,5 @@ const screenshot = (() => {
     $("shot-retry").onclick = () => take(full);
     $("shot-copy").onclick = copyImage;
   }
-  return { mode, init, lock, get value() { return result; } };
+  return { mode, init, lock, get value() { return result; }, get busy() { return busy; } };
 })();

@@ -168,7 +168,7 @@ export async function checkVideo({page, context, card, open, clips, worker}) {
   assert.equal(clips.length, initial);
   await file.setInputFiles({name:"quote.mp4",mimeType:"video/mp4",buffer:Buffer.from("0000ftypisom0000")});
   await video.locator("#btn-clip").click();
-  await video.getByText(/剪藏失败.*503/).waitFor({timeout:10000}).catch(async e => {
+  await video.getByText(/没存上.*503/).waitFor({timeout:10000}).catch(async e => {
     console.error(await video.locator("body").innerText());
     throw e;
   });

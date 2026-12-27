@@ -243,7 +243,7 @@ try {
   const imageOnly = await popup.save();
   assert.equal(imageOnly.url, "https://x.com/pic/status/778");
   assert.match(imageOnly.markdown, /media\/missing/);
-  assert.match(await popup.evaluate("document.body.innerText"), /成功上传 0\/1/);
+  assert.match(await popup.evaluate("document.body.innerText"), /1 张图片没存上/);
   await popup.close();
   await checkVideo({page, context, card, open, clips, worker});
   await page.goto("https://ordinary.test/story");
