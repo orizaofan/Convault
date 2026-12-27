@@ -10,7 +10,9 @@ export async function checkNavigation([source, styles, native = true]) {
   const check = (ok, description) => { if (!ok) throw Error(description); };
   let state, recents, thread, lastThreadEvent;
   async function until(test, name) {
-    for (let n = 0; n < 100 && !test(); n++) await new Promise(resolve => requestAnimationFrame(resolve));
+    // A frame count gives lazy routes less time on faster displays.
+    const deadline = performance.now() + 5000;
+    while (!test() && performance.now() < deadline) await new Promise(resolve => requestAnimationFrame(resolve));
     check(test(), name + ' / ' + JSON.stringify(state));
   }
   let tasksPage = null;
@@ -97,15 +99,47 @@ export async function checkNavigation([source, styles, native = true]) {
     await until(() => recents[0]?.title === '临时标题', 'title change ignored');
     const input = one('.sidebar > .search input[type=search]');
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    setter.call(input, 'filter');
-    title.firstChild.nodeValue = '筛选结果';
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    check(recents[0]?.title === '临时标题' && !nav.openRecent(first.id, 'fixture'), 'filtered list used');
-    setter.call(input, '');
-    input.dispatchEvent(new Event('input', { bubbles: true }));
-    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-    check(recents[0]?.title === '临时标题', 'stale search results cached while waiting for full list');
-    title.firstChild.nodeValue = before;
+    // Drive React's real filter. Hold the full list response until the bridge has
+    // observed the cleared input with the previous search results still visible.
+    const originalFetch = window.fetch;
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let filtered = false, reloading = false;
+    window.fetch = async (req, init) => {
+      const url = new URL(req instanceof Request ? req.url : req, location.href);
+      if (url.pathname === '/api/conversations') {
+        if (url.searchParams.get('q') === 'filter') {
+          const response = await originalFetch(req, init);
+          const data = await response.json();
+          data.items[0].title = '筛选结果';
+          filtered = true;
+          return Response.json(data);
+        }
+        if (filtered && !url.searchParams.has('q')) {
+          reloading = true;
+          await pending;
+        }
+      }
+      return originalFetch(req, init);
+    };
+    try {
+      const type = value => {
+        setter.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      type('filter');
+      await until(() => chatList.dataset.listState === 'filtered' && title.textContent === '筛选结果', 'filtered list');
+      check(recents[0]?.title === '临时标题' && !nav.openRecent(first.id, 'fixture'), 'filtered list used');
+      type('');
+      await until(() => reloading && chatList.dataset.listState === 'loading', 'full list pending');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      check(title.textContent === '筛选结果' && recents[0]?.title === '临时标题' && !nav.openRecent(first.id, 'fixture'),
+            'stale search results cached while waiting for full list');
+    } finally {
+      window.fetch = originalFetch;
+      release();
+    }
+    await until(() => chatList.dataset.listState === 'ready' && title.textContent === before, 'full list response');
     await until(() => recents[0]?.title === first.title, 'original list not restored');
   } else check(!recents, 'cache on fallback');
   const firstIdentity = state.profileRevision;
@@ -478,6 +512,8 @@ export async function checkNavigation([source, styles, native = true]) {
   check(Math.abs(list.scrollTop - 224) < 1, 'return from chat lost conversation scroll');
   list.scrollTop = 192;
   check(act('search'), 'global search');
+  // The first visit loads the search chunk before the dock can inspect its back link.
+  await until(() => one('[data-phone-part=search-back]'), 'search page mount');
   await mode('search');
   list.scrollTop = 0;
   check(!act('collect') && !act('account'), 'search accepted an unmounted control');
