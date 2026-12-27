@@ -14,7 +14,7 @@ const question = { ...said, seq: 2, id: 'ask', text: '是否按地区统计？',
   work: { kind: 'question', work_item_id: task.work_item_id } };
 const button = (scope, name) => scope.getByRole('button', { name, exact: true });
 
-async function open(browser, width, messages, work, overrides = {}) {
+async function open(browser, width, messages, work, overrides = {}, routes = [], task = '') {
   const page = await browser.newPage({ viewport: { width, height: 874 }, hasTouch: width < 500, locale: 'zh-CN', serviceWorkers: 'block' });
   page.setDefaultTimeout(5000);
   const errors = [], answers = [], plain = [];
@@ -31,7 +31,8 @@ async function open(browser, width, messages, work, overrides = {}) {
     plain.push(body);
     return route.fulfill({ status: 201, json: { ...said, id: 'sent' + plain.length, seq: 2 + plain.length, text: body.text, client_message_id: body.client_message_id } });
   });
-  await page.goto(base + '/#/c/' + conv.id);
+  for (const [path, body] of routes) await page.route(path, route => route.fulfill({ json: body() }));
+  await page.goto(base + '/#/c/' + conv.id + task);
   return { page, errors, answers, plain, input: page.locator('.composer-box textarea'), reply: page.locator('.reply-bar'), hint: page.locator('.question-hint') };
 }
 
@@ -119,15 +120,15 @@ for (const [engine, width] of [[webkit, 320], [chromium, 402], [chromium, 1280]]
       dispatch: { branch_ids: ['wi_a', 'wi_b'], planner_id: 'wi_plan' } };
     const receipt = { seq: 2, message_id: 'plan', kind: 'result', round: 1, text: '已分配协作任务', files: [], handled_seqs: [], sources: [],
       by: { kind: 'token', token_id: 'bot0', token_name: executor.name }, created_at: message.created_at };
-    t = await open(browser, width, [said, { ...said, id: 'm2', seq: 2 }], [planning]);
+    const chat = [said, { ...said, id: 'm2', seq: 2 }];
     let split = false;
-    const json = f => route => route.fulfill({ json: f() });
-    await t.page.route('**' + prefix + '/work-items*', json(() => list(split ? [planned, final] : [planning])));
-    await t.page.route('**/api/work-items/wi_*/traces*', json(() => ({ items: [] })));
-    await t.page.route('**/api/work-items/wi_*/collaboration', json(() => split ? collab(final, false) : collab(planning, true)));
-    await t.page.route('**/api/work-items/wi_plan', json(() => split ? overview(planned, collab(final, false), [receipt]) : overview(planning, collab(planning, true))));
-    await t.page.route('**/api/work-items/wi_final', json(() => overview(final, collab(final, false))));
-    await t.page.goto(base + '/#/c/' + conv.id + '/w/wi_plan');
+    t = await open(browser, width, chat, [planning], {}, [
+      ['**' + prefix + '/work-items*', () => list(split ? [planned, final] : [planning])],
+      ['**/api/work-items/wi_*/traces*', () => ({ items: [] })],
+      ['**/api/work-items/wi_*/collaboration', () => split ? collab(final, false) : collab(planning, true)],
+      ['**/api/work-items/wi_plan', () => split ? overview(planned, collab(final, false), [receipt]) : overview(planning, collab(planning, true))],
+      ['**/api/work-items/wi_final', () => overview(final, collab(final, false))],
+    ], '/w/wi_plan');
     const detail = t.page.locator('.work-detail[data-task-id=wi_plan]');
     await detail.getByText('协调智能体正在安排分工').waitFor();
     split = true;
@@ -137,12 +138,12 @@ for (const [engine, width] of [[webkit, 320], [chromium, 402], [chromium, 1280]]
     await t.page.close();
 
     // Opened later, the closed planning task points at the work and shows its state, not a tick.
-    t = await open(browser, width, [said, { ...said, id: 'm2', seq: 2 }], [planned, final]);
-    await t.page.route('**/api/work-items/wi_*/traces*', json(() => ({ items: [] })));
-    await t.page.route('**/api/work-items/wi_*/collaboration', json(() => collab(final, false)));
-    await t.page.route('**/api/work-items/wi_plan', json(() => overview(planned, collab(final, false), [receipt])));
-    await t.page.route('**/api/work-items/wi_final', json(() => overview(final, collab(final, false))));
-    await t.page.goto(base + '/#/c/' + conv.id + '/w/wi_plan');
+    t = await open(browser, width, chat, [planned, final], {}, [
+      ['**/api/work-items/wi_*/traces*', () => ({ items: [] })],
+      ['**/api/work-items/wi_*/collaboration', () => collab(final, false)],
+      ['**/api/work-items/wi_plan', () => overview(planned, collab(final, false), [receipt])],
+      ['**/api/work-items/wi_final', () => overview(final, collab(final, false))],
+    ], '/w/wi_plan');
     await detailOf(t.page, 'wi_plan').getByRole('heading', { name: '分工安排' }).waitFor();
     assert.match(await t.page.locator('.progress-trigger').getAttribute('aria-label'), /等待依赖/);
     assert.equal(await t.page.getByText(/基于第 1 轮继续/).count(), 0);
