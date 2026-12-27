@@ -5,7 +5,8 @@ import crypto from "node:crypto";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:8080";
 const browser = await (process.env.BROWSER === "webkit" ? webkit : chromium).launch();
-const context = await browser.newContext({ locale: "en-US", viewport: { width: 908, height: 897 } });
+// The delayed revision below must reach Playwright routing even after a WebKit reload.
+const context = await browser.newContext({ serviceWorkers: "block", locale: "en-US", viewport: { width: 908, height: 897 } });
 const page = await context.newPage();
 const failures = [], errors = [];
 page.on("pageerror", e => errors.push(e.message));
@@ -89,6 +90,17 @@ try {
   await page.waitForTimeout(350);
   check((await text.count()) === 1 && (await text.innerText()).includes("ALPHA original text"), "late previous-file response cannot replace the current preview");
   await page.unrouteAll({ behavior: "wait" });
+  for (const width of [402, 320]) {
+    await page.setViewportSize({ width, height: 780 });
+    const toolbar = viewer.locator(".text-preview-toolbar");
+    await toolbar.waitFor();
+    check(await toolbar.evaluate(el => {
+      const [encoding, wrap, copy] = [...el.querySelectorAll(".text-encoding, :scope > button")].map(b => b.getBoundingClientRect());
+      const search = el.querySelector(".text-find").getBoundingClientRect();
+      return search.bottom <= encoding.top && Math.abs(encoding.y - wrap.y) < 2 && Math.abs(wrap.y - copy.y) < 2 &&
+        encoding.width >= 80 && el.scrollWidth <= el.clientWidth + 1;
+    }), width + "px: encoding, wrap and copy share the row below search");
+  }
   await close().click();
   check(errors.length === 0, `no browser errors (${errors.join("; ")})`);
   console.log(JSON.stringify({ browser: process.env.BROWSER ?? "chromium", failures }));

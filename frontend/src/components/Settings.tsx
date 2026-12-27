@@ -8,7 +8,7 @@ import { navigate, RouteVisible, useWebPhone } from "../layout";
 import { useMobileBack } from "./useMobileBack";
 import { HelpButton } from "./FeatureHelp";
 import { SettingsReadNotice, useSettingsRead } from "./SettingsRead";
-import { useContext, ChangeEvent, FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { useContext, ChangeEvent, FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AccountUsage, api, ApiToken, AppConfig, Conversation, Permission, SpaceSummary, spaceHash, ToolTraceItem, ToolTraceResponse, ToolTraceStats, uploadAccountAvatar, UserRole, WebhookAuthMode, WebhookEventKind } from "../api";
 import { confirmDialog, notify } from "./Dialog";
 import { enforcementLine } from "./RunnerSetup";
@@ -463,6 +463,14 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
   // `base`: what the editor started from; the server applies only this editor's changes to it.
   const [editing, setEditing] = useState<{ id: string; ids: Set<string>; base: string[] } | null>(null);
   const [permEdit, setPermEdit] = useState<{ id: string; perms: Set<Permission>; base: Permission[] } | null>(null);
+  // A late save still completes, but its confirmation belongs to the originating view.
+  const visible = useContext(RouteVisible);
+  const expiryNotice = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const scope = new AbortController();
+    expiryNotice.current = scope;
+    return () => scope.abort();
+  }, [visible, preselect]);
   const [expEdit, setExpEdit] = useState<{ id: string; days: number } | null>(null);
   const [whEdit, setWhEdit] = useState<{
     id: string;
@@ -585,6 +593,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
   // The new expiry counts from today; a revoked or expired token is never revived.
   async function saveExpiry() {
     if (!expEdit) return;
+    const signal = expiryNotice.current?.signal;
     setEditError("");
     try {
       await api("PUT", `/api/tokens/${expEdit.id}/expiry`, { expires_in_days: expEdit.days });
@@ -592,7 +601,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
       setExpEdit(null);
       restore();
       load();
-      notify(tr("已更新有效期"), "info");
+      notify(tr("已更新有效期"), "info", signal);
     } catch (err) {
       setEditError(tr("未保存：{message}", { message: (err as Error).message }));
     }

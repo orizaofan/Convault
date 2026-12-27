@@ -836,6 +836,20 @@ input[type="checkbox"].apple-switch:focus-visible { outline: none; box-shadow: v
   cursor: pointer;
   white-space: nowrap;
 }
+/* On mobile web, put the jump action outside the scrolling text, including
+   when the keyboard or a mention picker leaves only a few lines visible. */
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  html:not([data-cv-ui="1"]) .stream-wrap { flex-direction: column; }
+  html:not([data-cv-ui="1"]) .stream-wrap > .stream { min-height: 0; }
+  html:not([data-cv-ui="1"]) .stream-wrap > .scroll-bottom-btn {
+    position: relative;
+    bottom: auto;
+    align-self: flex-start;
+    flex: none;
+    height: 44px;
+    max-width: 100%;
+  }
+}
 .scroll-bottom-btn:hover { background: var(--fill); }
 .scroll-bottom-btn.has-unread { background: var(--cta-bg); color: var(--cta-fg); font-weight: 600; }
 .scroll-bottom-btn.has-unread:hover { background: var(--cta-hover); }
@@ -1998,6 +2012,12 @@ svg.character .m-shade { display: none; }
 .text-find > .icon { position: absolute; left: 9px; pointer-events: none; }
 .text-find input { flex: 1; min-width: 0; height: 30px; padding: 3px 8px 3px 30px; background: var(--fill); border-color: transparent; border-radius: 8px; }
 .text-encoding { height: 28px; padding: 2px 6px; font-size: 13px; }
+@media (max-width: 500px) {
+  .text-preview-toolbar:has(.text-encoding) .text-find { flex-basis: 100%; }
+  .text-preview-toolbar .text-find input { height: 40px; }
+  .text-preview-toolbar .text-encoding { flex: 1 1 0; min-width: 0; }
+  .text-preview-toolbar:has(.text-encoding) > .btn { flex: none; }
+}
 .text-preview-note { padding: 6px 12px; font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
 .text-preview-cut { color: var(--warn); }
 .text-preview-scroll { flex: 1; min-height: 0; overflow: auto; font-family: ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace; font-size: 13px; line-height: 1.55; }

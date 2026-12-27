@@ -46,6 +46,8 @@ for (const engine of [chromium, webkit]) {
       await button('connected', zh ? '保存有效期' : 'Save expiry').click();
       const saved = row('connected').locator('.fact-saved');
       await saved.waitFor();
+      const confirmation = page.locator('.notice-toast.info');
+      await confirmation.waitFor();
       assert.equal(await row('connected').locator('.fact-saved').count(), 1, 'only the saved value is tinted');
       assert.equal(await saved.evaluate(el => getComputedStyle(el).animationName), reducedMotion === 'reduce' ? 'none' : 'fact-saved');
 
@@ -57,6 +59,31 @@ for (const engine of [chromium, webkit]) {
       await page.locator('.token-inactive > summary').click();
       await row('revoked').locator('.token-row').click();
       assert.equal(await row('revoked').locator('.bot-check, .token-actions').count(), 0, 'a revoked token offers nothing to do');
+      await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+      await page.locator('[data-settings-tab="appearance"]').waitFor();
+      assert.equal(await confirmation.count(), 0, 'the saved expiry notice stays on the token page');
+
+      // A late save must not post a second toast on the next page.
+      await page.evaluate(() => { location.hash = '#/settings/tokens'; });
+      await row('connected').locator('.token-row').click();
+      await change.click();
+      let release, started;
+      const gate = new Promise(resolve => { release = resolve; });
+      const saving = new Promise(resolve => { started = resolve; });
+      await page.route('**/api/tokens/connected/expiry', async route => {
+        started();
+        await gate;
+        await route.fulfill({ json: {} });
+      });
+      await button('connected', zh ? '保存有效期' : 'Save expiry').click();
+      await saving;
+      await page.evaluate(() => { location.hash = '#/settings/appearance'; });
+      await page.locator('[data-settings-tab="appearance"]').waitFor();
+      const savedResponse = page.waitForResponse('**/api/tokens/connected/expiry');
+      release();
+      await savedResponse;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await confirmation.count(), 0, 'a late response cannot show a stale confirmation');
       assert.deepEqual(errors, []);
       await page.close();
       console.log('PASS', engine.name(), width, locale);

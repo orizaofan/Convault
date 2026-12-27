@@ -75,6 +75,11 @@ for (const [engine, width] of [[chromium, 1440], [chromium, 320], [webkit, 402],
         await append();
         await check();
         assert.equal(await pill.count(), 1);
+        if (phone) {
+          const box = await pill.boundingBox();
+          const area = await stream.boundingBox();
+          assert.ok(box.y >= area.y + area.height - 1 && box.height >= 44, 'jump action clears the reading area');
+        }
         assert.match(await pill.innerText(), /2 条新消息/);
       }
       if (gap === 80) {
