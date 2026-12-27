@@ -97,6 +97,14 @@
 .conversation .send:not(:disabled) { background: var(--ember); color: #fff; }
 .conversation .send:hover:not(:disabled) { background: var(--ember-hover); }
 
+/* Beside an open panel the composer lines up with the narrowed messages, and the panel takes the full
+   height. Below this width the panel floats over the page and needs no room. */
+@media (width > 1180px) {
+  .conversation:has(> .conv-body > .side-panel) > .composer { margin-right: var(--panel-w, 380px); }
+  .conv-body > .side-panel { margin-bottom: calc(-1 * var(--composer-h, 0px)); }
+  .conv-body > .resizer.left { margin-bottom: calc(-1 * var(--composer-h, 0px)); }
+}
+
 @media (max-width: 760px) {
   /* Open tasks stay on one line and slide sideways, leaving the height to the conversation. */
   .conversation .work-strip {

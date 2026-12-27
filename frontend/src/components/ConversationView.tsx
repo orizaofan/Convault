@@ -1348,6 +1348,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
   dagModeRef.current = dagMode;
   const lastSeqRef = useRef(lastSeq);
   lastSeqRef.current = lastSeq;
+  // The open side panel runs down past the composer, which keeps to the conversation's own column.
+  const composerRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!panelMode || !el) return;
+    const measure = () => el.parentElement?.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [panelMode, loading]);
   // Only messages that come in while the page is open move into place; history and reloads stay still.
   const settledSeq = useRef<number | null>(null);
   useEffect(() => {
@@ -4206,7 +4217,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           />
         </Suspense>
       )}
-      <footer className="composer" data-phone-part="composer" hidden={chatHidden || selecting !== null}>
+      <footer ref={composerRef} className="composer" data-phone-part="composer" hidden={chatHidden || selecting !== null}>
         {dropNotice && (
           <div className="error-text small composer-note" role="alert">
             {dropNotice}
