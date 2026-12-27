@@ -172,6 +172,8 @@ async function resizeWhileFiltering(page) {
 async function shortKeyboard(page) {
   await page.setViewportSize({ width: 844, height: 390 });
   await page.goto(base + '/#/');
+  // The row is replaced once the app has followed the resize to the phone layout.
+  await page.locator('.phone-row').first().waitFor();
   const filter = page.locator('.sidebar input[type=search]');
   await filter.fill('Quarterly');
   await setKeyboardGeometry(page, 168, 30);
