@@ -1,4 +1,3 @@
-import QuestionOptions from "./QuestionOptions";
 import { observeResults } from "./visibleResults";
 import { useContinueTasks } from "./ContinueTasks";
 import { useLatestRefresh } from "../useLatestRefresh";
@@ -14,6 +13,7 @@ import { api, getActiveSpaceId, Message, ToolTraceItem, ToolTraceResponse, WorkA
 import { formatBytes, formatDateTime, uuid } from "../format";
 import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
+import QuestionOptions from "./QuestionOptions";
 import { HelpButton } from "./FeatureHelp";
 import Icon from "./Icon";
 import ConversationPanel from "./ConversationPanel";
