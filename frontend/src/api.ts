@@ -369,7 +369,7 @@ export interface Message {
   pinned_at?: string | null;
   edited_at?: string | null; // the web admin corrected the text; source still names the author
   text_revision?: number;
-  work?: { work_item_id: string; kind: WorkEntryKind; changes?: string; collection_warning?: string; material_ids: string[]; run_id: string | null; details?: string | null; round?: number | null; answers_question_id?: string; expires_at?: string | null; risk_signals?: RiskSignal[] } | null;
+  work?: { work_item_id: string; kind: WorkEntryKind; changes?: string; collection_warning?: string; material_ids: string[]; run_id: string | null; details?: string | null; round?: number | null; answers_question_id?: string; expires_at?: string | null; options?: QuestionOption[]; risk_signals?: RiskSignal[] } | null;
   risk_signals?: RiskSignal[];
   forward?: ForwardCard | null;
   requirement_brief?: RequirementBrief | null;
@@ -696,7 +696,15 @@ export type WorkMaterial =
   | { type: "message"; id: string; seq: number; available: true; text_excerpt: string; created_at: string; attachment_ids: string[]; referenced_in: number[] }
   | ({ type: "attachment"; available: true; in_message: { message_id: string; seq: number } | null; referenced_in: number[] } & WorkFile);
 
+/** A ready answer the executor offered. Its label is sent as the answer. */
+export interface QuestionOption {
+  label: string;
+  detail?: string;
+  recommended?: boolean;
+}
+
 export interface WorkEntry {
+  options?: QuestionOption[]; // questions
   seq: number;
   message_id: string;
   kind: WorkEntryKind;

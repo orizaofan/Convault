@@ -1189,6 +1189,8 @@ def overview(db: Session, settings: Settings, w: WorkItem) -> dict[str, Any]:
             e["run_id"] = (m.work or {}).get("run_id")
             if (m.work or {}).get("expires_at"):
                 e["expires_at"] = (m.work or {}).get("expires_at")
+            if (m.work or {}).get("options"):
+                e["options"] = m.work["options"]
             questions.append(e)
         elif kind == "result":
             if (m.work or {}).get("changes"):
@@ -1265,7 +1267,7 @@ def _resume(db: Session, w: WorkItem, inputs: list[dict[str, Any]], questions: l
             current: WorkRun | None, pending: list[int], now) -> dict[str, Any]:  # noqa: ANN001
     """What a fresh agent needs to continue, derived (never stored) from the records."""
     def brief(i: dict[str, Any]) -> dict[str, Any]:
-        return {k: i[k] for k in ("seq", "message_id", "kind", "text", "created_at", "by") if k in i}
+        return {k: i[k] for k in ("seq", "message_id", "kind", "text", "options", "created_at", "by") if k in i}
 
     decisions = []
     for i in inputs:
@@ -1273,7 +1275,7 @@ def _resume(db: Session, w: WorkItem, inputs: list[dict[str, Any]], questions: l
             d = brief(i)
             if i["kind"] == "answer":
                 q = next((q for q in reversed(questions) if q["seq"] < i["seq"]), None)
-                d["answers"] = {"seq": q["seq"], "text": q["text"]} if q else None
+                d["answers"] = {k: q[k] for k in ("seq", "text", "options") if k in q} if q else None
             decisions.append(d)
     rounds = [{"round": r["round"], "message_id": r["message_id"], "created_at": r["created_at"],
                "summary": conv_svc.text_preview(r["text"], 300), "by": r["by"],
@@ -3075,13 +3077,47 @@ def release(settings: Settings, p: Principal, *, run_id: str, idempotency_key: s
     return rec._idempotent(write, replay)
 
 
+MIN_QUESTION_OPTIONS, MAX_QUESTION_OPTIONS = 2, 4
+MAX_OPTION_LABEL, MAX_OPTION_DETAIL = 80, 200
+
+
+def _question_options(raw: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Ready answers for a question. The label is what gets saved as the user's answer, so labels are distinct."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not MIN_QUESTION_OPTIONS <= len(raw) <= MAX_QUESTION_OPTIONS:
+        raise Invalid(f"options must list {MIN_QUESTION_OPTIONS}-{MAX_QUESTION_OPTIONS} choices, or be omitted. " + NOT_SAVED)
+    out: list[dict[str, Any]] = []
+    for o in raw:
+        if not isinstance(o, dict) or set(o) - {"label", "detail", "recommended"}:
+            raise Invalid("each option is {label, detail?, recommended?}. " + NOT_SAVED)
+        label, detail, recommended = o.get("label"), o.get("detail"), o.get("recommended")
+        if not isinstance(label, str) or not isinstance(detail, str | None) or not isinstance(recommended, bool | None):
+            raise Invalid("option label and detail must be text, and recommended true or false. " + NOT_SAVED)
+        label, detail = " ".join(label.split()), " ".join((detail or "").split())
+        if not 1 <= len(label) <= MAX_OPTION_LABEL or len(detail) > MAX_OPTION_DETAIL:
+            raise Invalid(f"option labels need 1-{MAX_OPTION_LABEL} characters and details at most "
+                          f"{MAX_OPTION_DETAIL}. " + NOT_SAVED)
+        out.append({"label": label, **({"detail": detail} if detail else {}),
+                    **({"recommended": True} if recommended else {})})
+    if len({o["label"].casefold() for o in out}) != len(out):
+        raise Invalid("option labels must be different from each other. " + NOT_SAVED)
+    if sum("recommended" in o for o in out) > 1:
+        raise Invalid("recommend at most one option. " + NOT_SAVED)
+    return out
+
+
 def ask(settings: Settings, p: Principal, *, run_id: str, question: str, idempotency_key: str,
-        lease_token: str | None = None, expires_in_hours: int | None = None) -> dict[str, Any]:
+        lease_token: str | None = None, expires_in_hours: int | None = None,
+        options: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     _enforce_unexpired_handoff(p, run_id, lease_token)
+    choices = _question_options(options)
     ttl_hours = max(1, min(int(expires_in_hours if expires_in_hours is not None else settings.work_question_ttl_hours), 720))
     payload: dict[str, Any] = {"run_id": run_id, "question": question}
     if expires_in_hours is not None:
         payload["expires_in_hours"] = ttl_hours
+    if choices:  # without options, keys from older clients keep replaying exactly as before
+        payload["options"] = choices
 
     def done(db: Session, tok: ApiToken, mid: str, replayed: bool) -> dict[str, Any]:
         m = db.get(Message, mid)
@@ -3118,7 +3154,7 @@ def ask(settings: Settings, p: Principal, *, run_id: str, question: str, idempot
         now = clock.now()
         exp_at = now + timedelta(hours=ttl_hours)
         m = _post(db, settings, w, tok, "question", question, run_id=r.id)
-        m.work = {**(m.work or {}), "expires_at": iso(exp_at)}
+        m.work = {**(m.work or {}), "expires_at": iso(exp_at), **({"options": choices} if choices else {})}
         r.status = "waiting"
         r.finished_at = now
         w.status = "waiting_for_user"

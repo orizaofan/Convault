@@ -14,6 +14,7 @@ import { api, getActiveSpaceId, Message, ToolTraceItem, ToolTraceResponse, WorkA
 import { formatBytes, formatDateTime, listTime, uuid } from "../format";
 import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
+import QuestionOptions from "./QuestionOptions";
 import { HelpButton } from "./FeatureHelp";
 import Icon from "./Icon";
 import ConversationPanel from "./ConversationPanel";
@@ -93,6 +94,7 @@ interface Props {
   onChanged: () => void; // reload the list (and the stream: inputs are messages)
   onLocate: (seq: number) => void;
   onReplyQuestion?: (workId: string) => void; // 在对话中回答: bind the conversation's composer to the open question
+  onChooseOption?: (workId: string, questionId: string, label: string) => Promise<void>;
   onClose: () => void;
 }
 
@@ -667,7 +669,7 @@ type TaskDraft = { text: string; decision: boolean; retry?: TaskRequest };
 // Phases where the task cannot move until the user changes something about the executor.
 const BLOCKED = ["waiting_executor", "executor_unavailable", "executor_revoked", "waiting_capability", "unassigned", "stalled"];
 
-function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, attach, onAttach, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onOpen, onOpenTask, onReplyQuestion }: { canWake: boolean; readOnly?: boolean; isPrivate?: boolean; id: string; summary?: WorkSummary; conversationId: string; attach: Message[]; onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void; onChanged: () => void; onWorkUpdated: WorkRead; continuing: Props["continuing"]; setContinuing: Props["setContinuing"]; onLocate: (seq: number) => void; onOpenTask: (id: string) => void; onOpen?: (id: string) => void; onReplyQuestion?: (workId: string) => void }) {
+function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, attach, onAttach, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onOpen, onOpenTask, onReplyQuestion, onChooseOption }: { canWake: boolean; readOnly?: boolean; isPrivate?: boolean; id: string; summary?: WorkSummary; conversationId: string; attach: Message[]; onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void; onChanged: () => void; onWorkUpdated: WorkRead; continuing: Props["continuing"]; setContinuing: Props["setContinuing"]; onLocate: (seq: number) => void; onOpenTask: (id: string) => void; onOpen?: (id: string) => void; onReplyQuestion?: Props["onReplyQuestion"]; onChooseOption?: Props["onChooseOption"] }) {
   const routeVisible = useContext(RouteVisible);
   const [detail, setOv] = useState<WorkOverview | null>(null);
   const ov = detail && summary ? { ...detail, work_item: { ...detail.work_item, ...summary } } : detail;
@@ -1099,6 +1101,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
         <section className="work-question" aria-label={tr("执行者的问题")}>
           <div className="work-kind">{tr("{v}问：", { v: who(ov.open_question!) })}</div>
           <Clamp className="work-text" text={ov.open_question!.text} lines={8} phonePreview="question" />
+          {!!ov.open_question!.options?.length && <QuestionOptions key={ov.open_question!.message_id} options={ov.open_question!.options}
+            onChoose={readOnly || !onChooseOption ? undefined : label => onChooseOption(id, ov.open_question!.message_id, label)} />}
           {(w.phase?.question_expires_at || ov.open_question?.expires_at) && (
             <p className="muted small">
               {tr("回答期限：{time}（超时未答将自动取消）", {
@@ -1107,8 +1111,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
             </p>
           )}
           <div className="row">
-            {!readOnly && <button className="btn primary small" onClick={() => onReplyQuestion?.(id)} disabled={!onReplyQuestion}>
-              <Icon name="reply" size={14} /> {tr("在对话中回答")}
+            {!readOnly && <button className={`btn small${ov.open_question!.options?.length ? "" : " primary"}`} onClick={() => onReplyQuestion?.(id)} disabled={!onReplyQuestion}>
+              <Icon name="reply" size={14} /> {ov.open_question!.options?.length ? tr("自己写回答") : tr("在对话中回答")}
             </button>}
             <button className="link-btn small" onClick={() => onLocate(ov.open_question!.seq)}>{tr("查看原消息")}</button>
           </div>
@@ -1466,7 +1470,7 @@ function HandoffNote({ n }: { n: NonNullable<NonNullable<WorkOverview["resume"]>
   );
 }
 
-export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly, archived, items, listState, onRetryList, selected, draft: savedDraft, creating, onBackFromCreate, onOpenDraft, submitting, createError, onCreate, uploadSection, uploadsBlocked, attach, onAttach, onSelect, onDraft, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onClose, onOpenFile, onReplyQuestion, locateAlert }: Props) {
+export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly, archived, items, listState, onRetryList, selected, draft: savedDraft, creating, onBackFromCreate, onOpenDraft, submitting, createError, onCreate, uploadSection, uploadsBlocked, attach, onAttach, onSelect, onDraft, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onClose, onOpenFile, onReplyQuestion, onChooseOption, locateAlert }: Props) {
   const groupId = items.find(w => w.work_item_id === selected)?.parallel_group_id;
   const body = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -1507,7 +1511,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
         {draft ? (
           <CreateForm uploadsBlocked={uploadsBlocked} uploadSection={uploadSection} conversationId={conversationId} isPrivate={isPrivate} draft={draft} onDraft={onDraft} submitting={submitting} createError={createError} onCreate={onCreate} />
         ) : selected ? (
-          <Detail continuing={continuing} setContinuing={setContinuing} canWake={canWake} readOnly={readOnly} isPrivate={isPrivate} key={selected} id={selected} summary={items.find(w => w.work_item_id === selected)} conversationId={conversationId} attach={attach} onAttach={onAttach} onChanged={onChanged} onWorkUpdated={onWorkUpdated} onLocate={onLocate} onOpen={onOpenFile} onOpenTask={onSelect} onReplyQuestion={onReplyQuestion} />
+          <Detail continuing={continuing} setContinuing={setContinuing} canWake={canWake} readOnly={readOnly} isPrivate={isPrivate} key={selected} id={selected} summary={items.find(w => w.work_item_id === selected)} conversationId={conversationId} attach={attach} onAttach={onAttach} onChanged={onChanged} onWorkUpdated={onWorkUpdated} onLocate={onLocate} onOpen={onOpenFile} onOpenTask={onSelect} onReplyQuestion={onReplyQuestion} onChooseOption={onChooseOption} />
         ) : (
           <>
             <div className="row">

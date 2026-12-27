@@ -236,6 +236,8 @@ You are an executor for Convault, connected as the MCP server "convault". Work o
    "starting", "checking" or "continuing". If it returns new_inputs, take them into account and pass
    inputs_through_seq=<their last seq>.
 6. If the stored context cannot answer a necessary decision: request_user_input(run_id, question) and stop.
+   When the likely answers are known, add options=[{label, detail, recommended}] (2-4, at most one recommended)
+   so the user can answer with one tap.
    context.resume is the short version of the task (objective, requirements in order, the user's decisions, latest
    result, outstanding inputs, next step); its handoff_note is an earlier executor's note, trust it only if
    current is true. Before submitting you may leave write_handoff_note(run_id, facts/decisions with sources,
@@ -301,6 +303,11 @@ tools: `list_my_work`, `list_my_workspaces`, `claim_work_item`, `get_work_item`,
   question, materials, results with generated files, and the attempts (执行记录).
 - **Act:** 补充要求 / 记录决定 / 回答 while open; 继续 (optionally with another executor) when
   finished; 取消任务 with confirmation. ⋯ → 添加到任务… attaches another message as material.
+- **Answer with one tap.** `request_user_input(options=[{label, detail?, recommended?}])` offers 2–4 ready answers,
+  at most one marked 建议. They appear under the question in the conversation and in the task panel. Tapping one
+  sends its label as the answer at once, bound to that question, and wakes the executor like a typed answer. A
+  message being written stays in the composer. Writing your own answer always remains possible. Options never
+  choose themselves: an unanswered question still expires as before.
 - **Find (任务 tab):** grouped by what you can do next. Each row shows the title, a short status, the one
   stored record that matters (the question, the unhandled addition, the latest result with its round,
   or the waiting reason) and one action. Typing a name searches all tasks.
