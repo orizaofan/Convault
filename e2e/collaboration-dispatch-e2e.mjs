@@ -100,8 +100,10 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await line.filter({ hasText: '唤醒通知已送达' }).waitFor();
     for (let i = 0; i < 6; i++) await refresh([trace]);
     assert.equal(await page.locator('.work-detail .collaboration-status').count(), 1);
+    // A failed delivery without a classified error code must still render its trace.
     await refresh([trace, { ...trace, id: 2, ok: false, summary: { status: 503 } }]);
     await line.filter({ hasText: '唤醒失败' }).waitFor();
+    assert.equal(await page.locator('.work-traces .trace-name .tag.err').first().textContent(), '失败');
     task.status = 'in_progress';
     task.phase = { code: 'running' };
     ov.current_run = { attempt: 1, heartbeat_at: trace.created_at };

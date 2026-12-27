@@ -13,7 +13,7 @@ const desktop = await chromium.launch();
 const mobile = await webkit.launch();
 try {
   for (const width of [320,402]) {
-    const items = ['苏州试点项目的第三轮交付与后续改进意见'.repeat(14), '杭州分工', '汇总报告'].map((title,i)=>({
+    const items = ['苏州试点项目的第三轮交付与后续改进意见'.repeat(18), '杭州分工', '汇总报告'].map((title,i)=>({
       ...common, work_item_id:'wi_'+i, title, status:'completed', latest_result_message_id:'result-'+i,
       phase:{code:'result_new',new_result:true}, action:'open_result',
     }));
@@ -60,8 +60,9 @@ try {
     assert((await body.boundingBox()).y > 540);
     await phone.waitForTimeout(550);
     assert.deepEqual(reads,[],'a result below the fold must stay unread');
+    const seen = phone.waitForResponse(r=>r.url().endsWith('/seen'));
     await body.scrollIntoViewIfNeeded();
-    await phone.waitForResponse(r=>r.url().endsWith('/seen'));
+    await seen;
     await desk.evaluate(()=>window.dispatchEvent(new Event('online')));
     for (const scope of surfaces) {
       await marker(scope,0).waitFor({state:'detached'});

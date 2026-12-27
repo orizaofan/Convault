@@ -134,8 +134,8 @@ function failure(item: ToolTraceItem): string {
   if (/\bvalidation errors? for\b/i.test(item.error_message ?? "")) {
     return /\bField required\b/i.test(item.error_message ?? "") ? tr("失败 · 缺少必填参数") : tr("失败 · 参数格式有误");
   }
-  switch (item.error_code) {
-    case null:
+  const code = item.error_code || "error";
+  switch (code) {
     case "error":
     case "agent_step":
       return tr("失败");
@@ -144,7 +144,7 @@ function failure(item: ToolTraceItem): string {
     case "limit": return tr("失败 · 超出限制");
     case "conflict": return tr("失败 · 内容已变化");
     case "network": return tr("失败 · 网络不通");
-    default: return `${tr("失败")} · ${item.error_code.replace(/^http_/, "HTTP ")}`;
+    default: return `${tr("失败")} · ${code.replace(/^http_/, "HTTP ")}`;
   }
 }
 

@@ -129,7 +129,7 @@ try {
 
   // 1. Typing "@" opens .mention-menu and filters executor
   await box.click();
-  await box.type(`@${tokName.slice(0, 5)}`);
+  await box.type(`@${tokName}`);
   const menu = page.locator(".mention-menu");
   await menu.waitFor({ timeout: 5000 });
   await menu.locator(".mention-item", { hasText: tokName }).waitFor();
