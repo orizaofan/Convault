@@ -19,9 +19,8 @@ reuse them rather than add styles.
   `prefers-reduced-transparency: reduce`. Agent characters may use gradients and subtle motion (see
   **Characters**).
 - **Colour**: one blue accent for compact controls (`--accent` #0066cc light, #0a64c9 dark); reading
-  surfaces stay quiet: your messages are pale grey-blue with dark text (`--bubble-out` #eef2f8 /
-  `--bubble-out-text` #202b3b; slate #263449 with light text in dark mode, 12.71:1 and 11.27:1),
-  others neutral (`--bubble-in`). Companion colours are separate from the accent and never encode
+  surfaces stay quiet: your messages are pale peach with dark brown text (`--you` #ffeadd /
+  `--you-text` #35190c; #42261a with #ffe9dc in dark mode), others sit on the canvas. Companion colours are separate from the accent and never encode
   status (see **Characters**). Secondary text `--muted` #6e6e73 (5.1:1 on white, 4.5:1 on the
   sidebar); separators `--separator` used sparingly. Selection in lists is a restrained grey
   (`--selected`), not the accent.
@@ -53,6 +52,11 @@ reuse them rather than add styles.
 
 ## The conversation
 
+- **Voice** (`conversationLook.css`): colour belongs to the reader. Your messages sit in warm peach
+  bubbles; agents write directly on the page under their name; an unanswered question is the only raised
+  card, with a solid brand-orange reply button. The send button takes the same orange once there is
+  something to send. Blue stays for links and running work. Messages that arrive while the page is open
+  settle into place; history and reloads never animate, and reduced motion turns this off.
 - **Header**: the conversation's companion (24px live avatar) and title sit inside a centred
   floating white capsule pill (`.conv-title-pill`) that toggles 会话说明 on click and reveals the
   message and attachment counts in its tooltip (also kept in `.header-counts` for assistive tech);
@@ -69,8 +73,8 @@ reuse them rather than add styles.
   回到底部 button sits over the stream (never inside it, so nothing moves); when messages arrived
   since the reader last saw the bottom, it turns into a solid accent pill reading `n 条新消息`.
   Dates are a small centred label (「今天 13:50」), not a rule.
-- **Messages**: your messages in pale grey-blue bubbles with dark text, others (智能体,
-  IM) in soft neutral grey with the sender line above the first bubble of a run (verified token
+- **Messages**: your messages in peach bubbles with dark brown text, others (智能体,
+  IM) as open text with the sender line above the first bubble of a run (verified token
   name and a quiet 来源 control that appears on hover or focus) and the agent's companion avatar in
   the left gutter beside the first bubble of the run (40px, 34px on phones); consecutive bubbles in a run tighten their
   inner corner radius (`6px`) on the sender's side; copy, pin and ⋯ sit in a floating action pill

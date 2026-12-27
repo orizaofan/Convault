@@ -1348,6 +1348,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
   dagModeRef.current = dagMode;
   const lastSeqRef = useRef(lastSeq);
   lastSeqRef.current = lastSeq;
+  // Only messages that come in while the page is open move into place; history and reloads stay still.
+  const settledSeq = useRef<number | null>(null);
+  useEffect(() => {
+    if (loading) return;
+    if (settledSeq.current === null) {
+      settledSeq.current = lastSeq;
+      return;
+    }
+    const t = setTimeout(() => { settledSeq.current = lastSeq; }, 450);
+    return () => clearTimeout(t);
+  }, [lastSeq, loading]);
   const hasTransfersRef = useRef(false);
 
   useEffect(() => {
@@ -3876,7 +3887,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
               const sep = d !== lastDate;
               lastDate = d;
               return (
-                <div key={m.id} className={final ? "synthesis-message" : undefined}>
+                <div key={m.id} className={[final && "synthesis-message", settledSeq.current !== null && m.seq > settledSeq.current && "just-arrived"].filter(Boolean).join(" ") || undefined}>
                   {sep && (
                     <div className="date-sep">
                       <span>{d}</span> {formatTime(m.created_at)}

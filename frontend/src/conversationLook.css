@@ -1,0 +1,137 @@
+/* The conversation page: one warm voice for the reader, open text for everyone else, and one raised
+   card for the thing that needs an answer. Loaded last; layout and touch rules stay where they were. */
+.conversation {
+  --you: #ffeadd;
+  --you-text: #35190c;
+  --ember: #c2440c; /* the brand mark's orange: 5.0:1 under white text */
+  --ember-hover: #a83909;
+  --ember-text: #b23c08;
+  --ember-line: rgba(194, 68, 12, 0.24);
+  --ember-glow: rgba(194, 68, 12, 0.1);
+  --lift: 0 1px 2px rgba(53, 25, 12, 0.04), 0 8px 28px rgba(53, 25, 12, 0.07);
+  --spring: cubic-bezier(.22, 1.23, .36, 1);
+}
+:root[data-theme="dark"] .conversation {
+  --you: #42261a;
+  --you-text: #ffe9dc;
+  --ember-text: #ff9f6e;
+  --ember-line: rgba(255, 143, 92, 0.32);
+  --ember-glow: rgba(255, 143, 92, 0.13);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .conversation {
+    --you: #42261a;
+    --you-text: #ffe9dc;
+    --ember-text: #ff9f6e;
+    --ember-line: rgba(255, 143, 92, 0.32);
+    --ember-glow: rgba(255, 143, 92, 0.13);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+  }
+}
+
+/* Header and open tasks read as one quiet area; history fades out beneath it instead of meeting a rule. */
+.conversation .work-strip { border-bottom: 0; padding-block: 2px 8px; }
+.conversation :is(.work-card, .topo-strip-summary) { border-color: transparent; background: var(--surface); box-shadow: var(--card); }
+.conversation .work-card:hover { background: var(--surface); box-shadow: var(--raised); }
+.conversation .stream-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20px;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(var(--canvas), transparent);
+}
+
+/* Your words carry the colour. */
+.conversation .msg.outgoing { --bubble-out: var(--you); --bubble-out-text: var(--you-text); }
+.conversation .msg.outgoing .bubble { border-radius: 20px; }
+.conversation .msg.outgoing.grouped .bubble { border-bottom-right-radius: 6px; }
+.conversation .msg.outgoing.continued .bubble { border-top-right-radius: 6px; }
+
+/* Agents write on the page itself, aligned under their name. */
+.conversation .msg { margin-bottom: 26px; }
+.conversation .msg.grouped { margin-bottom: 6px; }
+.conversation .msg.from-agent { --bubble-agent: var(--canvas); }
+.conversation .msg.from-agent > .bubble:not(.editing, .forward-bubble, .req-brief-bubble) { padding: 1px 0; border-radius: 4px; }
+.conversation .msg-text .md-rendered blockquote {
+  margin: .8em 0;
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--ember);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+}
+.conversation .msg-text .md-rendered li::marker { color: var(--muted); }
+
+/* The one thing waiting for the reader. */
+.conversation .msg.from-agent:has(> .question-state.open) > .bubble:not(.editing) {
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ember-line), var(--lift);
+}
+.conversation .question-state.open { margin: 6px 0 0; }
+.conversation .question-state.open .question-reply {
+  padding-inline: 14px 16px;
+  border-color: transparent;
+  background: var(--ember);
+  color: #fff;
+  box-shadow: none;
+}
+.conversation .question-state.open .question-reply:hover:not(:disabled) { border-color: transparent; background: var(--ember-hover); color: #fff; }
+.conversation .work-tag.k-question { color: var(--ember-text); }
+
+/* The composer floats, and its button lights up once there is something to send. */
+.conversation .composer-box {
+  border-color: transparent;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--composer-border), var(--lift);
+}
+.conversation .composer-box:focus-within {
+  border-color: transparent;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ember-line), 0 0 0 4px var(--ember-glow), var(--lift);
+}
+.conversation .send:not(:disabled) { background: var(--ember); color: #fff; }
+.conversation .send:hover:not(:disabled) { background: var(--ember-hover); }
+
+@media (max-width: 760px) {
+  /* Open tasks stay on one line and slide sideways, leaving the height to the conversation. */
+  .conversation .work-strip {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    padding-block: 8px;
+  }
+  .conversation .work-strip::-webkit-scrollbar { display: none; }
+  .conversation .work-strip > * { flex: none; }
+  .conversation .work-card { max-width: 78vw; }
+  .conversation > .conv-header { border-bottom-color: transparent; }
+  .conversation .msg.from-agent { max-width: 100%; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .conversation {
+    & .just-arrived { animation: message-arrives 380ms cubic-bezier(.22, .88, .28, 1) backwards; }
+    & .just-arrived:has(> .msg.outgoing) { transform-origin: right bottom; animation: message-leaves 340ms var(--spring) backwards; }
+    & .work-card, & .question-reply, & .file-card { transition: transform 240ms var(--spring), box-shadow 180ms ease, background-color 150ms ease; }
+    & :is(.work-card, .question-reply):active { transform: scale(.965); transition-duration: 80ms; }
+    & .question-reply .icon { transition: transform 240ms var(--spring); }
+    & .composer-box { transition: box-shadow 200ms ease; }
+  }
+  @media (hover: hover) {
+    .layout[data-motion="full"] .conversation {
+      & .work-card:hover:not(:active), & .file-card:hover { transform: translateY(-1px); }
+      & .question-reply:hover .icon { transform: translateX(-2px); }
+    }
+  }
+}
+@keyframes message-arrives { from { opacity: 0; transform: translateY(6px); } }
+@keyframes message-leaves { from { opacity: 0; transform: translateY(6px) scale(.97); } }
+@media (forced-colors: active) {
+  .conversation .composer-box,
+  .conversation .msg.from-agent:has(> .question-state.open) > .bubble { border: 1px solid CanvasText; }
+}
