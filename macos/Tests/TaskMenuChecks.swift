@@ -19,10 +19,25 @@ import Foundation
         precondition(snapshot.items[.results]?.count == 1)
         precondition(snapshot.contains(.results, conversationID: "conv_1", workID: "wi_2"))
         precondition(!snapshot.contains(.results, conversationID: "conv_2", workID: "wi_2"))
+        var news = TaskNews()
+        precondition(news.update(snapshot, tag: "a") == nil, "the first list is a silent baseline")
+        precondition(news.update(snapshot, tag: "a") == nil, "nothing new")
+        let later = try TaskMenuSnapshot(Data("""
+        {"sections":[
+          {"key":"needs_you","items":[{"work_item_id":"wi_1","conversation_id":"conv_1","title":"问题","excerpt":{"text":"再问一次","message_id":"msg_9"}}]},
+          {"key":"new_results","items":[{"work_item_id":"wi_2","conversation_id":"conv_1","title":"交付"},
+                                        {"work_item_id":"wi_5","conversation_id":"conv_3","title":"机密","latest_result_message_id":"msg_8"}]}
+        ]}
+        """.utf8))
+        let arrival = news.update(later, tag: "a")
+        precondition(arrival?.summary == "1 项任务等你回答，1 项任务有新结果")
+        precondition(arrival?.single == nil)
+        precondition(news.update(snapshot, tag: "a") == nil, "an item seen before is not news again")
+        precondition(news.update(later, tag: "b") == nil, "another login starts its own baseline")
         let empty = try TaskMenuSnapshot(Data(#"{"sections":[{"key":"needs_you","items":[]},{"key":"new_results","items":[]}]}"#.utf8))
         precondition(empty.items.values.allSatisfy(\.isEmpty))
         let incomplete = Data(#"{"sections":[{"key":"needs_you","items":[]}]}"#.utf8)
         precondition((try? TaskMenuSnapshot(incomplete)) == nil)
-        print("Passed task menu grouping, deduplication, failed unread results, empty and unavailable responses.")
+        print("Passed task news, menu grouping, deduplication, failed unread results, empty and unavailable responses.")
     }
 }

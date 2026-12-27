@@ -126,6 +126,11 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
         }
     }
 
+    /// The Home Screen icon shows the same number as the task tab.
+    private func updateBadge() {
+        notifications.setBadgeCount(denied ? 0 : count) { _ in }
+    }
+
     private func persist() {
         if let settings, let data = try? JSONEncoder().encode(settings) { defaults.set(data, forKey: storeKey) }
         else { defaults.removeObject(forKey: storeKey) }
@@ -142,6 +147,7 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
         denied = false
         issue = ""
         remoteIssue = ""
+        updateBadge()
         notifications.removeAllDeliveredNotifications()
         notifications.removeAllPendingNotificationRequests()
         BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
@@ -182,7 +188,7 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
         changing = true
         defer { changing = false }
         if enabled {
-            let allowed = (try? await notifications.requestAuthorization(options: [.alert, .sound])) == true
+            let allowed = (try? await notifications.requestAuthorization(options: [.alert, .sound, .badge])) == true
             guard settings?.tag == tag else { return }
             denied = !allowed
             guard allowed else { return }
@@ -197,6 +203,7 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
                 schedule()
                 _ = await refresh()
             } else {
+                updateBadge()
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.refreshID)
                 let delivered = await notifications.deliveredNotifications()
                 guard settings?.tag == tag else { return }
@@ -243,6 +250,7 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
             guard settings?.tag == tag, !Task.isCancelled else { return false }
             feed = latest
             issue = ""
+            updateBadge()
             if tasks {
                 let (delta, history) = latest.changes(since: settings?.history)
                 settings?.history = history
@@ -257,6 +265,7 @@ final class NoticeCenter: NSObject, ObservableObject, UNUserNotificationCenterDe
                 issue = "暂时无法更新任务，请检查连接和登录状态。"
                 if case DesktopAPIError.http(401, _) = error { feed = nil }
                 if case DesktopAPIError.sessionChanged = error { feed = nil }
+                updateBadge()
             }
             return false
         }

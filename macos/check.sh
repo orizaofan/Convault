@@ -17,4 +17,5 @@ run_test() {
 run_test FileTransfers macos/Sources/BrowserFiles.swift
 run_test LocalOfficeChecks macos/Sources/{ServerLocation,DesktopSession,LocalOfficeFiles}.swift
 run_test TaskMenuChecks macos/Sources/{ServerLocation,DesktopSession,TaskMenu}.swift
+run_test SearchHitChecks macos/Sources/{ServerLocation,SearchHit}.swift
 # BatchCaptureChecks runs with the shared iOS code in ios/check.sh.

@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		0CF88FB8659E834A1E61A4EA /* RelayPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE5A51615280D5EC14E310F3 /* RelayPairing.swift */; };
 		456FDAAB0000000000000001 /* Notices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDAAB0000000000000002 /* Notices.swift */; };
+		456FDAAC0000000000000001 /* LaunchRequests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDAAC0000000000000002 /* LaunchRequests.swift */; };
 		456FDDAC0000000000000001 /* PhoneNavigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAC0000000000000002 /* PhoneNavigation.swift */; };
 		456FDDAD0000000000000001 /* PhoneSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAD0000000000000002 /* PhoneSettings.swift */; };
 		456FDDAE0000000000000001 /* RecentConversations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 456FDDAE0000000000000002 /* RecentConversations.swift */; };
@@ -89,6 +90,7 @@
 		9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ConvaultShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		96B52CA3324301FD4E304107 /* ServerLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerLocation.swift; sourceTree = "<group>"; };
 		456FDAAB0000000000000002 /* Notices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notices.swift; sourceTree = "<group>"; };
+		456FDAAC0000000000000002 /* LaunchRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchRequests.swift; sourceTree = "<group>"; };
 		456FDDAC0000000000000002 /* PhoneNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNavigation.swift; sourceTree = "<group>"; };
 		456FDDAD0000000000000002 /* PhoneSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneSettings.swift; sourceTree = "<group>"; };
 		456FDDAE0000000000000002 /* RecentConversations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentConversations.swift; sourceTree = "<group>"; };
@@ -176,6 +178,7 @@
 				3E3C3A309341C58C58E29278 /* TransferView.swift */,
 				2DFD76B8AB6598F6A62A1878 /* BackgroundChunks.swift */,
 				456FDAAB0000000000000002 /* Notices.swift */,
+				456FDAAC0000000000000002 /* LaunchRequests.swift */,
 				456FDDAC0000000000000002 /* PhoneNavigation.swift */,
 				456FDDAD0000000000000002 /* PhoneSettings.swift */,
 				456FDDAE0000000000000002 /* RecentConversations.swift */,
@@ -317,6 +320,7 @@
 				37098C2CE8EECF3EE7CEE97F /* TransferView.swift in Sources */,
 				1DB2E473C1508C1132C570BB /* BackgroundChunks.swift in Sources */,
 				456FDAAB0000000000000001 /* Notices.swift in Sources */,
+				456FDAAC0000000000000001 /* LaunchRequests.swift in Sources */,
 				456FDDAC0000000000000001 /* PhoneNavigation.swift in Sources */,
 				456FDDAD0000000000000001 /* PhoneSettings.swift in Sources */,
 				456FDDAE0000000000000001 /* RecentConversations.swift in Sources */,

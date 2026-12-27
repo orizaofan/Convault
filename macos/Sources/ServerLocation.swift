@@ -46,6 +46,7 @@ struct ServerLocation: Equatable {
         case library
         case conversation(String)
         case task(String, String)
+        case message(String, Int, attachment: String?)
 
         var path: String {
             switch self {
@@ -54,6 +55,8 @@ struct ServerLocation: Equatable {
             case .library: return "/library"
             case let .conversation(id): return "/c/" + Self.encode(id)
             case let .task(conversation, task): return "/c/" + Self.encode(conversation) + "/w/" + Self.encode(task)
+            case let .message(conversation, seq, attachment):
+                return "/c/" + Self.encode(conversation) + "/m/\(seq)" + (attachment.map { "/a/" + Self.encode($0) } ?? "")
             }
         }
 
@@ -68,7 +71,7 @@ struct ServerLocation: Equatable {
         switch destination {
         case let .search(text): parameter = ("q", text)
         case let .capture(text): parameter = ("text", text)
-        case .library, .task, .conversation: parameter = nil
+        case .library, .task, .conversation, .message: parameter = nil
         }
 
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)!

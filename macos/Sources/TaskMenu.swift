@@ -8,11 +8,17 @@ struct TaskMenuSnapshot: Equatable {
         let title: String
         let conversationTitle: String?
         let excerpt: Excerpt?
+        let resultMessageID: String?
 
-        struct Excerpt: Decodable, Equatable { let text: String }
+        struct Excerpt: Decodable, Equatable {
+            let text: String
+            let messageID: String?
+            enum CodingKeys: String, CodingKey { case text, messageID = "message_id" }
+        }
         enum CodingKeys: String, CodingKey {
             case workItemID = "work_item_id", conversationID = "conversation_id"
             case title, conversationTitle = "conversation_title", excerpt
+            case resultMessageID = "latest_result_message_id"
         }
     }
 
@@ -47,6 +53,44 @@ struct TaskMenuSnapshot: Equatable {
     }
 }
 
+/// Finds questions and results that arrived after the first list of a login.
+struct TaskNews {
+    struct Arrival: Equatable {
+        let questions: [TaskMenuSnapshot.Item]
+        let results: [TaskMenuSnapshot.Item]
+
+        /// Titles can quote a private request, and notifications can show on a locked screen.
+        var summary: String {
+            [questions.isEmpty ? nil : "\(questions.count) 项任务等你回答",
+             results.isEmpty ? nil : "\(results.count) 项任务有新结果"].compactMap { $0 }.joined(separator: "，")
+        }
+        /// One arrival opens that task. Several open the workspace.
+        var single: TaskMenuSnapshot.Item? {
+            let all = questions + results
+            return all.count == 1 ? all[0] : nil
+        }
+    }
+
+    private var tag: String?
+    private var known = Set<String>()
+
+    mutating func update(_ snapshot: TaskMenuSnapshot, tag: String) -> Arrival? {
+        let first = self.tag != tag
+        if first { known = [] }
+        self.tag = tag
+        var fresh: [TaskMenuSnapshot.Group: [TaskMenuSnapshot.Item]] = [:]
+        for group in TaskMenuSnapshot.Group.allCases {
+            for item in snapshot.items[group] ?? [] {
+                let version = item.excerpt?.messageID ?? item.resultMessageID ?? ""
+                let key = [group.rawValue, item.conversationID, item.workItemID, version].joined(separator: "|")
+                if known.insert(key).inserted { fresh[group, default: []].append(item) }
+            }
+        }
+        guard !first, !fresh.isEmpty else { return nil }
+        return Arrival(questions: fresh[.questions] ?? [], results: fresh[.results] ?? [])
+    }
+}
+
 @MainActor
 final class TaskMenu: NSObject, NSMenuDelegate {
     private struct Selection {
@@ -59,6 +103,7 @@ final class TaskMenu: NSObject, NSMenuDelegate {
     private let server: () -> ServerLocation
     private let openTask: (String, String) -> Void
     private let login: () -> Void
+    private let updated: (TaskMenuSnapshot, String) -> Void
     private let feedback = NSMenuItem()
     private var groupItems: [TaskMenuSnapshot.Group: NSMenuItem] = [:]
     private var timer: Timer?
@@ -70,10 +115,12 @@ final class TaskMenu: NSObject, NSMenuDelegate {
     private var active = true
 
     init(menu: NSMenu, statusItem: NSStatusItem, server: @escaping () -> ServerLocation,
-         login: @escaping () -> Void, openTask: @escaping (String, String) -> Void) {
+         login: @escaping () -> Void, updated: @escaping (TaskMenuSnapshot, String) -> Void,
+         openTask: @escaping (String, String) -> Void) {
         self.statusItem = statusItem
         self.server = server
         self.login = login
+        self.updated = updated
         self.openTask = openTask
         super.init()
         menu.addItem(feedback)
@@ -131,6 +178,7 @@ final class TaskMenu: NSObject, NSMenuDelegate {
                 self.request = nil
                 self.session = auth
                 self.apply(latest)
+                self.updated(latest, auth.cacheTag)
                 if let next = self.selection {
                     self.selection = nil
                     if next.generation == started &&
@@ -219,6 +267,7 @@ final class TaskMenu: NSObject, NSMenuDelegate {
     private func updateButton(count: Int, description: String) {
         let button = statusItem.button
         button?.title = count == 0 ? "" : " \(count)"
+        NSApp.dockTile.badgeLabel = count == 0 ? nil : String(count)
         button?.toolTip = "Convault · " + description
         button?.setAccessibilityLabel("Convault，" + description)
     }
