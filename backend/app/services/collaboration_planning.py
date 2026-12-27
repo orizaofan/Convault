@@ -10,9 +10,15 @@ from ..events import publish_event
 from . import work, collaboration, recorder as rec
 from .conversations import Invalid
 
+# For the coordinating agent only (work.claim adds it to its context), never part of what the user wrote.
+# Tasks planned before 2026-12-27 have it appended to the user's message; readers use without_prompt().
 PLANNING_PROMPT = ('\n\n协调要求：根据目标和资料，为每个候选参与者生成一项互补的具体分工，并确定最终成果要求。'
     '调用 submit_collaboration_plan 提交分工，系统会派发并在分支完成后开放汇总任务。'
     '不需要用户逐项填写。只有确实缺少必要信息时才提问。候选参与者见 collaboration.candidates。')
+
+
+def without_prompt(text):
+    return text.removesuffix(PLANNING_PROMPT)
 
 
 def start(settings, p, *, conversation_id, client_message_id, title, instructions, material_ids,
@@ -99,7 +105,7 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
             material_ids = [*material_ids, *attachment_ids]
         data = work.create(settings, p, conversation_id=conversation_id,
             title=title.strip() or instructions.strip().split('\n')[0][:60], objective=instructions,
-            instructions=instructions + PLANNING_PROMPT,
+            instructions=instructions,
             material_ids=material_ids, executor=coordinator, session=db, grant_private=grant_private,
             grant_access=coordinator in grants, requirement_evidence=requirement_evidence)
         root = db.get(WorkItem, data['work_item']['work_item_id'])
@@ -168,7 +174,7 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
             Message.work['kind'].astext.in_(work.INPUT_KINDS)).order_by(Message.seq)))
         if any(m.seq > run.inputs_seen_seq for m in inputs):
             raise Invalid('New user input arrived; call report_work_progress and incorporate it before dispatch')
-        objective = '\n\n'.join(m.text.removesuffix(PLANNING_PROMPT) for m in inputs)[:8000]
+        objective = '\n\n'.join(without_prompt(m.text) for m in inputs)[:8000]
         raw_material_ids = list(dict.fromkeys(ref['id'] for m in inputs for ref in (m.work or {}).get('refs', [])))
         if len(raw_material_ids) > work.MAX_MATERIALS:
             raise Invalid('Too many collaboration materials')

@@ -2569,14 +2569,18 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   function onComposerChange(val: string, caret: number | null) {
     setText(val);
-    if (readOnly || reply || conv?.archived) {
-      if (mention) setMention(null);
-      return;
-    }
+    answerWhileTyping(val);
     const pos = caret ?? val.length;
     const before = val.slice(0, pos);
     // Chinese prose often has no spaces. Don't open the menu inside an email address.
     const m = /(^|[\s\p{Script=Han}，。！？、：；])([@＠][^\s@＠]*)$/u.exec(before);
+    // @ in a reply that only typing began means a new assignment: give the text back to the composer.
+    const released = !!m && canMakeMessage;
+    if (released) makeMessage();
+    if (readOnly || (reply && !released) || conv?.archived) {
+      if (mention) setMention(null);
+      return;
+    }
     if (m) {
       const start = m.index + m[1].length;
       setMention({ start, end: pos, query: m[2].slice(1) });
@@ -2835,6 +2839,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     };
     const sent = startSend(path, body);
     if (!sent) return;
+    plainFor.current.add(r.questionId);
     setReplyIssue(null);
     try {
       const res = await api<{ message?: Message }>("POST", sent.request.path, { ...sent.request.body, client_message_id: sent.request.key }, { timeoutMs: 20000 });
@@ -3033,8 +3038,43 @@ export default function ConversationView({ conversationId, currentUserId = null,
   }
 
   // Only an explicit conversion may move answer text into an empty ordinary composer.
+  // An answer typed without pressing 回复这个问题 used to go out as an ordinary message, and the task kept
+  // waiting. In a personal space, writing right under the question answers it: the reply bar says so and
+  // offers 改为普通消息. Anywhere else the composer says the message will not reach the task.
+  const plainFor = useRef(new Set<string>()); // questions answered here, or whose reply was turned down
+  const armedQuestion = useRef<string | null>(null); // the open question when the composer was last empty
+  const [autoReply, setAutoReply] = useState<string | null>(null);
+  function bindTyped(m: Message) {
+    const task = work.find(w => w.work_item_id === m.work?.work_item_id);
+    if (!task) return;
+    ++replyRequest.current;
+    setMention(null);
+    setReplyIssue(null);
+    setReply({ workId: task.work_item_id, questionId: m.id, seq: m.seq, text: m.text, title: task.title,
+      name: task.executor?.name ?? m.source.sender?.token_name ?? tr("执行者") });
+  }
+  function answerWhileTyping(val: string) {
+    const last = messages[messages.length - 1];
+    if (reply || !openQuestion || last?.id !== openQuestion.id || armedQuestion.current !== last.id ||
+        plainFor.current.has(last.id) || getActiveSpaceId() || !canConvertAnswer || sending ||
+        !val.trim() || /^\s*[@＠]/.test(val)) return;
+    setAutoReply(last.id);
+    bindTyped(last);
+  }
+
   const canConvertAnswer = !setAside && !quickAssign && !quoted.length && !notifyTokens.length &&
     !notifyMembers.length && !allUploads.length && !workAttach.length;
+
+  const canMakeMessage = !!reply && autoReply === reply.questionId && canConvertAnswer && !replyIssue && !sending;
+  function makeMessage() {
+    if (!reply) return;
+    plainFor.current.add(reply.questionId);
+    ++replyRequest.current;
+    setAutoReply(null);
+    setReply(null);
+    setSendError("");
+    updateComposerState(conversationId, { retry: null });
+  }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.nativeEvent.isComposing || composingRef.current || e.nativeEvent.keyCode === 229) return;
@@ -3414,6 +3454,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
       }
     }
   }
+  const openQuestion = readOnly || conv?.archived ? undefined
+    : [...messages].reverse().find(m => questionState.get(m.id) === "open");
+  useEffect(() => {
+    if (!text) armedQuestion.current = openQuestion?.id ?? null;
+  }, [text, openQuestion?.id]);
   useEffect(() => {
     if (!reply || workListState !== "ready") return;
     const target = work.find((w) => w.work_item_id === reply.workId);
@@ -4342,8 +4387,28 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <button className="btn small ghost" onClick={() => putAside(null)}>{tr("丢弃")}</button>
               </div>
             )}
+            {!reply && openQuestion && !!text.trim() && !quickAssign && !quoted.length && !mention && !sending && !retryMessage &&
+              !notifyTokens.length && !notifyMembers.length && (
+              <div className="aside-bar question-hint" role="status">
+                <span className="muted small">{tr("{name}还在等你回答问题 #{seq}。这样发出的是普通消息，不会送达任务。", {
+                  name: work.find(w => w.work_item_id === openQuestion.work?.work_item_id)?.executor?.name ?? tr("执行者"),
+                  seq: openQuestion.seq,
+                })}</span>
+                {canConvertAnswer && (
+                  <button type="button" className="btn small" onClick={() => {
+                    setAutoReply(openQuestion.id);
+                    focusReplyInput.current = true;
+                    bindTyped(openQuestion);
+                  }}>{tr("改为回答")}</button>
+                )}
+              </div>
+            )}
             {reply && (
               <ReplyBar
+                onMakeMessage={canMakeMessage ? () => {
+                  makeMessage();
+                  composerInput.current?.focus({ preventScroll: true });
+                } : undefined}
                 reply={reply}
                 sending={sending || recording}
                 issue={replyIssue}
@@ -4700,6 +4765,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       if (["insertFromPaste", "insertFromDrop"].includes((e.nativeEvent as InputEvent).inputType)) {
                         setMention(null);
                         setText(val);
+                        answerWhileTyping(val);
                         return;
                       }
                       onComposerChange(val, e.target.selectionStart);
@@ -4880,7 +4946,8 @@ type ReplyIssue =
 
 /** Above the composer while it answers a question: whom and which question, the sources going with it, and
  *  what to do when the question changed or an earlier draft exists. Cancelling keeps the text. */
-function ReplyBar({ reply, sending, issue, canConvert, materials, onLocate, onRemoveMaterial, onCancel, onRebind, onUseEarlier, onKeepCurrent, setAside }: {
+function ReplyBar({ reply, sending, issue, canConvert, materials, onLocate, onRemoveMaterial, onCancel, onRebind, onUseEarlier, onKeepCurrent, setAside, onMakeMessage }: {
+  onMakeMessage?: () => void; // the reply began by typing under the question: keep the text, send it as a message
   setAside: string | null;
   reply: ReplyTarget;
   sending: boolean;
@@ -4905,9 +4972,13 @@ function ReplyBar({ reply, sending, issue, canConvert, materials, onLocate, onRe
           <span className="reply-q">{reply.text}</span>
           <span className="muted small">{tr("任务：{title}", { title: reply.title })}</span>
         </div>
-        <button className="icon-btn" disabled={sending} onClick={() => onCancel()} aria-label={tr("取消回复（草稿保留）")} title={tr("取消回复（草稿保留）")}>
-          <Icon name="close" size={16} />
-        </button>
+        {onMakeMessage ? (
+          <button type="button" className="btn small" disabled={sending} onClick={onMakeMessage}>{tr("改为普通消息")}</button>
+        ) : (
+          <button className="icon-btn" disabled={sending} onClick={() => onCancel()} aria-label={tr("取消回复（草稿保留）")} title={tr("取消回复（草稿保留）")}>
+            <Icon name="close" size={16} />
+          </button>
+        )}
       </div>
       {setAside !== null && <p className="muted small reply-aside">{tr("你正在写的消息已暂存，回答发出或取消回复后会放回输入框。")}</p>}
       {materials.length > 0 && (

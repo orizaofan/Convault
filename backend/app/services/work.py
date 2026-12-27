@@ -1162,6 +1162,7 @@ def overview(db: Session, settings: Settings, w: WorkItem) -> dict[str, Any]:
     into account), questions, results with their files, materials, attempts and next actions."""
     from .work_links import describe
     from .collaboration import describe as collaboration_view
+    from .collaboration_planning import without_prompt
     now = clock.now()
     msgs = list(db.scalars(select(Message).where(Message.work_item_id == w.id).order_by(Message.seq)))
     runs = list(db.scalars(select(WorkRun).where(WorkRun.work_item_id == w.id).order_by(WorkRun.attempt)))
@@ -1171,8 +1172,8 @@ def overview(db: Session, settings: Settings, w: WorkItem) -> dict[str, Any]:
     inputs, questions, results, refs = [], [], [], []
     for m in msgs:
         kind = (m.work or {}).get("kind")
-        e = {"seq": m.seq, "message_id": m.id, "kind": kind, "text": m.text, "created_at": iso(m.created_at),
-             "by": _who(m)}
+        e = {"seq": m.seq, "message_id": m.id, "kind": kind, "text": without_prompt(m.text),
+             "created_at": iso(m.created_at), "by": _who(m)}
         if (m.work or {}).get("risk_signals"):
             e["risk_signals"] = m.work["risk_signals"]
         for r in (m.work or {}).get("refs", []):
@@ -2552,6 +2553,10 @@ def claim(settings: Settings, p: Principal, *, work_item_id: str, idempotency_ke
             )
             out["previous_attempt"] = {**_run_dict(db, previous, clock.now()), "warning": warning}
         context = overview(db, settings, w)
+        if (context["collaboration"] or {}).get("planning"):
+            from .collaboration_planning import PLANNING_PROMPT
+
+            context["collaboration"]["guidance"] = PLANNING_PROMPT.strip()
         consultation = next((i["consultation"] for i in context["instructions"] if i.get("consultation")), None)
         if consultation:
             focus = (
@@ -3275,6 +3280,7 @@ def submit(settings: Settings, p: Principal, *, run_id: str, summary_text: str, 
         if inputs_through_seq is not None:
             _check_ack(r, inputs_through_seq, NOT_SAVED)
             r.inputs_through_seq = inputs_through_seq
+        rec.reclaim_posted_uploads(db, tok, w.conversation_id, upload_ids, r.claimed_at)
         attachment_ids, sessions = rec.bind_uploads(db, tok, w.conversation_id, upload_ids)
         collection = None
         if p.space_id is None:

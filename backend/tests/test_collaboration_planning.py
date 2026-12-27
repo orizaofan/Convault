@@ -2,9 +2,10 @@ from datetime import timedelta
 import pytest
 from app import clock
 from app.db import tenant_session
-from app.models import WorkRun
+from app.models import Message, WorkRun
 from .test_collaboration_flow import setup, deliver
 from .test_work import tool
+from app.services.collaboration_planning import PLANNING_PROMPT
 
 
 def start(client, shared=False):
@@ -117,6 +118,30 @@ def test_planner_must_read_and_pass_on_new_user_input(client,anon):
     for b in final['collaboration']['branches']:
         ov=client.get(f"/api/work-items/{b['work_item_id']}").json()
         assert '只比较离线方案' in ov['instructions'][0]['text']
+
+
+def test_planning_prompt_reaches_the_agent_but_is_never_shown_as_the_users_words(client,anon):
+    cid,ts,h,body,root=start(client)
+    rootid=root['work_item']['work_item_id']
+    def shown():
+        message=next(m for m in client.get(f'/api/conversations/{cid}/messages').json()['items']
+                     if (m['work'] or {}).get('work_item_id')==rootid)
+        return message, client.get(f'/api/work-items/{rootid}').json()['instructions'][0]
+    message,entry=shown()
+    assert message['text']==entry['text']==body['instructions']
+    # A task planned before the prompt moved out of the message reads the same.
+    uid=client.get('/api/auth/me').json()['user_id']
+    with tenant_session(uid) as db:
+        db.get(Message,message['id']).text+=PLANNING_PROMPT
+    message,entry=shown()
+    assert message['text']==entry['text']==body['instructions']
+    run=tool(anon,ts[0],'claim_work_item',work_item_id=rootid,idempotency_key='plan-claim',context_mode='focused')
+    assert run['context']['collaboration']['guidance']==PLANNING_PROMPT.strip()
+    assert run['context']['instructions'][0]['text']==body['instructions']
+    final=tool(anon,ts[0],'submit_collaboration_plan',**plan_body(ts,run))
+    for b in final['collaboration']['branches']:
+        ov=client.get(f"/api/work-items/{b['work_item_id']}").json()
+        assert 'submit_collaboration_plan' not in ov['instructions'][0]['text']
 
 
 @pytest.mark.parametrize('private', [False, True])

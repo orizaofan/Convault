@@ -237,6 +237,7 @@ Recorder tokens (only if the user gave this token write permissions; otherwise t
   with the same headers (or get_attachment_upload) and continue from received_bytes; a 401 means the capability
   expired: renew_upload_capability(upload_id) -> complete_attachment_upload (the server verifies size and
   SHA-256) -> append_message(attachment_upload_ids=[...]). The file is part of the conversation only after that.
+  Output of a claimed task: skip append_message and pass upload_ids to submit_work_result instead.
   Several files (preserving work, archives): start_file_transfer(conversation_id, label, items) records the
   manifest (path, size, sha256, selection) and returns `send` -> send those files (or run the helper with
   helper_plan) -> continue_file_transfer(transfer_id) verifies, attaches and returns the next `send`; repeat
@@ -886,7 +887,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         edge). After a failure: GET upload.progress_url with the same headers (or get_attachment_upload) and
         continue from received_bytes; a 409 also carries received_bytes; a 401 means the capability expired or
         was replaced: call renew_upload_capability. Then complete_attachment_upload, then append_message with
-        attachment_upload_ids to attach it. For several files use start_file_transfer instead. If you cannot read
+        attachment_upload_ids to attach it (output of a claimed task: submit_work_result with upload_ids instead). For several files use start_file_transfer instead. If you cannot read
         or send the bytes, the file is NOT stored: say so, call cancel_attachment_upload and give the user
         upload.web_url to upload it in the browser."""
         p = _principal(ctx)

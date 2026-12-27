@@ -432,11 +432,13 @@ def message_dict(
         if rid not in seen_q:
             seen_q.add(rid)
             quoted_list.append((quotes or {}).get(rid) or {"message_id": rid, "deleted": True})
+    from .collaboration_planning import without_prompt
+
     out: dict[str, Any] = {
         "id": m.id,
         "conversation_id": m.conversation_id,
         "seq": m.seq,
-        "text": m.text,
+        "text": without_prompt(m.text) if m.work else m.text,
         "mention_token_ids": m.mention_token_ids,
         "created_at": iso(m.created_at),
         "client_message_id": m.client_message_id,
