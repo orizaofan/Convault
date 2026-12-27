@@ -5,13 +5,14 @@ a, .progress { color: var(--accent); }
 a { text-decoration: none; flex: none; }
 p { margin: 0; font-size: 13px; line-height: 1.6; color: var(--text-2); }
 fieldset { padding: 0; margin: 0; border: none; min-width: 0; }
-.card { margin-bottom: 14px; padding: 18px; gap: 12px; }
+.card { margin-bottom: 14px; border-radius: 14px; background: var(--fill); }
 .row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .source .row, .progress, #account { font-size: 13px; }
 .source .row { color: var(--text-2); }
 .progress:empty { display: none; }
 .clip-footer { position: static; margin: 8px 0; }
-.btn.primary { min-height: 42px; font-size: 15px; }
+.btn.primary { min-height: 44px; border-radius: 13px; font-size: 15px; }
+.card :is(select, input) { background: var(--bg); }
 input[type="file"] { max-width: 100%; }
 input[type="file"]::file-selector-button { cursor: pointer; color: var(--accent); background: var(--fill); padding: 8px 12px; border: none; border-radius: 6px; }
 

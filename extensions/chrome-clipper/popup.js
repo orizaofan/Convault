@@ -1,100 +1,209 @@
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  serverUrl: "",
-  token: "",
-  lastConvId: "",
-  conversations: [],
+  config: { serverUrl: "", token: "" },
   mode: "article",
   tabId: null,
+  source: "",
   extracted: null,
+  job: null, // The save shown in the footer. Editing anything puts it away.
 };
 
-function cleanBase(url) {
-  return (url || "").trim().replace(/\/+$/, "");
-}
+// ---------------------------------------------------------------- messages
 
-function showMsg(el, text, kind = "ok") {
+function showMsg(el, text, kind = "ok", action) {
   el.textContent = text;
   el.className = `msg ${kind}`;
-  el.classList.remove("hidden");
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = action.label;
+    button.addEventListener("click", action.run);
+    el.append(button);
+  }
 }
 
 function hideMsg(el) {
   el.classList.add("hidden");
 }
 
-async function apiReq(path, { method = "GET", body, contentType } = {}) {
-  const headers = { Authorization: `Bearer ${state.token}` };
-  let payload = body;
-  if (body && !(body instanceof Blob) && !(body instanceof ArrayBuffer)) {
-    headers["Content-Type"] = "application/json";
-    payload = JSON.stringify(body);
-  } else if (contentType) {
-    headers["Content-Type"] = contentType;
-  }
-  const resp = await fetch(`${state.serverUrl}${path}`, { method, headers, body: payload });
-  const text = await resp.text();
-  let data = null;
-  try { data = text ? JSON.parse(text) : null; } catch {}
-  if (!resp.ok) {
-    const detail = Array.isArray(data?.detail)
-      ? data.detail.map((d) => d?.msg || JSON.stringify(d)).join("; ")
-      : data?.detail;
-    throw new Error(detail || `HTTP ${resp.status}`);
-  }
-  return data;
+function showError(error, prefix = "没存上：") {
+  showMsg($("clip-status"), prefix + (error.text || error.message), "err",
+    error.settings ? { label: "去设置", run: () => chrome.runtime.openOptionsPage() } : null);
 }
 
 function setView(name) {
-  $("view-setup").classList.toggle("hidden", name !== "setup");
-  $("view-clip").classList.toggle("hidden", name !== "clip");
+  for (const view of ["setup", "empty", "clip"]) $("view-" + view).classList.toggle("hidden", name !== view);
 }
 
-function renderConversations(filter = "") {
-  const select = $("conv-select");
-  const q = filter.trim().toLowerCase();
-  const matched = state.conversations.filter((c) => !q || (c.title || "").toLowerCase().includes(q));
-  select.innerHTML = "";
-  $("conv-filter").classList.toggle("hidden", state.conversations.length < 6 && !q);
-  const optNew = document.createElement("option");
-  optNew.value = "__new__";
-  optNew.textContent = "+ 新建会话保存";
-  select.appendChild(optNew);
-  for (const c of matched) {
-    const opt = document.createElement("option");
-    opt.value = c.id;
-    opt.textContent = c.title;
-    select.appendChild(opt);
-  }
-  if (state.lastConvId && matched.some((c) => c.id === state.lastConvId)) {
-    select.value = state.lastConvId;
-  } else if (matched.length > 0 && state.lastConvId !== "__new__") {
-    select.value = matched[0].id;
-  } else {
-    select.value = "__new__";
-  }
-  syncNewConvInput();
-}
+// ---------------------------------------------------------------- where to save
 
-function syncNewConvInput() {
-  const isNew = $("conv-select").value === "__new__";
-  $("new-conv-wrap").classList.toggle("hidden", !isNew);
+const picker = (() => {
+  const items = new Map();
+  let cursor = null;
+  let query = "";
+  let run = 0;
+  let timer;
+  let loading = false;
+  let enter = false; // Enter pressed before the results for the typed text arrived.
+
+  function pick(id, title) {
+    $("conv-select").value = id;
+    $("new-conv-title").value = id === "__new__" ? title : "";
+    const name = $("conv-name");
+    name.classList.remove("loading");
+    name.textContent = id === "__new__" ? `新会话${title ? `「${title}」` : "（用页面标题）"}` : title;
+    state.target = title;
+  }
+
+  function option(id, label, title) {
+    const el = document.createElement("div");
+    el.id = "conv-option-" + id;
+    el.className = "option" + (id === "__new__" ? " new" : "");
+    el.setAttribute("role", "option");
+    el.setAttribute("aria-selected", String($("conv-select").value === id));
+    el.textContent = label;
+    el.addEventListener("click", () => {
+      pick(id, title);
+      edited();
+      toggle(false);
+    });
+    return el;
+  }
+
+  function highlight(el) {
+    $("conv-list").querySelector(".current")?.classList.remove("current");
+    if (!el) return;
+    el.classList.add("current");
+    el.scrollIntoView({ block: "nearest" });
+    $("conv-filter").setAttribute("aria-activedescendant", el.id);
+  }
+
+  function draw() {
+    const list = $("conv-list");
+    const top = list.scrollTop;
+    const found = [...items].map(([id, title]) => option(id, title || "未命名会话", title));
+    const create = option("__new__", query ? `新建会话「${query}」` : "新建会话（用页面标题）", query);
+    list.replaceChildren(create, ...found);
+    if (query && !found.length && !loading) {
+      const none = document.createElement("p");
+      none.className = "hint";
+      none.textContent = "没有找到同名会话";
+      list.append(none);
+    }
+    list.scrollTop = top;
+    highlight(query && found.length ? found[0] : list.querySelector('[aria-selected="true"]') || create);
+  }
+
+  // The server searches every conversation this token may read, not just the page already loaded.
+  async function load(more = false) {
+    const mine = ++run;
+    loading = true;
+    const params = new URLSearchParams({ limit: "50" });
+    if (query) params.set("q", query);
+    if (more) params.set("cursor", cursor);
+    try {
+      const res = await clipApi(state.config, "/api/conversations?" + params);
+      if (mine !== run) return;
+      if (!more) items.clear();
+      for (const c of res?.items || []) items.set(c.id, c.title);
+      cursor = res?.next_cursor || null;
+    } finally {
+      if (mine === run) {
+        loading = false;
+        draw();
+        if (enter && !$("conv-panel").classList.contains("hidden")) $("conv-list").querySelector(".current")?.click();
+        enter = false;
+      }
+    }
+  }
+  const search = (more) => load(more).catch((err) => showError(err, "没能读取会话："));
+
+  function toggle(open) {
+    $("conv-panel").classList.toggle("hidden", !open);
+    $("conv-button").classList.toggle("hidden", open);
+    $("conv-button").setAttribute("aria-expanded", String(open));
+    if (open) {
+      draw();
+      $("conv-filter").focus();
+      return;
+    }
+    clearTimeout(timer);
+    if ($("conv-filter").value) {
+      query = $("conv-filter").value = "";
+      search();
+    }
+    $("conv-button").focus();
+  }
+
+  async function init() {
+    $("conv-button").addEventListener("click", () => toggle(true));
+    $("conv-filter").addEventListener("input", (event) => {
+      event.stopPropagation(); // Searching is not an edit of the clip.
+      query = $("conv-filter").value.trim();
+      loading = true;
+      enter = false;
+      clearTimeout(timer);
+      timer = setTimeout(() => search(), 180);
+    });
+    $("conv-filter").addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      const options = [...$("conv-list").querySelectorAll(".option")];
+      const at = options.findIndex((el) => el.classList.contains("current"));
+      if (event.key === "ArrowDown") highlight(options[Math.min(at + 1, options.length - 1)]);
+      else if (event.key === "ArrowUp") highlight(options[Math.max(at - 1, 0)]);
+      else if (event.key === "Enter" && loading) enter = true;
+      else if (event.key === "Enter") options[at]?.click();
+      else if (event.key === "Escape") toggle(false);
+      else return;
+      event.preventDefault();
+    });
+    $("conv-list").addEventListener("scroll", ({ target }) => {
+      if (cursor && !loading && target.scrollTop + target.clientHeight > target.scrollHeight - 60) search(true);
+    });
+    document.addEventListener("pointerdown", (event) => {
+      if (!$("picker").contains(event.target) && !$("conv-panel").classList.contains("hidden")) toggle(false);
+    });
+    const { lastConvId, lastConvTitle } = await chrome.storage.local.get(["lastConvId", "lastConvTitle"]);
+    try {
+      await load();
+    } catch (err) {
+      $("conv-name").textContent = "没能读取会话";
+      $("conv-name").classList.remove("loading");
+      throw err;
+    }
+    if ($("conv-select").value) return; // A restored draft already chose.
+    if (items.has(lastConvId)) pick(lastConvId, items.get(lastConvId));
+    else if (lastConvId && lastConvTitle) pick(lastConvId, lastConvTitle);
+    else if (items.size) pick(...items.entries().next().value);
+    else pick("__new__", "");
+  }
+
+  return { init, pick };
+})();
+
+// ---------------------------------------------------------------- what to save
+
+function currentImages() {
+  const ex = state.extracted;
+  return (state.mode === "article" ? ex?.images : state.mode === "selection" ? ex?.selectionImages : null) || [];
 }
 
 function updateMeta(ex) {
-  const count = ex.images.length;
+  const count = currentImages().length;
   const selected = state.mode === "selection";
   const date = ex.posts?.find((p) => p.link.url === ex.url)?.date?.slice(0, 10);
-  const photos = count > 12 ? `${count} 张图，仅上传前 12 张` : `${count} 张图片`;
+  const photos = count ? ` · ${count} 张图片` : "";
   const summary = state.mode === "screenshot" ? "截图和来源链接" :
-    state.mode === "bookmark" ? "仅保存链接" :
-    ex.x && !selected ? `${date || "帖子"} · ${photos}` :
-    selected ? `选中 ${ex.selection.length} 字` : `约 ${ex.markdown.length} 字 · ${count} 张图片`;
+    state.link ? "只存这个链接，想存正文请先打开它" :
+    state.mode === "bookmark" ? "只存标题和链接" :
+    ex.x && !selected ? `${date || "帖子"}${photos}` :
+    selected ? `选中 ${ex.selection.length} 字${photos}` : `约 ${ex.markdown.length} 字${photos}`;
+  $("clip-meta").classList.remove("loading");
   $("clip-meta").textContent = `${ex.siteName || new URL(ex.url).hostname} · ${summary}`;
-  $("img-toggle-row").classList.toggle("hidden", state.mode !== "article" || !count);
-  $("img-toggle-sub").textContent = count > 12 ? `共 ${count} 张，仅上传前 12 张` :
-    `将 ${count} 张图片作为附件存档`;
+  $("img-toggle-row").classList.toggle("hidden", !count);
+  $("img-toggle-sub").textContent = count > MAX_UPLOADS ? `共 ${count} 张，只存前 ${MAX_UPLOADS} 张`
+    : `${count} 张，原网页删图后仍能查看`;
 }
 
 function updateXPreview(ex) {
@@ -120,7 +229,6 @@ function updateXPreview(ex) {
     : direct
     ? `${ex.videos.length} 个视频 · ${direct} 个可尝试下载`
     : `${ex.videos.length} 个视频 · 无 MP4 直链，可选本地文件或 Drive 链接`;
-  updateClipButton();
   $("x-panel").classList.toggle("hidden", state.mode === "screenshot" || (!ex.warning && !selection && !article));
   $("x-preview").textContent = selection ? ex.selection : article ? posts.map((p) => p.preview).join("\n\n") : "";
   $("x-thread").classList.toggle("hidden", !article || !(ex.posts?.length > 1));
@@ -141,11 +249,6 @@ function updateXPreview(ex) {
   warning.classList.toggle("hidden", !warning.textContent);
 }
 
-function updateClipButton() {
-  $("btn-clip").textContent = state.mode === "screenshot" ? "保存截图到 Convault" :
-    $("x-video").checked ? "下一步 · 保存视频和帖子" : "剪藏到 Convault";
-}
-
 function setupX(ex) {
   const button = document.querySelector('[data-mode="article"]');
   button.textContent = "X 帖子";
@@ -154,7 +257,7 @@ function setupX(ex) {
   const meta = $("clip-meta");
   meta.replaceWith(row);
   const toggle = $("img-toggle-row");
-  toggle.querySelector("strong").textContent = "上传配图";
+  toggle.querySelector("strong").textContent = "保存配图";
   row.append(meta, toggle);
   button.disabled = !!ex.warning;
   for (const p of ex.posts || []) {
@@ -166,13 +269,21 @@ function setupX(ex) {
     label.append(box, (box.checked ? "当前 · " : "") + p.preview.slice(0, 120));
     $("x-list").append(label);
   }
-  $("x-list").addEventListener("change", () => setMode("article"));
+  $("x-list").addEventListener("change", () => { resetClip(); setMode("article"); });
   for (const promptBtn of $("x-prompts").querySelectorAll("button")) {
     promptBtn.addEventListener("click", () => {
       const note = $("clip-note");
       note.value = [note.value.trim(), `请根据以上内容${promptBtn.textContent}。`].filter(Boolean).join("\n");
+      note.dispatchEvent(new Event("input", { bubbles: true }));
     });
   }
+}
+
+function moveThumb() {
+  const current = document.querySelector(".seg .active");
+  const thumb = document.querySelector(".seg .thumb");
+  thumb.style.width = current.offsetWidth + "px";
+  thumb.style.transform = `translateX(${current.offsetLeft}px)`;
 }
 
 function setMode(mode) {
@@ -184,33 +295,58 @@ function setMode(mode) {
     b.classList.toggle("active", b.dataset.mode === mode);
     b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
   });
+  moveThumb();
   if (ex.x) updateXPreview(ex);
   updateMeta(ex);
-  updateClipButton();
   if (changed) {
-    hideMsg($("clip-status"));
-    $("clip-done").classList.add("hidden");
+    resetClip();
     screenshot.mode(mode === "screenshot");
   }
+  syncSave();
 }
 
-async function loadConversations() {
-  const res = await apiReq("/api/conversations?limit=100");
-  state.conversations = (res && res.items) || [];
-  renderConversations($("conv-filter").value);
+function useLink(link, title, tab) {
+  state.link = link;
+  state.extracted = {
+    url: link, title: title || link, siteName: new URL(link).hostname, markdown: "", selection: "", images: [],
+  };
+  $("clip-modes").classList.add("hidden");
+  $("clip-title").value = state.extracted.title;
+  state.page = { id: tab.id, windowId: tab.windowId, url: tab.url };
+  setMode("bookmark");
 }
 
-async function extractCurrentTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab || !tab.id || !/^https?:\/\//i.test(tab.url || "")) {
-    $("clip-meta").textContent = "当前标签页不是普通网页，无法提取正文。";
-    $("btn-clip").disabled = true;
-    return;
+async function linkTitle(tabId, link, frameId) {
+  try {
+    const [out] = await chrome.scripting.executeScript({
+      target: { tabId, frameIds: [frameId] },
+      args: [link],
+      func: (href) => {
+        const names = [...document.links].filter((a) => a.href === href)
+          .map((a) => (a.innerText || a.title || a.querySelector("img")?.alt || "").replace(/\s+/g, " ").trim());
+        return names.sort((a, b) => b.length - a.length)[0] || "";
+      },
+    });
+    return (out?.result || "").slice(0, 300);
+  } catch {
+    return "";
   }
+}
+
+async function extractCurrentTab(tab) {
   state.tabId = tab.id;
   state.page = { id: tab.id, windowId: tab.windowId, url: tab.url };
   $("clip-title").value = tab.title || "";
+  const key = `pending-${tab.id}`;
+  const pending = (await chrome.storage.session.get(key))[key];
+  chrome.action.setBadgeText({ text: null, tabId: tab.id }).catch(() => {});
+  if (pending) await chrome.storage.session.remove(key);
+  const asked = pending && Date.now() - pending.at < 120000 ? pending : null;
   try {
+    if (asked?.link) {
+      useLink(asked.link, await linkTitle(tab.id, asked.link, asked.frameId), tab);
+      return;
+    }
     const results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       files: ["extract.js"],
@@ -220,78 +356,141 @@ async function extractCurrentTab() {
     state.extracted = ex;
     $("clip-title").value = ex.title || tab.title || "";
     if (ex.x) setupX(ex);
-    document.querySelector('[data-mode="selection"]').disabled = !ex.selection;
-    const key = `pendingMode-${tab.id}`;
-    const preferred = (await chrome.storage.session.get(key))[key];
-    if (preferred) await chrome.storage.session.remove(key);
-    if (ex.selection && preferred !== "article") setMode("selection");
+    document.querySelector('[data-mode="selection"]').classList.toggle("hidden", !ex.selection);
+    if (ex.selection && asked?.mode !== "article") setMode("selection");
     else setMode(ex.warning ? "bookmark" : "article");
   } catch (err) {
     state.extracted = { url: tab.url, title: tab.title || tab.url, siteName: new URL(tab.url).hostname, markdown: "", selection: "", images: [] };
     setMode("bookmark");
-    $("clip-meta").textContent = "未能读取正文，可保留链接或尝试截图。";
-    document.querySelectorAll('[data-mode="article"], [data-mode="selection"]').forEach((b) => { b.disabled = true; });
+    $("clip-meta").textContent = "没能读取正文，可以只存链接，或试试截图。";
+    document.querySelector('[data-mode="article"]').disabled = true;
   } finally {
-    $("btn-clip").disabled = !state.extracted;
-    document.querySelector('[data-mode="screenshot"]').disabled = !state.extracted;
+    state.source = state.extracted.url;
+    document.querySelector('[data-mode="screenshot"]').disabled = false;
+    syncSave();
   }
 }
 
-async function fetchImageBytesInTab(imgUrl) {
-  // First try fetching inside the page tab so authenticated cookies & Referer are included.
-  try {
-    const res = await chrome.scripting.executeScript({
-      target: { tabId: state.tabId },
-      args: [imgUrl],
-      func: async (url) => {
-        try {
-          const r = await fetch(url, { credentials: "include" });
-          if (!r.ok) return null;
-          const ct = r.headers.get("content-type") || "";
-          if (!ct.toLowerCase().startsWith("image/")) return null;
-          const buf = await r.arrayBuffer();
-          if (buf.byteLength === 0 || buf.byteLength > 10 * 1024 * 1024) return null;
-          const bytes = new Uint8Array(buf);
-          let bin = "";
-          for (let i = 0; i < bytes.length; i += 8192) {
-            bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
-          }
-          return { b64: btoa(bin), mime: ct.split(";")[0].trim() };
-        } catch {
-          return null;
-        }
-      },
-    });
-    const out = res && res[0] && res[0].result;
-    if (out && out.b64) {
-      const raw = atob(out.b64);
-      const arr = new Uint8Array(raw.length);
-      for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
-      return { blob: new Blob([arr], { type: out.mime }), mime: out.mime };
+// ---------------------------------------------------------------- drafts
+
+// Chrome closes the popup without warning, so keep every edit as it happens.
+function saveDraft() {
+  if (!state.source) return;
+  chrome.storage.session.set({ ["draft-" + state.tabId]: {
+    source: state.source, note: $("clip-note").value, images: $("clip-images").checked,
+    title: $("clip-title").value === (state.extracted.title || "") ? null : $("clip-title").value,
+    conv: state.picked ? { id: $("conv-select").value, title: state.target } : null,
+  } });
+}
+
+async function restoreDraft() {
+  const key = "draft-" + state.tabId;
+  const draft = (await chrome.storage.session.get(key))[key];
+  if (draft?.source !== state.source) return;
+  $("clip-note").value = draft.note;
+  document.querySelector(".note-panel").open = Boolean(draft.note);
+  $("clip-images").checked = draft.images;
+  if (draft.title != null) $("clip-title").value = draft.title;
+  if (draft.conv?.id) {
+    state.picked = true;
+    picker.pick(draft.conv.id, draft.conv.title);
+  }
+}
+
+function edited() {
+  state.picked = true;
+  resetClip();
+  saveDraft();
+}
+
+// ---------------------------------------------------------------- saving
+
+function setLabel(text) {
+  const button = $("btn-clip");
+  (button.querySelector("span") || button).textContent = text;
+}
+
+function syncSave() {
+  const job = state.job;
+  const running = job?.status === "running";
+  const shot = state.mode === "screenshot";
+  $("clip-form").inert = running;
+  $("btn-clip").classList.toggle("busy", running);
+  $("btn-clip").disabled = running || !state.extracted || (shot && (screenshot.busy || !screenshot.value));
+  if (running) return;
+  setLabel(job?.status === "failed" ? "重试" : shot ? "保存截图到 Convault" :
+    $("x-video").checked ? "下一步 · 保存视频和帖子" : "剪藏到 Convault");
+}
+
+function foot(text, again = false) {
+  $("clip-hint").classList.toggle("hidden", !text && !again);
+  $("clip-hint").querySelector("span").textContent = text;
+  $("clip-again").classList.toggle("hidden", !again);
+}
+
+function resetClip() {
+  state.job = null;
+  hideMsg($("clip-status"));
+  $("clip-done").classList.add("hidden");
+  $("btn-clip").classList.remove("hidden");
+  foot("");
+  syncSave();
+}
+
+function showDone(job) {
+  hideMsg($("clip-status"));
+  $("clip-done").classList.remove("hidden");
+  $("clip-done").querySelector("span").textContent = `已保存到「${job.target}」`;
+  $("open-conv-link").href = job.link;
+}
+
+function renderJob(job) {
+  state.job = job;
+  const status = $("clip-status");
+  $("clip-done").classList.toggle("hidden", job.status !== "done");
+  $("btn-clip").classList.toggle("hidden", job.status === "done");
+  if (job.status === "running") {
+    hideMsg(status);
+    setLabel(job.step);
+    $("btn-clip").style.setProperty("--progress", job.progress || 0);
+    foot("现在关掉弹窗也会继续保存");
+  } else if (job.status === "failed") {
+    showError(job.error, job.task === "images" ? "图片没补上：" : undefined);
+    foot("");
+  } else {
+    showDone(job);
+    if (job.failed.length) {
+      const reason = job.reason || (job.retried ? "原网页可能不允许读取。" : "");
+      showMsg(status, `正文已保存，${job.failed.length} 张图片没存上。${reason}`, "warn", {
+        label: "补传图片",
+        run: () => startJob({ ...job, status: "running", task: "images", step: "正在补传图片…", progress: 0,
+          pass: { ...newPass(), convId: job.convId } }),
+      });
     }
-  } catch {}
-  // Fallback: fetch from extension popup context without leaking cross-origin cookies.
-  try {
-    const r = await fetch(imgUrl, { credentials: "omit", referrerPolicy: "no-referrer" });
-    if (!r.ok) return null;
-    const ct = (r.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
-    if (!ct.startsWith("image/")) return null;
-    const blob = await r.blob();
-    if (blob.size === 0 || blob.size > 10 * 1024 * 1024) return null;
-    return { blob, mime: ct };
-  } catch {
-    return null;
+    foot("", true);
+    if (!job.seen) chrome.storage.session.set({ ["job-" + job.id]: { ...job, seen: true } });
   }
+  syncSave();
 }
 
-function guessImgName(imgUrl, mime, idx) {
-  try {
-    const seg = new URL(imgUrl).pathname.split("/").pop() || "";
-    const clean = seg.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 64);
-    if (clean && clean.includes(".")) return clean;
-  } catch {}
-  const ext = (mime.split("/")[1] || "jpg").replace("jpeg", "jpg").replace(/[^a-z0-9]/g, "") || "jpg";
-  return `clip_img_${idx + 1}.${ext}`;
+async function startJob(job) {
+  renderJob(job);
+  await chrome.storage.session.set({ ["job-" + job.id]: job });
+  await chrome.runtime.sendMessage({ type: "run-clip", id: job.id });
+}
+
+// Retrying after switching to a working token on the same server is the expected way out of a
+// permission error. What the old token uploaded is not usable by the new one, so start clean.
+async function retried(job) {
+  const key = "form-" + job.id;
+  const form = (await chrome.storage.session.get(key))[key];
+  const account = await accountKey(state.config);
+  let { pass } = job;
+  if (form && form.account !== account && form.server === state.config.serverUrl) {
+    await chrome.storage.session.set({ [key]: { ...form, account } });
+    pass = { ...newPass(), convId: job.task === "images" ? pass.convId : undefined };
+  }
+  return { ...job, pass, status: "running", step: "正在重试…", error: null };
 }
 
 function clipForm() {
@@ -306,18 +505,26 @@ function clipForm() {
   if (!ex.url) throw new Error("没有可剪藏的网页信息");
   const title = $("clip-title").value.trim() || ex.title || ex.url;
   const target = $("conv-select").value;
-  if (!target) throw new Error("请等待会话列表加载完成，再选择保存位置。");
+  if (!target) throw new Error("还没选好会话，请等会话加载完成。");
+  const newTitle = $("new-conv-title").value.trim() || title;
   return {
     ex, mode: state.mode, title, note: $("clip-note").value.trim(), shot,
     convId: target === "__new__" ? null : target,
-    newTitle: $("new-conv-title").value.trim() || title,
-    wantImages: state.mode === "article" && $("clip-images").checked && ex.images?.length > 0,
+    newTitle, target: target === "__new__" ? newTitle : state.target,
+    images: $("clip-images").checked ? currentImages() : [],
   };
 }
 
-async function configFingerprint() {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([state.serverUrl, state.token])));
-  return Array.from(new Uint8Array(digest)).join("-");
+// The popup and the video tab send the same plain content.
+async function contentOf({ ex, mode, title, note, shot, convId, newTitle, images }) {
+  return {
+    account: await accountKey(state.config), server: state.config.serverUrl, tabId: state.tabId,
+    url: ex.url, title, siteName: ex.siteName || "", author: ex.author || "", note, convId, newTitle,
+    markdown: mode === "article" ? ex.markdown || "" : "",
+    selection: mode === "selection" ? ex.selection || ex.markdown || "" : "",
+    images: images.slice(0, MAX_UPLOADS),
+    shot: shot ? { name: shot.name, digest: shot.digest } : null,
+  };
 }
 
 async function openVideoTab(form) {
@@ -325,8 +532,7 @@ async function openVideoTab(form) {
   const key = "video-" + id;
   delete form.ex.posts;
   await chrome.storage.session.set({ [key]: {
-    form, tabId: state.tabId, account: await configFingerprint(),
-    target: form.convId ? $("conv-select").selectedOptions[0].textContent : form.newTitle,
+    form, tabId: state.tabId, account: await accountKey(state.config), target: form.target,
   } });
   try {
     await chrome.tabs.create({ url: chrome.runtime.getURL("video.html#" + id) });
@@ -336,125 +542,107 @@ async function openVideoTab(form) {
   }
 }
 
-async function performClip(videoForm) {
-  const statusEl = $("clip-status");
-  hideMsg(statusEl);
-  $("clip-done").classList.add("hidden");
-  const btn = $("btn-clip");
-  const modes = $("clip-modes");
-  if (modes) modes.inert = true;
-  btn.disabled = true;
-
+async function performClip() {
+  const failed = state.job?.status === "failed" ? state.job : null;
+  if ($("btn-clip").disabled) return;
+  $("btn-clip").disabled = true;
   try {
-    const form = videoForm || clipForm();
-    if (!videoForm && form.ex.videos?.length && $("x-video").checked) {
+    if (failed) {
+      return await startJob(await retried(failed));
+    }
+    const form = clipForm();
+    if (form.ex.videos?.length && $("x-video").checked) {
       await openVideoTab(form);
       return;
     }
-    const { ex, mode, title, note, wantImages, newTitle, shot } = form;
-    if (shot) screenshot.lock(true);
-    let { convId } = form;
-    // Keep only a digest, retry id and uploaded ids across popup restarts.
-    const input = JSON.stringify([state.serverUrl, state.token, ex.url, title, note, convId, newTitle,
-      mode, ex.siteName, ex.author, shot ? shot.digest : mode === "article" ? ex.markdown : ex.selection || ex.markdown,
-      wantImages ? ex.images.slice(0, 12) : []]);
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-    const key = "clip-" + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, "0")).join("");
-    const pending = (await chrome.storage.session.get(key))[key] ||
-      { id: crypto.randomUUID(), attachments: [], ready: false };
-    const saveProgress = () => chrome.storage.session.set({ [key]: pending });
-    await saveProgress();
-    const attachmentIds = pending.attachments;
-
-    if (!convId && (wantImages || shot)) {
-      showMsg(statusEl, "正在创建新会话…");
-      const created = await apiReq("/api/clip/conversations", {
-        method: "POST",
-        body: { title: newTitle, request_id: pending.id + "-conversation" },
-      });
-      convId = created.id;
-    }
-
-    if (shot && !attachmentIds.length) {
-      showMsg(statusEl, "正在上传截图…");
-      const up = await apiReq(
-        `/api/clip/conversations/${encodeURIComponent(convId)}/upload?filename=${encodeURIComponent(shot.name)}`,
-        { method: "POST", body: shot.blob, contentType: "image/png" },
-      );
-      if (!up?.attachment_id) throw new Error("未收到截图附件编号，请重试。");
-      attachmentIds.push(up.attachment_id);
-      await saveProgress();
-    }
-
-    if (wantImages && convId && !pending.ready) {
-      const imgs = ex.images.slice(0, 12);
-      for (let i = pending.next || 0; i < imgs.length; i++) {
-        showMsg(statusEl, `正在上传正文图片（${i + 1}/${imgs.length}）…`);
-        const img = imgs[i];
-        let fetched = await fetchImageBytesInTab(img.url);
-        if (!fetched && img.fallback && img.fallback !== img.url) {
-          fetched = await fetchImageBytesInTab(img.fallback);
-        }
-        if (!fetched) continue;
-        try {
-          const fname = guessImgName(imgs[i].url, fetched.mime, i);
-          const up = await apiReq(
-            `/api/clip/conversations/${encodeURIComponent(convId)}/upload?filename=${encodeURIComponent(fname)}`,
-            { method: "POST", body: fetched.blob, contentType: fetched.mime },
-          );
-          if (up && up.attachment_id) attachmentIds.push(up.attachment_id);
-        } catch {
-          // Skip individual image errors so the article still archives cleanly.
-        }
-        pending.next = i + 1;
-        await saveProgress();
+    const content = await contentOf(form);
+    const { name, ...shotKey } = content.shot || {};
+    // The digest names the job, so the same content after a failure resumes instead of repeating.
+    const id = await sha256(JSON.stringify([{ ...content, tabId: 0, shot: shotKey }]));
+    const jobs = await listJobs();
+    const same = jobs.find((job) => job.id === id && job.status !== "done");
+    const pass = same?.pass || newPass();
+    for (const job of jobs) {
+      if (job.id === id || job.source !== state.source || job.tabId !== state.tabId || job.status === "running") continue;
+      // An edited retry must land in the conversation the failed attempt may already have created.
+      if (job.status === "failed" && job.newTitle && job.newTitle === (content.convId ? null : content.newTitle)) {
+        pass.convRequest = job.pass.convRequest || job.pass.id;
       }
+      await dropJob(job.id);
     }
-
-    showMsg(statusEl, "正在写入 Convault…");
-    pending.ready = true;
-    await saveProgress();
-    const payload = {
-      request_id: pending.id,
-      url: ex.url,
-      title,
-      site_name: ex.siteName || null,
-      author: ex.author || null,
-      note: note || null,
-      markdown: mode === "article" ? (ex.markdown || "") : "",
-      selection: mode === "selection" ? (ex.selection || ex.markdown || "") : "",
-      conversation_id: convId,
-      new_conversation_title: convId ? null : newTitle,
-      attachment_ids: attachmentIds,
-    };
-    const res = await apiReq("/api/clip/content", { method: "POST", body: payload });
-    state.lastConvId = res.conversation_id;
-    await chrome.storage.local.set({ lastConvId: res.conversation_id });
-
-    if (wantImages && attachmentIds.length < Math.min(12, ex.images.length)) {
-      showMsg(statusEl, `正文已保存，图片仅成功上传 ${attachmentIds.length}/${Math.min(12, ex.images.length)} 张。`, "err");
-    } else {
-      hideMsg(statusEl);
-    }
-    const hash = res.web_url ? new URL(res.web_url, state.serverUrl).hash : "#/c/" + res.conversation_id;
-    $("open-conv-link").href = state.serverUrl + "/" + hash;
-    await chrome.storage.session.remove(key);
-    $("clip-done").classList.remove("hidden");
-    return true;
+    if (form.shot) await shotStore("readwrite", (s) => s.put(form.shot.blob, id));
+    await chrome.storage.session.set({ ["form-" + id]: content });
+    await startJob({
+      id, task: "clip", status: "running", step: "正在保存…", progress: 0, at: Date.now(), pass, failed: [],
+      tabId: state.tabId, source: state.source, title: form.title, target: form.target,
+      newTitle: content.convId ? null : content.newTitle,
+    });
   } catch (err) {
-    showMsg(statusEl, `剪藏失败：${err.message}`, "err");
+    showError(err);
   } finally {
-    if (modes) modes.inert = false;
-    btn.disabled = false;
-    if (!videoForm && state.mode === "screenshot") screenshot.lock(false);
+    syncSave();
   }
 }
 
+// The video tab stays open for the whole transfer, so it saves by itself.
+async function clipHere(form) {
+  const button = $("btn-clip");
+  button.disabled = true;
+  hideMsg($("clip-status"));
+  const content = await contentOf(form);
+  const key = "clip-" + await sha256(JSON.stringify(content));
+  const pass = (await chrome.storage.session.get(key))[key] || newPass();
+  const save = () => chrome.storage.session.set({ [key]: pass });
+  try {
+    await save();
+    const result = await runClip({ config: state.config, form: content, pass, save, report: setLabel });
+    await chrome.storage.local.set({ lastConvId: result.conversationId, lastConvTitle: form.target });
+    await chrome.storage.session.remove(key);
+    showDone({ target: form.target, link: result.link });
+    if (result.failed.length) {
+      showMsg($("clip-status"), `正文已保存，${result.failed.length} 张图片没存上。${result.reason || ""}`, "warn");
+    }
+    return true;
+  } catch (err) {
+    showError(err);
+    return false;
+  }
+}
+
+function ago(at) {
+  const minutes = Math.floor((Date.now() - at) / 60000);
+  return minutes < 1 ? "刚才" : minutes < 60 ? `${minutes} 分钟前` : `${Math.floor(minutes / 60)} 小时前`;
+}
+
+async function showUnfinished() {
+  const others = (await listJobs()).filter((job) => job.status === "failed" && job.id !== state.job?.id);
+  const box = $("unfinished");
+  box.classList.toggle("hidden", !others.length);
+  if (!others.length) return;
+  const [job] = others;
+  box.querySelector("span").textContent = `「${job.title}」没存上` + (others.length > 1 ? `，另有 ${others.length - 1} 条` : "");
+  box.title = job.error.text;
+  $("unfinished-retry").onclick = async () => {
+    await chrome.storage.session.set({ ["job-" + job.id]: await retried(job) });
+    await chrome.runtime.sendMessage({ type: "run-clip", id: job.id });
+  };
+  $("unfinished-drop").onclick = async () => {
+    await dropJob(job.id);
+    await chrome.runtime.sendMessage({ type: "clip-failures" });
+  };
+}
+
+async function restoreJob() {
+  const mine = (await listJobs()).find((job) => job.tabId === state.tabId && job.source === state.source);
+  if (!mine) return;
+  // A fresh selection is a new request: keep the form ready and mention the earlier save.
+  const fresh = state.mode === "selection" && mine.status !== "running";
+  if (!fresh && (mine.status !== "done" || !mine.seen || mine.failed.length)) renderJob(mine);
+  else if (mine.status === "done") foot(`${ago(mine.at)}存过这一页，在「${mine.target}」`);
+}
+
 async function init() {
-  const saved = await chrome.storage.local.get(["serverUrl", "token", "lastConvId"]);
-  state.serverUrl = cleanBase(saved.serverUrl || "");
-  state.token = (saved.token || "").trim();
-  state.lastConvId = saved.lastConvId || "";
+  state.config = await readConfig();
   if (location.pathname.endsWith("/video.html")) {
     return initVideo().catch((err) => showMsg($("clip-status"), err.message, "err"));
   }
@@ -462,26 +650,47 @@ async function init() {
   for (const id of ["btn-settings", "open-settings"]) {
     $(id).addEventListener("click", () => chrome.runtime.openOptionsPage());
   }
+  if (!state.config.serverUrl || !state.config.token) {
+    setView("setup");
+    return;
+  }
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !/^https?:\/\//i.test(tab.url || "")) {
+    setView("empty");
+    return;
+  }
 
   screenshot.init();
   document.querySelectorAll(".seg button").forEach((b) => {
     b.addEventListener("click", () => setMode(b.dataset.mode));
   });
-  $("conv-filter").addEventListener("input", (e) => renderConversations(e.target.value));
-  $("conv-select").addEventListener("change", syncNewConvInput);
-  $("x-video").addEventListener("change", updateClipButton);
-  $("btn-clip").addEventListener("click", () => performClip());
-
-  if (!state.serverUrl || !state.token) {
-    setView("setup");
-    return;
-  }
+  for (const id of ["clip-title", "clip-note"]) $(id).addEventListener("input", () => { resetClip(); saveDraft(); });
+  $("clip-images").addEventListener("change", () => { resetClip(); saveDraft(); });
+  $("x-video").addEventListener("change", resetClip);
+  $("btn-clip").addEventListener("click", performClip);
+  $("clip-again").addEventListener("click", async () => {
+    const { job } = state;
+    resetClip();
+    if (job) await dropJob(job.id);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) performClip();
+  });
+  chrome.storage.session.onChanged.addListener((changes) => {
+    const mine = state.job && changes["job-" + state.job.id]?.newValue;
+    // Writing `seen` back must not restart the animation.
+    if (mine && !(mine.status === "done" && mine.seen)) renderJob(mine);
+    if (Object.keys(changes).some((key) => key.startsWith("job-"))) showUnfinished();
+  });
 
   setView("clip");
-  await Promise.all([
-    extractCurrentTab(),
-    loadConversations().catch((err) => showMsg($("clip-status"), `无法加载会话列表：${err.message}`, "err")),
-  ]);
+  moveThumb();
+  const conversations = picker.init().catch((err) => showError(err, "没能读取会话："));
+  await extractCurrentTab(tab);
+  await restoreDraft();
+  await restoreJob();
+  await showUnfinished();
+  await conversations;
 }
 
 init();

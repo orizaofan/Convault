@@ -17,7 +17,7 @@
     "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "FIGURE", "FIGCAPTION", "DL", "DT", "DD",
   ]);
   const NOISE_RE = /(?:^|[\s_-])(nav|navbar|sidebar|footer|header|menu|breadcrumb|comment|comments|share|social|advert|ad-slot|banner|cookie|popup|modal|related|recommend|toc-sidebar)(?:$|[\s_-])/i;
-  const MAX_IMAGES = 16;
+  const MAX_IMAGES = 200; // Counted for the reader. The popup says how many of them get uploaded.
 
   function meta(name) {
     const el = document.querySelector(`meta[property="${name}"], meta[name="${name}"]`);
@@ -199,10 +199,11 @@
 
   const sel = window.getSelection ? window.getSelection() : null;
   let selection = "";
+  const selectionImages = [];
   if (sel && sel.rangeCount > 0 && !sel.isCollapsed) {
     const wrap = document.createElement("div");
     wrap.appendChild(sel.getRangeAt(0).cloneContents());
-    selection = toMarkdown(wrap, [], new Set())
+    selection = toMarkdown(wrap, selectionImages, new Set())
       .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim() || sel.toString().trim();
@@ -218,6 +219,7 @@
     siteName,
     author,
     selection,
+    selectionImages,
     markdown,
     images,
   };

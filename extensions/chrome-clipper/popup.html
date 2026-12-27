@@ -6,111 +6,142 @@
   <title>Convault Web Clipper</title>
   <link rel="stylesheet" href="popup.css" />
 </head>
-<body>
+<body class="popup">
   <header class="topbar">
     <div class="brand">
       <img src="icons/icon32.png" alt="" width="20" height="20" />
       <span>Convault 剪藏</span>
     </div>
-    <button id="btn-settings" type="button" class="icon-btn" title="剪藏设置" aria-label="剪藏设置">⚙</button>
+    <button id="btn-settings" type="button" class="icon-btn" title="剪藏设置" aria-label="剪藏设置">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+        <path d="M4 7h9m5 0h2M4 17h2m5 0h9"/><circle cx="15.5" cy="7" r="2.5"/><circle cx="8.5" cy="17" r="2.5"/>
+      </svg>
+    </button>
   </header>
 
   <main id="view-setup" class="view hidden">
-    <div class="card">
+    <div class="welcome">
+      <img src="icons/icon128.png" alt="" width="56" height="56" />
       <strong>先连接 Convault</strong>
-      <p class="hint">连接后，回到网页再次点击剪藏。</p>
-      <button id="open-settings" class="btn primary" type="button">打开设置 ↗</button>
+      <p class="hint">填好服务器地址和访问令牌，之后在任何网页都能一键存进会话。</p>
+      <button id="open-settings" class="btn primary" type="button">打开设置</button>
+    </div>
+  </main>
+
+  <main id="view-empty" class="view hidden">
+    <div class="welcome">
+      <strong>这个页面不能剪藏</strong>
+      <p class="hint">浏览器自带的页面读不到内容。打开普通网页后再点一次图标。</p>
     </div>
   </main>
 
   <main id="view-clip" class="view hidden">
-    <div class="card page-card">
-      <input id="clip-title" class="title-input" type="text" placeholder="页面标题" maxlength="300" />
-      <div id="clip-meta" class="meta">正在提取当前页面…</div>
+    <div id="unfinished" class="notice hidden" role="status">
+      <span></span>
+      <button type="button" id="unfinished-retry">重试</button>
+      <button type="button" id="unfinished-drop">不存了</button>
     </div>
 
-    <div id="clip-modes" class="seg" role="group" aria-label="剪藏模式">
-      <button type="button" data-mode="article" class="active">整页正文</button>
-      <button type="button" data-mode="selection">选中内容</button>
-      <button type="button" data-mode="screenshot" disabled>网页截图</button>
-      <button type="button" data-mode="bookmark">仅存链接</button>
-    </div>
+    <div id="clip-form" class="form">
+      <div class="page-card">
+        <input id="clip-title" class="title-input" type="text" aria-label="标题" placeholder="页面标题" maxlength="300" />
+        <div id="clip-meta" class="meta loading">正在读取页面…</div>
+      </div>
 
-    <section id="shot-panel" class="card hidden" aria-label="网页截图预览">
-      <div class="shot-tools">
-        <button type="button" id="shot-visible" aria-pressed="true">当前可见</button>
-        <button type="button" id="shot-full" aria-pressed="false">整页长图</button>
-        <button type="button" id="shot-retry" title="重新截图" aria-label="重新截图">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/>
-          </svg>
+      <div id="clip-modes" class="seg" role="group" aria-label="剪藏模式">
+        <span class="thumb" aria-hidden="true"></span>
+        <button type="button" data-mode="article" class="active" aria-pressed="true">整页正文</button>
+        <button type="button" data-mode="selection" class="hidden">选中内容</button>
+        <button type="button" data-mode="screenshot" disabled>网页截图</button>
+        <button type="button" data-mode="bookmark">仅存链接</button>
+      </div>
+
+      <section id="shot-panel" class="panel hidden" aria-label="网页截图预览">
+        <div class="shot-tools">
+          <button type="button" id="shot-visible" aria-pressed="true">当前可见</button>
+          <button type="button" id="shot-full" aria-pressed="false">整页长图</button>
+          <button type="button" id="shot-retry" title="重新截图" aria-label="重新截图">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 5v6h-6M20 11a8 8 0 1 0-2 7"/>
+            </svg>
+          </button>
+          <button type="button" id="shot-copy" class="hidden">复制图片</button>
+          <a id="shot-download" class="hidden" download="screenshot.png">下载 PNG</a>
+        </div>
+        <div id="shot-preview" class="hidden" tabindex="0" aria-label="截图预览，可滚动查看">
+          <img id="shot-image" alt="待保存的网页截图" />
+        </div>
+        <div id="shot-info" class="hint" role="status"></div>
+      </section>
+
+      <section id="x-panel" class="panel hidden">
+        <div id="x-warning" role="status" class="hint hidden"></div>
+        <div id="x-preview"></div>
+        <label class="toggle-row hidden" id="x-video-row">
+          <span>
+            <strong>视频存到 Google Drive</strong>
+            <small id="x-video-info"></small>
+          </span>
+          <input type="checkbox" class="switch" id="x-video" />
+        </label>
+        <details id="x-thread" class="hidden">
+          <summary id="x-thread-label"></summary>
+          <p class="hint">仅列出详情页中已加载、相邻的同作者帖子。请核对后勾选，可能包含作者的其他回复。</p>
+          <div id="x-list"></div>
+        </details>
+      </section>
+
+      <div id="picker" class="picker">
+        <input type="hidden" id="conv-select" />
+        <input type="hidden" id="new-conv-title" />
+        <button type="button" id="conv-button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="label">存到</span>
+          <strong id="conv-name" class="loading">正在加载会话…</strong>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
         </button>
-        <button type="button" id="shot-copy" class="hidden">复制图片</button>
-        <a id="shot-download" class="hidden" download="screenshot.png">下载 PNG</a>
+        <div id="conv-panel" class="hidden">
+          <input id="conv-filter" type="search" role="combobox" autocomplete="off" maxlength="300"
+            aria-label="搜索会话或输入新名称" aria-controls="conv-list" aria-expanded="true" aria-autocomplete="list"
+            placeholder="搜索会话，或输入新名称" />
+          <div id="conv-list" role="listbox" aria-label="会话"></div>
+        </div>
       </div>
-      <div id="shot-preview" class="hidden" tabindex="0" aria-label="截图预览，可滚动查看">
-        <img id="shot-image" alt="待保存的网页截图" />
-      </div>
-      <div id="shot-info" class="hint" role="status"></div>
-    </section>
 
-    <section id="x-panel" class="card hidden">
-      <div id="x-warning" role="status" class="hint hidden"></div>
-      <div id="x-preview"></div>
-      <label class="toggle-row hidden" id="x-video-row">
+      <label class="toggle-row hidden" id="img-toggle-row">
         <span>
-          <strong>视频存到 Google Drive</strong>
-          <small id="x-video-info"></small>
+          <strong>同时保存图片</strong>
+          <small id="img-toggle-sub"></small>
         </span>
-        <input type="checkbox" id="x-video" />
+        <input id="clip-images" class="switch" type="checkbox" checked />
       </label>
-      <details id="x-thread" class="hidden">
-        <summary id="x-thread-label"></summary>
-        <p class="hint">仅列出详情页中已加载、相邻的同作者帖子。请核对后勾选，可能包含作者的其他回复。</p>
-        <div id="x-list"></div>
-      </details>
-    </section>
 
-    <div class="card">
-      <label class="field">
-        <span>保存到会话</span>
-        <input id="conv-filter" type="search" placeholder="筛选已有会话…" />
-        <select id="conv-select"></select>
-      </label>
-      <label id="new-conv-wrap" class="field hidden">
-        <span>新会话名称</span>
-        <input id="new-conv-title" type="text" placeholder="留空默认使用页面标题" maxlength="300" />
-      </label>
       <details class="note-panel">
         <summary>添加备注</summary>
-        <textarea id="clip-note" rows="2" aria-label="补充备注" placeholder="记录收藏原因或待办提示…"></textarea>
+        <textarea id="clip-note" rows="2" maxlength="10000" aria-label="补充备注" placeholder="为什么收藏，或者接下来要做什么"></textarea>
         <div id="x-prompts" class="hidden" aria-label="添加到备注">
           <button type="button">总结要点</button>
           <button type="button">翻译成中文</button>
           <button type="button">分析观点</button>
         </div>
       </details>
-      <label class="toggle-row" id="img-toggle-row">
-        <span>
-          <strong>同时上传正文图片</strong>
-          <small id="img-toggle-sub">将文中图片作为附件存档，防止失效</small>
-        </span>
-        <input id="clip-images" type="checkbox" checked />
-      </label>
     </div>
 
     <footer class="clip-footer">
       <div id="clip-status" class="msg hidden" role="status"></div>
-      <div class="actions">
-        <button id="btn-clip" disabled type="button" class="btn primary full">剪藏到 Convault</button>
-      </div>
-      <div id="clip-done" class="done-bar hidden">
-        <span>已归档到 Convault</span>
+      <button id="btn-clip" disabled type="button" class="btn primary full"><span>剪藏到 Convault</span></button>
+      <div id="clip-done" class="done-bar hidden" role="status">
+        <svg class="tick" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m7.5 12.4 3 3 6-6.4"/></svg>
+        <span id="done-text">已保存</span>
         <a id="open-conv-link" href="#" target="_blank" rel="noreferrer noopener">打开会话 ↗</a>
+      </div>
+      <div id="clip-hint" class="foot hidden">
+        <span></span>
+        <button type="button" id="clip-again" class="hidden">再存一份</button>
       </div>
     </footer>
   </main>
 
+  <script src="save.js"></script>
   <script src="screenshot.js"></script>
   <script src="popup.js"></script>
 </body>

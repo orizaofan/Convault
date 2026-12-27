@@ -49,7 +49,7 @@ async function serverSetup() {
       if (!response.ok) throw new Error("连接失败（HTTP " + response.status + "），请检查地址和权限。");
       if (!Array.isArray((await response.json()).items)) throw new Error("服务器未返回会话列表。");
       const changed = !same || token !== current.token;
-      await chrome.storage.local.set({ serverUrl, token, ...(changed ? { lastConvId: "" } : {}) });
+      await chrome.storage.local.set({ serverUrl, token, ...(changed ? { lastConvId: "", lastConvTitle: "" } : {}) });
       $("cfg-token").value = "";
       $("cfg-url").value = serverUrl;
       serverStatus(true);

@@ -71,11 +71,12 @@ async function initVideo() {
   const key = "video-" + location.hash.slice(1);
   const fail = (message) => showMsg($("clip-status"), message, "err");
   const job = (await chrome.storage.session.get(key))[key];
-  if (!job || job.account !== await configFingerprint()) return fail("剪藏已失效或账号已更改，请从原帖重新打开。");
+  if (!job || job.account !== await accountKey(state.config)) return fail("剪藏已失效或账号已更改，请从原帖重新打开。");
   const tab = await chrome.tabs.getCurrent();
   await chrome.storage.session.set({ ["video-tab-" + tab.id]: key });
   const { form } = job;
   state.tabId = job.tabId;
+  form.target = job.target;
   $("title").textContent = form.title;
   $("target").textContent = `保存到${form.convId ? "会话" : "新会话"}「${job.target}」`;
   $("source").href = form.ex.url;
@@ -156,7 +157,7 @@ async function initVideo() {
       }
       if (needsDrive() && drive !== destination) throw new Error("网盘连接已变化，请确认账号后重试。");
       const active = await chrome.storage.local.get(["serverUrl", "token"]);
-      if (cleanBase(active.serverUrl) !== state.serverUrl || active.token?.trim() !== state.token) {
+      if (cleanBase(active.serverUrl) !== state.config.serverUrl || active.token?.trim() !== state.config.token) {
         throw new Error("Convault 账号配置已更改，请从原帖重新剪藏。已上传的文件保留在 Drive。");
       }
       const ex = { ...form.ex };
@@ -165,7 +166,7 @@ async function initVideo() {
         // Convault excerpts very long posts, so keep the links at the front.
         ex.markdown = "### Google Drive 视频\n\n" + links.join("\n") + "\n\n" + ex.markdown;
       }
-      complete = await performClip({ ...form, ex });
+      complete = await clipHere({ ...form, ex });
       if (complete) {
         if (!links.length) $("clip-done").querySelector("span").textContent = "已剪藏帖子，未附视频";
         $("btn-clip").classList.add("hidden");
