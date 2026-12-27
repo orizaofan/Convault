@@ -666,7 +666,7 @@ type TaskDraft = { text: string; decision: boolean; retry?: TaskRequest };
 // Phases where the task cannot move until the user changes something about the executor.
 const BLOCKED = ["waiting_executor", "executor_unavailable", "executor_revoked", "waiting_capability", "unassigned", "stalled"];
 
-function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, attach, onAttach, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onOpen, onOpenTask, onReplyQuestion }: { canWake: boolean; readOnly?: boolean; isPrivate?: boolean; id: string; summary?: WorkSummary; conversationId: string; attach: Message[]; onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void; onChanged: () => void; onWorkUpdated: WorkRead; continuing: Props["continuing"]; setContinuing: Props["setContinuing"]; onLocate: (seq: number) => void; onOpenTask: (id: string) => void; onOpen?: (id: string) => void; onReplyQuestion?: (workId: string) => void }) {
+function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversationId, attach, onAttach, onChanged, onWorkUpdated, continuing, setContinuing, onLocate, onOpen, onOpenTask, onReplyQuestion }: { canWake: boolean; readOnly?: boolean; isPrivate?: boolean; id: string; summary?: WorkSummary; synthesis?: WorkSummary; conversationId: string; attach: Message[]; onAttach: (m: Message[] | ((current: Message[]) => Message[])) => void; onChanged: () => void; onWorkUpdated: WorkRead; continuing: Props["continuing"]; setContinuing: Props["setContinuing"]; onLocate: (seq: number) => void; onOpenTask: (id: string) => void; onOpen?: (id: string) => void; onReplyQuestion?: (workId: string) => void }) {
   const routeVisible = useContext(RouteVisible);
   const [detail, setOv] = useState<WorkOverview | null>(null);
   const ov = detail && summary ? { ...detail, work_item: { ...detail.work_item, ...summary } } : detail;
@@ -792,6 +792,19 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
   }, [summary?.updated_at, summary?.phase?.code, summary?.latest_result_message_id]);
   // Showing the latest result marks it seen on every device. That is all it means: not accepted.
   const [progressOpen, setProgressOpen] = useState(false);
+  // Splitting the work closes the coordinator's planning task, while the work itself has only begun: its
+  // progress and result are on the synthesis task. Whoever watched the planning is taken there.
+  const planned = synthesis ?? (ov?.collaboration?.summary?.dispatch?.planner_id === id ? ov.collaboration.summary : undefined);
+  const watchedPlanning = useRef(false);
+  useEffect(() => {
+    if (!planned) {
+      if (detail?.collaboration?.planning && isOpen(detail.work_item.status)) watchedPlanning.current = true;
+    } else if (watchedPlanning.current && mode === null && !text.trim() && !attach.length) {
+      watchedPlanning.current = false;
+      onOpenTask(planned.work_item_id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [planned?.work_item_id, detail]);
   const progressId = useId();
   const { markSeen } = useContinueTasks();
   const latestId = ov?.latest_result?.message_id;
@@ -936,7 +949,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
   const materials = ov.materials.filter((m) => !(m.type === "attachment" && m.available && resultFiles.has(m.attachment_id)));
   // A question is answered in the conversation (one composer, bound to it there), never in a second form
   // here; while it is open, nothing else is written to the task from this panel.
-  const composing = mode === "compose" && !asking;
+  const composing = mode === "compose" && !asking && !planned;
+  const nowLine = planned ? tr("分工已安排好。进度和最终成果在汇总任务里。") : statusLine(ov, w, !!readOnly);
   const kind = decision ? "decision" : "follow_up";
   const earlierAnswer = asking && !!text.trim();
 
@@ -1021,7 +1035,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
             {w.executor && <span className="muted small">{w.executor.name ?? tr("执行者")}</span>}
           </div>
           <button type="button" className="progress-trigger" aria-expanded={progressOpen} aria-controls={progressId}
-            aria-label={tr("任务进展") + " · " + phaseBadge(w, !!readOnly)[0]} title={statusLine(ov, w, !!readOnly)}
+            aria-label={tr("任务进展") + " · " + phaseBadge(planned ?? w, !!readOnly)[0]} title={nowLine}
             onClick={() => setProgressOpen(value => !value)}
             onKeyDown={e => {
               if (progressOpen && e.key === "Escape") {
@@ -1029,7 +1043,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
                 setProgressOpen(false);
               }
             }}>
-            <PhaseChip w={w} readOnly={readOnly} variant="detail" />
+            <PhaseChip w={planned ?? w} readOnly={readOnly} variant="detail" />
           </button>
           {!readOnly && open && (
             <Menu
@@ -1047,7 +1061,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
       </header>
       {!progressOpen && activity && <div className="muted small work-activity" role="status">{activity}</div>}
       <div id={progressId} className="work-next work-status-card" hidden={!progressOpen} role="status">
-        <p className="work-now">{statusLine(ov, w, !!readOnly)}</p>
+        <p className="work-now">{nowLine}</p>
         {stamp && <p className="small muted">{stamp}</p>}
         {activity && <p className="muted small work-progress">{tr("进展：{progress}", { progress: activity })}</p>}
         {w.next_step && <p className="muted small">{tr("下一步：{next_step}", { next_step: w.next_step })}</p>}
@@ -1112,7 +1126,12 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
           {earlierAnswer && <p className="muted small">{tr("这里还有一份没发出的回答，在对话中回答时会带过去。")}</p>}
         </section>
       )}
-      {!readOnly && !composing && mode !== "switch" && !asking && (
+      {planned && (
+        <div className="row work-cta">
+          <button className="btn primary small" onClick={() => onOpenTask(planned.work_item_id)}>{tr("查看汇总任务")}</button>
+        </div>
+      )}
+      {!readOnly && !planned && !composing && mode !== "switch" && !asking && (
         <div className="row work-cta">
           {blocked && (
             <>
@@ -1282,9 +1301,9 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
 
       {/* 3. Where the result and the materials are */}
       {latest && (
-        <section aria-label={tr("最新结果")} className="work-sec">
+        <section aria-label={planned ? tr("分工安排") : tr("最新结果")} className="work-sec">
           <h5>
-            {tr("最新结果")}{w.phase?.new_result && latest.message_id === w.latest_result_message_id && <span className="tag accent"> {tr("新")}</span>}
+            {planned ? tr("分工安排") : tr("最新结果")}{w.phase?.new_result && latest.message_id === w.latest_result_message_id && <span className="tag accent"> {tr("新")}</span>}
           </h5>
           <div ref={resultBody}>
             <ResultEntry latest r={latest} onLocate={onLocate} onOpen={onOpen} />
@@ -1485,7 +1504,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
         {draft ? (
           <CreateForm uploadsBlocked={uploadsBlocked} uploadSection={uploadSection} conversationId={conversationId} isPrivate={isPrivate} draft={draft} onDraft={onDraft} submitting={submitting} createError={createError} onCreate={onCreate} />
         ) : selected ? (
-          <Detail continuing={continuing} setContinuing={setContinuing} canWake={canWake} readOnly={readOnly} isPrivate={isPrivate} key={selected} id={selected} summary={items.find(w => w.work_item_id === selected)} conversationId={conversationId} attach={attach} onAttach={onAttach} onChanged={onChanged} onWorkUpdated={onWorkUpdated} onLocate={onLocate} onOpen={onOpenFile} onOpenTask={onSelect} onReplyQuestion={onReplyQuestion} />
+          <Detail continuing={continuing} setContinuing={setContinuing} canWake={canWake} readOnly={readOnly} isPrivate={isPrivate} key={selected} id={selected} summary={items.find(w => w.work_item_id === selected)} synthesis={items.find(w => w.dispatch?.planner_id === selected)} conversationId={conversationId} attach={attach} onAttach={onAttach} onChanged={onChanged} onWorkUpdated={onWorkUpdated} onLocate={onLocate} onOpen={onOpenFile} onOpenTask={onSelect} onReplyQuestion={onReplyQuestion} />
         ) : (
           <>
             <div className="row">

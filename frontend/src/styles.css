@@ -1948,6 +1948,8 @@ svg.character .m-shade { display: none; }
   /* Its handle goes with it, on the overlay's left edge, not at the end of the row (4 px past the window). */
   .conv-body > .resizer.left { position: absolute; top: 0; bottom: 0; z-index: 31; margin: 0; right: calc(min(var(--panel-w, 360px), 100% - 48px) - 4px); }
 }
+.question-hint > .muted { flex: 1 1 200px; }
+.reply-main > .btn { flex: none; }
 .aside-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 auto 8px; padding: 6px 10px; border-radius: var(--r); background: var(--fill); }
 .aside-text { flex: 1 1 160px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
 .reply-aside { padding-left: 23px; margin: 0; }
