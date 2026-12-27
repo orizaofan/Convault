@@ -8,6 +8,8 @@ import { chromium } from "playwright";
 const extension = fileURLToPath(new URL("../extensions/chrome-clipper", import.meta.url));
 const shots = process.env.SHOTS;
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+let firstStarted = false, resume;
+const unblock = new Promise(resolve => { resume = resolve; });
 const names = ["产品方案讨论", "竞品调研", "周报整理", "Mac 客户端交互", "读书笔记", "官网设计", "多智能体协作", "旅行计划"];
 const all = Array.from({ length: 130 }, (_, i) => ({ id: "c" + i, title: names[i] || `旧会话 ${i}` }));
 const server = { status: 0, detail: "", slow: 0, broken: /^$/, creates: [], uploads: [], clips: [] };
@@ -19,6 +21,10 @@ const http = createServer(async (req, res) => {
   const input = () => JSON.parse(Buffer.concat(body).toString());
   if (url.pathname === "/api/conversations") {
     if (server.status === 401) return json(401, { detail: "Authentication required" });
+    if (url.searchParams.get("q") === "竞品") {
+      firstStarted = true;
+      await unblock;
+    }
     const found = all.filter((c) => c.title.includes(url.searchParams.get("q") || ""));
     const start = Number(url.searchParams.get("cursor") || 0);
     return json(200, { items: found.slice(start, start + 50), next_cursor: found[start + 50] ? String(start + 50) : null });
@@ -101,9 +107,23 @@ try {
   await popup.locator(".note-panel summary").click();
   await popup.locator("#clip-note").fill("回头写进周报");
   await popup.locator("#conv-button").click();
-  await popup.locator("#conv-filter").fill("周报");
+  // Closing in the empty query's debounce window must not lose the unfiltered list.
+  const filter = popup.locator("#conv-filter");
+  await filter.evaluate((input) => {
+    for (const value of ["周", ""]) {
+      input.value = value;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  await popup.locator("#conv-button").click();
+  await popup.locator("#conv-list .option", { hasText: "周报整理" }).waitFor();
+  await popup.locator("#conv-filter").fill("竞品");
+  await until(() => firstStarted);
   await snap(popup, "search");
+  await popup.locator("#conv-filter").fill("周报");
   await popup.keyboard.press("Enter"); // Before the results are back: must pick from them, not from the old list.
+  resume();
   await popup.locator("#conv-name", { hasText: "周报整理" }).waitFor();
   await popup.close();
   popup = await open();
@@ -246,6 +266,7 @@ try {
 
   server.status = 401;
   popup = await open();
+  await popup.locator('.seg .active[data-mode="selection"]').waitFor();
   await popup.getByText(/访问令牌已失效/).waitFor();
   await popup.close();
   if (shots) {

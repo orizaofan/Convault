@@ -6,7 +6,7 @@ import base64
 import json
 from collections.abc import Collection
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, update
@@ -36,7 +36,13 @@ class EditConflict(Exception):
 
 
 def iso(dt: datetime | None) -> str | None:
-    return dt.isoformat().replace("+00:00", "Z") if dt else None
+    # PostgreSQL returns timestamptz in the connection zone. A re-read must
+    # serialize identically to the UTC timestamp returned immediately on write.
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.isoformat()
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 # ------------------------------------------------------------------ serialize

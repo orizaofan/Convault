@@ -175,3 +175,17 @@ def test_viewers_see_no_stuck_section(client, anon):
     with tenant_session(1) as db:
         view = work.continue_list(db, Principal(kind="user", user_id=1, username="v", role="user", space_role="viewer"))
     assert view["attention"] == 0 and not next(s for s in view["sections"] if s["key"] == "stuck")["items"]
+
+
+def test_expired_question_notice_after_omission(client, anon, notes, ahead):
+    tokens, final, (a, b) = start(client, anon)
+    tool(anon, tokens[1], "request_user_input", run_id=claim(anon, tokens[1], b),
+         question="A or B?", idempotency_key=next(KEY))
+    ahead(hours=73)
+    with tenant_session(1) as db:
+        assert work.settle_due_questions(db) == 1
+    r = client.post(f"/api/work-items/{final}/collaboration/omit", json={"branch_ids": [b], "reason": "Skipped"})
+    assert r.status_code == 200 and r.json()["stuck"] == {}
+    with tenant_session(1) as db:
+        assert b not in stuck.find(db, [b])
+        assert not stuck.current(db.get(WorkItem, b), "question_expired")

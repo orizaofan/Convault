@@ -78,8 +78,8 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 402], [c
     const tasks = page.locator(phone ? '.sidebar' : '.return-view');
     const input = page.locator('.composer-box textarea');
     const reply = page.locator('.reply-bar');
-    const start = async () => {
-      await page.goto(base + '/#/');
+    const start = async (navigate = true) => {
+      if (navigate) await page.goto(base + '/#/');
       if (phone && await button(tasks, '任务').getAttribute('aria-pressed') !== 'true') await page.locator('.attention-row').click();
       await tasks.getByText(task.title, { exact: true }).waitFor({ state: 'attached' });
     };
@@ -98,7 +98,7 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 402], [c
     await fold.click();
     await tasks.locator('.work-item-row').waitFor({ state: 'hidden' });
     await page.reload();
-    await start();
+    await start(false);
     assert.equal(await fold.getAttribute('aria-expanded'), 'false');
     assert.equal(await fold.innerText(), heading);
     await fold.click();

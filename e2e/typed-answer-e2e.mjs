@@ -147,6 +147,7 @@ for (const [engine, width] of [[webkit, 320], [chromium, 402], [chromium, 1280]]
     await detailOf(t.page, 'wi_plan').getByRole('heading', { name: '分工安排' }).waitFor();
     assert.match(await t.page.locator('.progress-trigger').getAttribute('aria-label'), /等待依赖/);
     assert.equal(await t.page.getByText(/基于第 1 轮继续/).count(), 0);
+    assert.equal(await button(t.page, '查看汇总任务').count(), 1);
     await shot(t.page, 'planned');
     await t.page.locator('.work-cta').getByRole('button', { name: '查看汇总任务' }).click();
     await detailOf(t.page, 'wi_final').waitFor();

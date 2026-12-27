@@ -4,8 +4,6 @@ import { chromium, webkit } from 'playwright';
 import { conversation, conversationResponses, file, layersClosed, list, message, mockApi, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
-// WebKit reports a read that a reload cancels as a page error.
-const cancelled = (engine, m) => engine.name() === 'webkit' && m.includes('/api/') && m.endsWith('due to access control checks.');
 const chat = base + '/#/c/' + conversation.id;
 const room = 'https://excalidraw.com/#room=demo_room,sample-Key';
 const snapshot = 'https://excalidraw.com/#json=demo_id,other_key';
@@ -31,7 +29,17 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
   const page = await browser.newPage({viewport:{width,height:874},isMobile:phone,hasTouch:phone,locale:'zh-CN',serviceWorkers:'block'});
   const errors=[], external=[], posts=[];
   page.setDefaultTimeout(4500);
-  page.on('pageerror', e => { if (!cancelled(engine, e.message)) errors.push(e.message); });
+  let reloading = false;
+  const reload = async () => {
+    reloading = true;
+    try { await page.reload(); } finally { reloading = false; }
+  };
+  // WebKit can report an aborted poll as an access-control error during navigation.
+  page.on('pageerror', e => {
+    const cancelled = reloading && engine === webkit && e.message.includes('/api/') &&
+      e.message.endsWith('due to access control checks.');
+    if (!cancelled) errors.push(e.message);
+  });
   await page.route('**/*', r=>{
     const url=new URL(r.request().url());
     if (url.origin===new URL(base).origin) return r.continue();
@@ -197,7 +205,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await button(dialog,'发送白板').click();
     await page.locator('#msg-6 .board-card').waitFor();
     await page.waitForLoadState('networkidle');
-    await page.reload();
+    await reload();
     await page.locator('#msg-6 .board-card').waitFor();
     await checkWidth();
     assert.equal(await page.locator('#msg-4 .msg-link').getAttribute('href'),room);
@@ -232,7 +240,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     messages[2].work={kind:'result',work_item_id:'wi_test',round:1};
     messages[1].text='## 标题\n'+'日志\n'.repeat(610);
     await page.waitForLoadState('networkidle');
-    await page.reload();
+    await reload();
     await row.locator('.clamp.closed .md-table').waitFor({state:'attached'});
     await row.locator('.clamp-toggle').click();
     assert.equal(await row.locator('.md-table td').count(),6);
@@ -253,7 +261,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await page.goto(chat);
     await input.waitFor();
     await page.waitForLoadState('networkidle');
-    await page.reload();
+    await reload();
     await self.waitFor();
     assert.equal(await self.locator('.msg-text').textContent(),short);
     await menu(self,'显示 Markdown 排版');

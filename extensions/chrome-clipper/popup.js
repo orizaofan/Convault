@@ -27,8 +27,8 @@ function hideMsg(el) {
   el.classList.add("hidden");
 }
 
-function showError(error, prefix = "没存上：") {
-  showMsg($("clip-status"), prefix + (error.text || error.message), "err",
+function showError(error, prefix = "没存上：", target = $("clip-status")) {
+  showMsg(target, prefix + (error.text || error.message), "err",
     error.settings ? { label: "去设置", run: () => chrome.runtime.openOptionsPage() } : null);
 }
 
@@ -43,7 +43,7 @@ const picker = (() => {
   let cursor = null;
   let query = "";
   let run = 0;
-  let timer;
+  let timer = null;
   let loading = false;
   let enter = false; // Enter pressed before the results for the typed text arrived.
 
@@ -108,6 +108,11 @@ const picker = (() => {
       if (!more) items.clear();
       for (const c of res?.items || []) items.set(c.id, c.title);
       cursor = res?.next_cursor || null;
+      hideMsg($("picker-status"));
+    } catch (err) {
+      if (mine !== run) return;
+      enter = false;
+      throw err;
     } finally {
       if (mine === run) {
         loading = false;
@@ -117,7 +122,7 @@ const picker = (() => {
       }
     }
   }
-  const search = (more) => load(more).catch((err) => showError(err, "没能读取会话："));
+  const search = (more) => load(more).catch((err) => showError(err, "没能读取会话：", $("picker-status")));
 
   function toggle(open) {
     $("conv-panel").classList.toggle("hidden", !open);
@@ -128,8 +133,12 @@ const picker = (() => {
       $("conv-filter").focus();
       return;
     }
+    // A just-cleared filter has no value but still needs its unfiltered request.
+    const pending = timer !== null;
     clearTimeout(timer);
-    if ($("conv-filter").value) {
+    timer = null;
+    enter = false;
+    if (pending || $("conv-filter").value) {
       query = $("conv-filter").value = "";
       search();
     }
@@ -140,11 +149,20 @@ const picker = (() => {
     $("conv-button").addEventListener("click", () => toggle(true));
     $("conv-filter").addEventListener("input", (event) => {
       event.stopPropagation(); // Searching is not an edit of the clip.
+      // Invalidate the previous search now, before the debounce timer fires.
+      ++run;
       query = $("conv-filter").value.trim();
+      items.clear();
+      cursor = null;
+      $("conv-list").replaceChildren();
+      $("conv-filter").removeAttribute("aria-activedescendant");
       loading = true;
       enter = false;
       clearTimeout(timer);
-      timer = setTimeout(() => search(), 180);
+      timer = setTimeout(() => {
+        timer = null;
+        search();
+      }, 180);
     });
     $("conv-filter").addEventListener("keydown", (event) => {
       if (event.isComposing) return;
@@ -685,7 +703,7 @@ async function init() {
 
   setView("clip");
   moveThumb();
-  const conversations = picker.init().catch((err) => showError(err, "没能读取会话："));
+  const conversations = picker.init().catch((err) => showError(err, "没能读取会话：", $("picker-status")));
   await extractCurrentTab(tab);
   await restoreDraft();
   await restoreJob();

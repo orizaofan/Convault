@@ -81,7 +81,7 @@ try {
   await panel.locator(".agent-option", { hasText: ex.name }).click();
   assert((await panel.locator(".work-material").count()) === 1, "the picked message is the material");
   await shot(page, "work-1-create-from-message");
-  await panel.getByRole("button", { name: "创建任务" }).click();
+  await panel.getByRole("button", { name: "授权并派单" }).click();
   await panel.locator(".work-detail").waitFor();
   // The script executor has not polled yet, so the task says so (执行端未连接) instead of just 待领取.
   assert(/^(待领取|执行端未连接)$/.test(await panel.locator(".work-status").first().innerText()), "created, waiting for the executor");

@@ -635,3 +635,13 @@ def test_output_already_posted_as_a_note_can_still_be_submitted(client, anon):
     again = tool(anon, token, "submit_work_result", run_id=run, summary="Done", upload_ids=[upload],
                  idempotency_key="deliver-agenda-1")
     assert again["replayed"] and again["result_message_id"] == delivered["result_message_id"]
+
+
+def test_focus_timestamp_is_stable_across_database_time_zones():
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from app.services.conversations import iso
+
+    stored = datetime(2026, 12, 27, 11, 16, 39, 831759, tzinfo=timezone(timedelta(hours=8)))
+    assert iso(stored) == iso(stored.astimezone(UTC)) == "2026-12-27T03:16:39.831759Z"
+    assert iso(None) is None

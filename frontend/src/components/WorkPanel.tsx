@@ -1351,7 +1351,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
         </section>
       )}
 
-      {ov.collaboration && <CollaborationStatus item={w} onLocate={onLocate} suspended={continuing.includes(ov.collaboration.summary_work_item_id)}
+      {ov.collaboration && <CollaborationStatus item={w} summaryLinkShown={planned?.work_item_id === ov.collaboration.summary_work_item_id} onLocate={onLocate} suspended={continuing.includes(ov.collaboration.summary_work_item_id)}
         renderPhase={branch => <PhaseChip w={branch} readOnly={readOnly} />} initial={ov.collaboration} readOnly={readOnly} onOpen={onOpenTask}
         onChanged={() => { void load(); onChanged(); }} onRevise={() => setMode("compose")} />}
       <WorkRelations id={id} cid={conversationId} items={ov.relationships ?? []} editable={!readOnly && ov.collaboration?.summary_work_item_id !== id && ["pending", "completed", "failed", "cancelled"].includes(w.status)} onChanged={() => { void load(); onChanged(); }} onLocate={onLocate} onOpen={onOpenTask} />

@@ -113,6 +113,11 @@ def notify(db, w, kind, event_id):
 
 def current(w, kind, event_id=None):
     """Still true at delivery time, which can be minutes after the notice was queued."""
+    # Skipping a branch drops the dependency without changing the branch's own history.
+    if w.parallel_group_id and not w.collaboration:
+        db = object_session(w)
+        if db.scalar(select(WorkItem.id).where(WorkItem.id == w.id, _awaited())) is None:
+            return False
     if kind == "question_expired":
         return w.status == "cancelled" and (w.history or [{}])[-1].get("event") == "question_expired"
     run = object_session(w).get(WorkRun, w.current_run_id) if w.current_run_id else None

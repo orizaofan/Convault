@@ -8,7 +8,8 @@ import { tr } from '../i18n';
 import { formatDateTime } from '../format';
 import './Collaboration.css';
 
-export default function CollaborationStatus({ item, suspended, initial, renderPhase, readOnly, onChanged, onOpen, onRevise, onLocate }: {
+export default function CollaborationStatus({ item, summaryLinkShown, suspended, initial, renderPhase, readOnly, onChanged, onOpen, onRevise, onLocate }: {
+  summaryLinkShown?: boolean;
   onLocate: (seq: number) => void;
   renderPhase: (branch: CollaborationView["branches"][number]) => React.ReactNode;
   item: WorkSummary; suspended: boolean; initial: CollaborationView; readOnly?: boolean; onChanged: () => void;
@@ -94,7 +95,7 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
     </button>;
   return <section className="collaboration-status" aria-label={tr('协作与成果确认')}>
     <h5>{tr('协作与成果确认')}</h5>
-    {!final && <button className="link-btn" onClick={() => onOpen?.(view.summary_work_item_id)}>{tr('查看汇总任务')}</button>}
+    {!final && !summaryLinkShown && <button className="link-btn" onClick={() => onOpen?.(view.summary_work_item_id)}>{tr('查看汇总任务')}</button>}
     <p role="status">{summary.status === 'cancelled' ? tr('汇总任务已取消') :
       summary.status === 'failed' ? tr('汇总任务失败') :
       view.revision_request && summary.status === 'pending' ? tr('等待修订与汇总') :
