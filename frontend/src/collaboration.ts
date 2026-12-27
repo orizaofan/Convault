@@ -33,6 +33,7 @@ export interface CollaborationView {
   branches: WorkSummary[];
   summary: WorkSummary;
   missing_branch_count: number;
+  stuck?: Record<string, string>;
 }
 
 // Continuing a task retains its last result for history. That id alone cannot

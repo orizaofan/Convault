@@ -18,9 +18,16 @@ struct TaskMenuSnapshot: Equatable {
 
     enum Group: String, CaseIterable {
         case questions = "needs_you"
+        case stuck
         case results = "new_results"
 
-        var title: String { self == .questions ? "等你回答" : "新结果" }
+        var title: String {
+            switch self {
+            case .questions: "等你回答"
+            case .stuck: "协作卡住了"
+            case .results: "新结果"
+            }
+        }
     }
 
     let items: [Group: [Item]]
@@ -35,6 +42,7 @@ struct TaskMenuSnapshot: Equatable {
         var seen = Set<String>()
         for group in Group.allCases {
             guard let section = sections.first(where: { $0.key == group.rawValue }) else {
+                if group == .stuck { continue } // servers before this section
                 throw CocoaError(.coderReadCorrupt)
             }
             grouped[group] = section.items.filter { seen.insert($0.workItemID).inserted }

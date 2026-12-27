@@ -567,7 +567,16 @@ export interface TransferSummary {
 export type WorkRead = (items: WorkSummary[], requestedAt: number, source?: "continue" | { conversationId: string }, membership?: string[]) => void;
 export type WorkCache = Record<string, { item: WorkSummary; requestedAt: number }>;
 
+/** Collaboration work nobody is carrying forward (services/stuck.py). */
+export interface StuckInfo {
+  reason: "failed" | "cancelled" | "question_expired" | "interrupted" | "unavailable" | "unassigned" | "declined";
+  synthesis_id: string | null;
+  synthesis_title: string | null;
+  can_skip: boolean;
+}
+
 export interface WorkSummary {
+  stuck?: StuckInfo; // 任务 view only
   grouped_results?: { work_item_id: string; title: string }[];
   dispatch?: { branch_ids: string[]; planner_id: string | null };
   parallel_group_id?: string | null;
@@ -645,7 +654,7 @@ export interface ContinueSection {
   total?: number;
   page?: number;
   page_size?: number;
-  key: "needs_you" | "approvals" | "reviews" | "new_results" | "additions" | "in_motion" | "recent";
+  key: "needs_you" | "approvals" | "stuck" | "reviews" | "new_results" | "additions" | "in_motion" | "recent";
   items: WorkSummary[];
 }
 
@@ -731,6 +740,7 @@ export interface WorkRun {
 }
 
 export interface WorkOverview {
+  stuck?: StuckInfo;
   collaboration?: import("./collaboration").CollaborationView | null;
   relationships?: import("./components/WorkRelations").WorkRelation[];
   work_item: WorkSummary & { objective: string; web_url: string };

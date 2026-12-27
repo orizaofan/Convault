@@ -19,6 +19,8 @@ from ..services.recorder import web_url
 JOB_KIND = 'feishu_private_notice'
 LABELS = {'receipt': '飞书文本已保存到 Convault 收件箱。', 'question': '协作任务有一个问题等待你回答。',
           'failed': '协作任务执行失败，请重试或调整范围。',
+          'stalled': '协作任务停止响应，请唤醒、换执行者或跳过。',
+          'question_expired': '协作提问超时未答，任务已自动取消，请补充回答后继续。',
           'review': '协作汇总已交付，等待你确认成果。', 'confirmed': '协作成果已确认采用。'}
 
 _token_lock = threading.Lock()
@@ -126,6 +128,10 @@ def _delivery_snapshot(settings, payload):
             return
         if payload['kind'] == 'failed' and w.status != 'failed':
             return
+        if payload['kind'] in ('stalled', 'question_expired'):
+            from ..services.stuck import current
+            if not w or not current(w, payload['kind']):
+                return
         if payload['kind'] in ('review', 'confirmed'):
             from ..services.collaboration import describe
             view = describe(db, w)

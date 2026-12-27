@@ -242,6 +242,18 @@ class Worker:
                 except Exception:  # noqa: BLE001 — isolate per-tenant failures
                     log.exception("work.settle_due_questions failed for tenant %s", sc)
             out["questions_expired"] = expired_questions
+        if prompt and (force or self._due("stalled_work", 60)):
+            from .services import stuck
+
+            stalled = 0
+            for uid, sid, sc in enabled_tenants:
+                try:
+                    with self._tenant_ctx(uid, sid, sc):
+                        with session_scope() as db:
+                            stalled += stuck.notify_interrupted(db)
+                except Exception:  # noqa: BLE001 — isolate per-tenant failures
+                    log.exception("stuck.notify_interrupted failed for tenant %s", sc)
+            out["stalled_notified"] = stalled
         if bulk and (force or self._due("staging_cleanup", s.staging_cleanup_interval_seconds)):
             with tenant_context(None):
                 out["staging_cleanup"] = stg.run_cleanup(s, self.staging)

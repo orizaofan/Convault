@@ -885,7 +885,7 @@ def phase(db: Session, w: WorkItem, *, outstanding: int | None = None,
     return {"code": code, "new_result": new_result, "outstanding_inputs": out, **extra}
 
 
-SECTIONS = ("needs_you", "approvals", "reviews", "additions", "new_results", "in_motion", "recent")
+SECTIONS = ("needs_you", "approvals", "stuck", "reviews", "additions", "new_results", "in_motion", "recent")
 ACTION = {"needs_answer": "answer", "additions_pending": "continue_additions", "result_new": "open_result",
           "owner_paused": "follow", "awaiting_agent_owner": "follow", "waiting_dependency": "follow",
           "delivered": "continue", "failed": "continue", "running": "follow", "stalled": "change_executor",
@@ -1018,6 +1018,8 @@ def _task_rows(db: Session, p: Principal, items: list[WorkItem], writable: bool)
                      .ext(distinct_on(Message.work_item_id)).order_by(Message.work_item_id, Message.seq.desc()))
         excerpts = {wid: {"kind": "question", "message_id": mid, "text": conv_svc.text_preview(body or "", 160)}
                     for wid, mid, body in db.execute(questions)}
+    from . import stuck as stuck_svc
+    stuck = stuck_svc.find(db, [w.id for w in items if w.parallel_group_id or w.collaboration])
     rows = []
     for w in items:
         row = summary(db, w, batch=batch)
@@ -1028,6 +1030,10 @@ def _task_rows(db: Session, p: Principal, items: list[WorkItem], writable: bool)
             row["excerpt"] = batch.excerpts[w.latest_result_message_id]
         else:
             row["excerpt"] = _excerpt(db, w, row["phase"])
+        if w.id in stuck:
+            row["stuck"] = stuck[w.id]
+            if stuck[w.id]["reason"] == "question_expired":
+                row["excerpt"] = _excerpt(db, w, {"code": "needs_answer"})
         mine = (w.status == "pending" and (owner_gate(w) or {}).get("owner_user_id") == p.user_id
                 and p.user_id is not None)
         action = "approve_execution" if mine else ACTION[code]
@@ -1078,9 +1084,12 @@ def continue_list(db: Session, p: Principal, *, recent_days: int = 30,
                                            Message.work_item_id == WorkItem.id).exists()
     review = ((WorkItem.status == "completed") & has_summary & (cfg["reviewer_user_id"].astext == str(p.user_id))
               & cfg["result_evidence"].astext.is_not(None) & ~accepted & writable)
+    from .stuck import condition as stuck_condition
+    stuck = stuck_condition(db, now) & writable
     group = case(
         ((WorkItem.status == "waiting_for_user") & writable, "needs_you"),
         ((WorkItem.status == "pending") & (gate_owner == str(p.user_id)) & writable, "approvals"),
+        (stuck, "stuck"),
         (WorkItem.status.in_(OPEN), "in_motion"),
         (closed & additions, "additions" if writable else "in_motion"),
         (review, "reviews"),
@@ -1088,7 +1097,7 @@ def continue_list(db: Session, p: Principal, *, recent_days: int = 30,
         else_="recent",
     )
     scope = (select(WorkItem.id, group.label("section"), WorkItem.updated_at)
-             .join(Conversation).where(*visible, or_(WorkItem.status.in_(OPEN), review,
+             .join(Conversation).where(*visible, or_(WorkItem.status.in_(OPEN), review, stuck,
                                                       WorkItem.updated_at >= now - timedelta(days=recent_days)))
              .subquery())
     # Keep only compact membership for off-page tasks. The browser uses it to distinguish a page
@@ -1122,7 +1131,7 @@ def continue_list(db: Session, p: Principal, *, recent_days: int = 30,
                     row["grouped_results"] = folded[wid]
                 section["items"].append(row)
     _attach_wake_receipts(db, [w for section in sections for w in section["items"]])
-    result = {"sections": sections, "attention": sum(len(groups[k]) for k in ("needs_you", "approvals", "reviews", "additions"))}
+    result = {"sections": sections, "attention": sum(len(groups[k]) for k in ("needs_you", "approvals", "stuck", "reviews", "additions"))}
     if any(len(ids) > CONTINUE_PAGE_SIZE for ids in groups.values()):
         result["membership"] = [wid for ids in groups.values() for wid in ids]
     return result
@@ -1219,7 +1228,10 @@ def overview(db: Session, settings: Settings, w: WorkItem) -> dict[str, Any]:
         item_summary["excerpt"] = _excerpt(db, w, item_summary["phase"])
     inbound_signals = [s for s in (item_summary.get("risk_signals") or []) if s.get("direction") != "outbound"]
     notices = safety_notices_for_agent(inbound_signals, settings.risk_rules_file)
+    from . import stuck as stuck_svc
+    stuck = stuck_svc.find(db, [w.id]).get(w.id) if w.parallel_group_id or w.collaboration else None
     return {
+        **({"stuck": stuck} if stuck else {}),
         "work_item": {**item_summary, "objective": w.objective, "created_by": w.created_by,
                       "web_url": f"{rec.web_url(settings, w.conversation_id)}/w/{w.id}"},
         **({"safety_notices": notices} if notices else {}),
@@ -1721,6 +1733,7 @@ def _settle_expired_question(db: Session, w: WorkItem, now, ttl_hours: int | Non
     exp = _question_expires_at(db, w, ttl_hours)
     if exp is None or now < exp:
         return False
+    question_id = (w.waiting or {}).get("question_id")
     w.status = "cancelled"
     w.waiting = None
     w.handoff_request = None
@@ -1728,6 +1741,8 @@ def _settle_expired_question(db: Session, w: WorkItem, now, ttl_hours: int | Non
     _event(w, "question_expired", {"kind": "system"}, expires_at=iso(exp),
            reason="等待用户回答超时，任务已自动取消")
     publish_event(db, "work", w.conversation_id, work_item_id=w.id, action="cancelled")
+    from .stuck import notify
+    notify(db, w, "question_expired", question_id or w.id)
     return True
 
 

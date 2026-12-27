@@ -31,6 +31,7 @@ struct NoticeFeed: Decodable {
             switch key {
             case "needs_you": "等你回答"
             case "approvals": "等你授权"
+            case "stuck": "协作卡住了"
             case "reviews": "等你验收"
             case "additions": "有补充待处理"
             default: "新结果"
@@ -39,7 +40,7 @@ struct NoticeFeed: Decodable {
     }
     let sections: [Group]
     var visible: [Group] {
-        sections.filter { ["needs_you", "approvals", "reviews", "additions", "new_results"].contains($0.key) && !$0.items.isEmpty }
+        sections.filter { ["needs_you", "approvals", "stuck", "reviews", "additions", "new_results"].contains($0.key) && !$0.items.isEmpty }
     }
     var total: Int { visible.reduce(0) { $0 + min(1_000_000, max(0, $1.total)) } }
     struct Delta {

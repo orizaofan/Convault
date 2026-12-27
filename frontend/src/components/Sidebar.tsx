@@ -1,3 +1,4 @@
+import { StuckRowActions, stuckLine } from "./StuckWork";
 import PhoneConversationRow from "./PhoneConversationRow";
 import { useTaskPosition } from "./useTaskPosition";
 import { TaskPager, TaskPages, useContinueTasks } from "./ContinueTasks";
@@ -460,8 +461,9 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
         current.phase?.code === w.phase?.code && current.latest_result_message_id === w.latest_result_message_id) {
       return { ...w, ...current };
     }
+    const row = w.stuck && current.updated_at === w.updated_at ? { ...current, stuck: w.stuck } : current;
     return w.grouped_results && current.latest_result_message_id === w.latest_result_message_id
-      ? { ...current, grouped_results: w.grouped_results } : current;
+      ? { ...row, grouped_results: w.grouped_results } : row;
   };
   useEffect(() => {
     const globalTasks = new Set((sections ?? []).flatMap(s => s.items.map(w => w.work_item_id)));
@@ -1062,6 +1064,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
 export const SECTION_LABEL: Record<ContinueSection["key"], string> = localized({
   needs_you: tk("需要你回答"),
   approvals: tk("需要你放行"),
+  stuck: tk("协作卡住了"),
   reviews: tk("需要你核对"),
   new_results: tk("新结果"),
   additions: tk("补充待处理"),
@@ -1082,13 +1085,14 @@ function TaskTitle({ title }: { title: string }) {
 
 /** A task as one compact row: title, status, the record that matters, and the next step. */
 export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active: boolean; recent?: boolean }) {
-  const { answer } = useContinueTasks();
+  const { answer, refresh } = useContinueTasks();
   const canAnswer = answer && w.action === "answer" && w.status === "waiting_for_user"
     && w.excerpt?.kind === "question" && w.excerpt.message_id;
   // Waiting states say why; the others show the stored record that matters (question, addition, result).
-  const why = w.phase && ["stalled", "executor_revoked", "unassigned", "waiting_capability", "owner_paused", "awaiting_agent_owner", "waiting_dependency", "executor_unavailable", "waiting_capacity", "waiting_executor", "waiting_claim"].includes(w.phase.code);
+  const stuck = answer ? w.stuck : undefined;
+  const why = !stuck && w.phase && ["stalled", "executor_revoked", "unassigned", "waiting_capability", "owner_paused", "awaiting_agent_owner", "waiting_dependency", "executor_unavailable", "waiting_capacity", "waiting_executor", "waiting_claim"].includes(w.phase.code);
   const ex = why ? null : w.excerpt;
-  const line = w.phase ? progressLine(w, !answer) : null;
+  const line = stuck ? stuckLine(stuck) : w.phase ? progressLine(w, !answer) : null;
   const action = needsMyApproval(w, !answer) ? "approve_execution" :
     !answer || w.action === "approve_execution" ? (w.action === "open_result" ? "open_result" : "follow") : w.action;
   const compact = recent && ex?.kind === "result" && w.phase?.code === "delivered" && !w.phase.new_result && !w.outstanding_inputs;
@@ -1110,6 +1114,7 @@ export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active:
             {w.executor?.name ?? tr("未指定执行者")} · {w.conversation_title}
           </span>
         </div>
+        {stuck && <div className="stuck-line">{line}</div>}
         {ex && (
           <div className={compact ? "work-row-excerpt compact" : "work-row-excerpt"}>
             <span className="muted">{ex.kind === "result" && ex.round ? tr("第 {round} 轮", { round: ex.round }) : EXCERPT_LABEL[ex.kind]}{tr("：")}</span>
@@ -1131,6 +1136,11 @@ export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active:
         {b.title}
       </a>)}
     </details>
+  </div>;
+  if (stuck) return <div className="stuck-task">
+    {details}
+    <StuckRowActions id={w.work_item_id} title={w.title} stuck={stuck} onDone={refresh}
+      href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} />
   </div>;
   if (!canAnswer) return details;
   return <div className="answer-task">

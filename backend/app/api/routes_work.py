@@ -136,12 +136,12 @@ def recent_work(status: str | None = None, q: str | None = None, limit: int = 30
 def continue_view(p: Principal = Depends(require_user),
                   needs_you: int = Query(1, ge=1), approvals: int = Query(1, ge=1),
                   reviews: int = Query(1, ge=1), additions: int = Query(1, ge=1), new_results: int = Query(1, ge=1),
-                  in_motion: int = Query(1, ge=1)):
+                  in_motion: int = Query(1, ge=1), stuck: int = Query(1, ge=1)):
     """The 任务 view: grouped by what the user can do next (services/work.py continue_list)."""
     with session_scope() as db:
         return work_svc.continue_list(db, p, pages={
             "needs_you": needs_you, "approvals": approvals, "reviews": reviews, "additions": additions,
-            "new_results": new_results, "in_motion": in_motion,
+            "new_results": new_results, "in_motion": in_motion, "stuck": stuck,
         })
 
 

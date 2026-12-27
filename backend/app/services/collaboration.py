@@ -87,6 +87,8 @@ def describe(db, w, p=None):
     result = db.get(Message, final.latest_result_message_id) if final.latest_result_message_id else None
     outstanding = work._outstanding(db, final)
     can_accept = bool(result and final.status == 'completed' and not stale and not outstanding)
+    from .stuck import find as find_stuck
+    stuck = find_stuck(db, [*cfg['branch_ids'], final.id])
     branches = [work.summary(db, branch) for bid in cfg['branch_ids']
                 if (branch := db.get(WorkItem, bid)) and branch.conversation_id == w.conversation_id]
     return {
@@ -102,6 +104,7 @@ def describe(db, w, p=None):
                  'pending_confirmation' if can_accept else 'in_progress',
         'confirmations': records, 'omissions': cfg.get('omissions', []),
         'branches': branches,
+        'stuck': {wid: info['reason'] for wid, info in stuck.items()},
         'failed_branch_count': sum(b['status'] == 'failed' for b in branches),
         'missing_branch_count': sum(db.get(WorkItem, bid) is None for bid in cfg['branch_ids']),
         'summary': work.summary(db, final),

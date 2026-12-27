@@ -1,3 +1,4 @@
+import { canRetry, SkipBranch, stuckLine } from "./StuckWork";
 import { observeResults } from "./visibleResults";
 import { useContinueTasks } from "./ContinueTasks";
 import { useLatestRefresh } from "../useLatestRefresh";
@@ -927,6 +928,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
   const awaitingOwner = w.status === "pending" && (w.phase?.code === "awaiting_agent_owner" || w.waiting?.code === "awaiting_agent_owner");
   const canOwnerApprove = needsMyApproval(w, readOnly);
   const blocked = open && !asking && !awaitingOwner && BLOCKED.includes(w.phase?.code ?? "") && !w.phase?.wake_receipt?.ok;
+  const stuck = readOnly ? undefined : ov.stuck;
+  const lastQuestion = ov.questions?.[ov.questions.length - 1];
   const stamp = progressStamp(w);
   const pending = new Set(ov.not_yet_incorporated_seqs);
   const outstanding = ov.instructions.filter((e) => pending.has(e.seq));
@@ -1112,7 +1115,26 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, conversationId, att
           {earlierAnswer && <p className="muted small">{tr("这里还有一份没发出的回答，在对话中回答时会带过去。")}</p>}
         </section>
       )}
-      {!readOnly && !composing && mode !== "switch" && !asking && (
+      {stuck && (
+        <section className="work-stuck" aria-label={tr("协作卡住了")}>
+          <strong role="status">{stuckLine(stuck)}</strong>
+          {stuck.reason === "question_expired" && lastQuestion &&
+            <Clamp className="work-text" text={lastQuestion.text} lines={8} phonePreview="question" />}
+          {!composing && mode !== "switch" && <div className="row">
+            {stuck.reason === "question_expired" && <button className="btn primary small" onClick={() => setMode("compose")}>{tr("补充回答")}</button>}
+            {canRetry(stuck) && <button className="btn primary small" disabled={busy} onClick={() => void continueTask({})}>{tr("重试")}</button>}
+            {stuck.reason === "interrupted" && canWake && w.executor?.has_webhook && (
+              <button className="btn primary small" disabled={waking || !!wakeWait} onClick={wakeExecutor}>
+                {waking ? tr("唤醒中…") : wakeWait || tr("立即唤醒")}
+              </button>
+            )}
+            <button className="btn small" onClick={() => setMode("switch")}>{w.executor ? tr("更换执行者") : tr("指定执行者")}</button>
+            {stuck.reason !== "question_expired" && <button className="btn small" onClick={() => setMode("compose")}>{tr("补充要求")}</button>}
+            <SkipBranch id={id} title={w.title} stuck={stuck} onDone={() => { void load(); onChanged(); }} />
+          </div>}
+        </section>
+      )}
+      {!stuck && !readOnly && !composing && mode !== "switch" && !asking && (
         <div className="row work-cta">
           {blocked && (
             <>

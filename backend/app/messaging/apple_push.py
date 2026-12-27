@@ -24,6 +24,8 @@ ALERTS = {
     "question": "有任务等你回答。",
     "completed": "任务有新结果，请查看。",
     "failed": "有任务执行失败，请查看。",
+    "stalled": "有协作分工停止响应，请处理。",
+    "question_expired": "有协作提问超时未答，请处理。",
 }
 
 
@@ -89,6 +91,9 @@ def _current(work, payload):
         deadline = _parse_iso(waiting.get("expires_at"))
         return (work.status == "waiting_for_user" and waiting.get("question_id") == event
                 and deadline is not None and deadline > clock.now())
+    if kind in ("stalled", "question_expired"):
+        from ..services.stuck import current
+        return current(work, kind, event)
     return work.status == kind and work.latest_result_message_id == event and work.result_seen_id != event
 
 

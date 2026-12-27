@@ -309,11 +309,14 @@ tools: `list_my_work`, `list_my_workspaces`, `claim_work_item`, `get_work_item`,
   | --- | --- | --- |
   | 需要你回答 | an executor asked a question | 回答 |
   | 新结果 | a delivered round you have not opened yet, on any device | 查看结果 |
+  | 协作卡住了 | work a pending synthesis needs that nobody is carrying forward: failed, cancelled, its question expired unanswered, no report for 10 minutes after its lease lapsed, declined, or no usable executor. A coordinator that stopped reporting is listed too | 重试 / 补充回答 / 更换执行者 / 跳过 (synthesize the remaining branches) |
   | 补充待处理 | a delivered round with later additions it does not cover | 处理补充 |
   | 进行中与等待 | running, or waiting: 待领取, 待持有者放行 (opt-in shared-agent owner gate), 已暂停接新任务, 执行端未连接 (the executor has not polled for 30 minutes), 排队中 (its slots are busy), 缺少能力, 执行者不可用, 未指定执行者; 执行者已失去权限 when the running attempt's token is revoked or expires (at once, whatever its lease says) | 查看 / 放行执行 / 换执行者 / 指定执行者 |
   | 最近 | delivered and seen, failed or cancelled in the last 30 days | 继续 |
 
-  The tab shows a small count of the first three. Everything comes from the task records
+  The tab counts what needs you: questions, approvals, stuck collaborations, reviews and unhandled additions.
+  Stuck work is never retried, reassigned or skipped automatically. If you enabled iOS or Feishu notices, one is
+  sent when a collaboration question expires or an attempt stops reporting (once per attempt). Everything comes from the task records
   (`services/work.py phase`); no model writes a summary for the list. Order is real task activity
   (inputs, results, claims, continuations); polling, heartbeats, status reports, opening a result,
   indexing and Steward maintenance never move a task up.

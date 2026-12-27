@@ -1444,6 +1444,13 @@ label.check { display: flex; flex-direction: row; align-items: center; gap: 6px;
 .answer-task > .work-item-row { min-width: 0; flex: 1; }
 .answer-task > button { min-height: 40px; flex: none; color: var(--accent-text); }
 .return-list .answer-task + .answer-task { border-top: 0.5px solid var(--separator); }
+.stuck-line { color: var(--warn); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.stuck-task { min-width: 0; }
+.stuck-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 10px 49px; }
+.return-list .stuck-task + .stuck-task { border-top: 0.5px solid var(--separator); }
+.work-stuck { margin-top: 14px; padding: 12px 14px; border-radius: var(--r); background: var(--warn-soft); overflow-wrap: anywhere; }
+.work-stuck .row { flex-wrap: wrap; margin-top: 10px; }
+@media (max-width: 760px), (pointer: coarse) { .stuck-actions .btn, .work-stuck .btn { min-height: 44px; } }
 .task-pages { display: flex; gap: 10px; align-items: center; justify-content: center; font-size: 13px; color: var(--muted); padding: 8px 0; }
 .task-pages button { min-height: 38px; }
 .steward-identity { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-bottom: 12px; margin-bottom: 10px; border-bottom: 0.5px solid var(--separator); }

@@ -73,7 +73,7 @@ def test_lanes_split_every_periodic_task_exactly_once(settings):
     prompt, bulk = (w.periodic(force=True) for w in lane_workers(settings, "all"))
     assert not set(prompt) & set(bulk)
     assert set(prompt) | set(bulk) == set(Worker(settings).periodic(force=True))
-    assert {"schedules", "telegram_polling", "handoffs_settled", "questions_expired"} == set(prompt)
+    assert {"schedules", "telegram_polling", "handoffs_settled", "questions_expired", "stalled_notified"} == set(prompt)
 
 
 def test_wake_up_is_delivered_while_an_export_is_still_running(settings):

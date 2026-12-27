@@ -86,6 +86,8 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
   const retained = view.branches.filter(b => !view.omissions.some(o => o.work_item_id === b.work_item_id));
   const delivered = retained.filter(b => b.status === 'completed' && !b.outstanding_inputs).length;
   const selected = retained.filter(b => excluded.includes(b.work_item_id));
+  // The synthesis still says pending while a source it needs has stopped.
+  const stuck = state === 'in_progress' && !suspended ? Object.keys(view.stuck ?? {}).length : 0;
   const approval = view.can_confirm && state === 'pending_confirmation' &&
     <button className="btn primary small" disabled={busy} onClick={() => void action('confirmation')}>
       {busy ? tr('保存中…') : tr('确认采用这版成果')}
@@ -98,6 +100,7 @@ export default function CollaborationStatus({ item, suspended, initial, renderPh
       view.revision_request && summary.status === 'pending' ? tr('等待修订与汇总') :
       summary.status === 'waiting_for_user' ? tr('等你回答') : view.planning ? (summary.status === 'in_progress' ? tr('协调智能体正在安排分工') : tr('等待协调智能体安排分工')) : state === 'confirmed' ? tr('成果已确认采用') : state === 'needs_refresh' ? tr('成果依据已变化，需要更新汇总')
       : state === 'pending_confirmation' ? tr('最终成果待确认') : tr('协作进行中')}</p>
+    {stuck > 0 && <p className="stuck-line">{tr('{n} 项分工卡住了，处理后才能继续汇总', { n: stuck })}</p>}
     <EvidenceChanges view={view} locate={onLocate} />
     {view.revision_request && <p className="revision-note small">
       <button type="button" className="link-btn" onClick={() => onLocate(view.revision_request!.seq)}>
