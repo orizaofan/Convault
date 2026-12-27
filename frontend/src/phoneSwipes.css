@@ -6,6 +6,14 @@
   .thumb:has(.thumb-badges) img { padding-bottom: 28px; }
   .library-card-media:has(.library-card-badge) img { padding-top: 28px; }
 
+  .question-state.open {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+  }
+  .question-state.open .question-reply { flex-shrink: 0; }
+
   /* Reserve the last cell even when the assignee or the action wraps. */
   .assign-bar {
     display: grid;
@@ -22,6 +30,18 @@
     overflow-wrap: anywhere;
   }
   .assign-bar .assign-hint { grid-column: 1 / -1; }
+
+  /* Keep the name next to the close control. Only dispatches have a scope
+     hint to share the second row with the mode switch. */
+  .assign-bar:has(.assign-hint) .assign-label {
+    grid-column: 2 / 4;
+    text-wrap: balance;
+  }
+  .assign-bar:has(.assign-hint) .assign-mode-toggle {
+    grid-area: 2 / 3 / 3 / 5;
+    justify-self: end;
+  }
+  .assign-bar .assign-mode-toggle ~ .assign-hint { grid-area: 2 / 1 / 3 / 3; }
 
   /* A row of references stays one line high even with the keyboard open.
      Only the row scrolls. The first quote remains the primary reply. */

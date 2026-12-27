@@ -28,7 +28,7 @@ type Open = ConfirmOptions & { resolve: (ok: boolean) => void; returnTo: HTMLEle
 let dialog: Open | null = null;
 let notices: Notice[] = [];
 let nextId = 1;
-const noticeTimers = new Map<number, number>();
+const noticeCleanups = new Map<number, () => void>();
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => {
@@ -41,8 +41,8 @@ export function clearDialogsAndNotices(): void {
   const prev = dialog;
   dialog = null;
   notices = [];
-  for (const t of noticeTimers.values()) window.clearTimeout(t);
-  noticeTimers.clear();
+  for (const cleanup of noticeCleanups.values()) cleanup();
+  noticeCleanups.clear();
   emit();
   prev?.resolve(false);
 }
@@ -57,20 +57,28 @@ export function confirmDialog(opts: ConfirmOptions): Promise<boolean> {
 }
 
 /** A notice at the bottom of the screen; errors stay a little longer and can be closed. */
-export function notify(text: string, tone: Notice["tone"] = "error") {
+export function notify(text: string, tone: Notice["tone"] = "error", signal?: AbortSignal) {
+  if (signal?.aborted) return;
   const n = { id: nextId++, text, tone };
+  if (notices.length === 3) {
+    const oldest = notices[0].id;
+    noticeCleanups.get(oldest)?.();
+    noticeCleanups.delete(oldest);
+  }
   notices = [...notices.slice(-2), n];
+  const close = () => dismiss(n.id);
+  const timer = window.setTimeout(close, tone === "error" ? 10000 : 4000);
+  signal?.addEventListener("abort", close);
+  noticeCleanups.set(n.id, () => {
+    window.clearTimeout(timer);
+    signal?.removeEventListener("abort", close);
+  });
   emit();
-  const timer = window.setTimeout(() => dismiss(n.id), tone === "error" ? 10000 : 4000);
-  noticeTimers.set(n.id, timer);
 }
 
 function dismiss(id: number) {
-  const t = noticeTimers.get(id);
-  if (t !== undefined) {
-    window.clearTimeout(t);
-    noticeTimers.delete(id);
-  }
+  noticeCleanups.get(id)?.();
+  noticeCleanups.delete(id);
   notices = notices.filter((n) => n.id !== id);
   emit();
 }

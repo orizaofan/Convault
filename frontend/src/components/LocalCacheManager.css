@@ -132,12 +132,6 @@
   .local-cache-select-row select {
     width: 100%;
   }
-  .local-cache-row {
-    flex-wrap: wrap;
-  }
-  .local-cache-row-btns {
-    margin-inline-start: auto;
-  }
 }
 
 .local-cache-list {
@@ -210,6 +204,25 @@
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+@media (max-width: 520px) {
+  .local-cache-row {
+    flex-wrap: wrap;
+  }
+  .local-cache-row-btns {
+    flex-basis: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+  .local-cache-source-link {
+    flex-basis: 100%;
+    max-width: 100%;
+  }
+  .local-cache-row-meta > span:has(+ .local-cache-source-link) {
+    display: none;
+  }
 }
 
 .local-cache-empty {

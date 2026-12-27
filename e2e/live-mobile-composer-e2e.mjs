@@ -56,6 +56,11 @@ async function exercise(page, tag) {
   assert.equal(await input.inputValue(), '周报\ndraft');
   await choose('east');
   await ready.waitFor();
+  const question = page.locator('.question-state.open');
+  await question.locator('.question-reply').waitFor();
+  const reply = await question.locator('button').boundingBox();
+  const deadline = await question.locator('span.muted').boundingBox();
+  assert.ok(deadline.x >= reply.x + reply.width + 8 || deadline.y >= reply.y + reply.height + 6);
   await button('回复这个问题').tap();
   await bar.waitFor();
   assert.equal(await input.inputValue(), '');
@@ -132,6 +137,19 @@ async function exercise(page, tag) {
   assert((await saved).ok());
   assert.equal((await api(path + '/messages')).items.filter(m => m.text === shared).length, 1);
   assert.equal((await api('conversations/' + sibling + '/messages')).items.length, 0);
+  // Dispatch feedback belongs to the chat, not the earlier task opened immediately afterwards.
+  const next = await tool('claim_work_item', { work_item_id: wid });
+  await tool('submit_work_result', { run_id: next.run_id, lease_token: next.lease_token, summary: '核对完毕' });
+  await page.goto(base + '/#/c/' + cid);
+  await input.fill('@');
+  await page.locator('.mention-item').filter({ hasText: stamp }).first().tap();
+  await input.fill('检查交付文件');
+  await page.locator('.assign-send').tap();
+  const toast = page.locator('.notice-toast.info').filter({ hasText: '已派单给' });
+  await toast.waitFor();
+  await page.evaluate(hash => { location.hash = hash; }, '#/c/' + cid + '/w/' + wid);
+  await page.locator('.work-detail[data-task-id="' + wid + '"]').waitFor();
+  assert.equal(await toast.count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS', tag, cid, files.join(' '), 'two attempts, one answer, verified bytes and share');
 }

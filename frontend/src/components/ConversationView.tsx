@@ -640,6 +640,15 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const dagMode = Boolean(target?.topology);
   const boardMode = Boolean(target?.boards);
   const chatHidden = dagMode || boardMode;
+  // Scope only the success toast to the sending view. Navigating away must
+  // not cancel the write or hide an error if it eventually fails.
+  const dispatchNotice = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const scope = new AbortController();
+    dispatchNotice.current = scope;
+    return () => scope.abort();
+  }, [conversationId, routeVisible, panelMode, workSel, chatHidden]);
+
   const savedChatScrollTop = useRef<number | null>(null);
   const topologyRequest = useRef(0);
   const newWorkKey = workDraftKey(conversationId);
@@ -2684,6 +2693,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
 
   /** @智能体 quick-assign (supports batch quoted messages + auto create vs continue based on target bot). */
   async function sendQuickAssign(target: Executor, handoffMode: "ask" | "graceful" | "force" = "ask") {
+    const noticeSignal = dispatchNotice.current?.signal;
     const instructions = text.trim();
     if (!instructions) return;
     const continuing = effectiveAssignMode === "continue" && linkedWork !== null;
@@ -2794,14 +2804,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
             : target.has_webhook
               ? tr("已继续任务「{title}」，正在唤醒「{name}」", { title: linkedWork.title, name: target.name })
               : tr("已继续任务「{title}」（交由「{name}」）", { title: linkedWork.title, name: target.name }),
-          "info",
+          "info", noticeSignal,
         );
       } else {
         notify(
           target.has_webhook
             ? tr("已派单给「{name}」，等待领取。", { name: target.name })
             : tr("已派单给「{name}」", { name: target.name }),
-          "info",
+          "info", noticeSignal,
         );
       }
     } catch (e) {

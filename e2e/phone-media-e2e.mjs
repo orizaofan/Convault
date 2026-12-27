@@ -94,14 +94,26 @@ for (const engine of [webkit, chromium]) {
       await page.locator('.mention-item').first().click();
       await page.locator('.assign-mode-toggle').waitFor();
       for (let i = 0; i < 2; i++) {
-        const [bar, close, toggle] = await Promise.all(['.assign-bar', '.assign-close', '.assign-mode-toggle'].map(s => page.locator(s).boundingBox()));
-        assert.ok(close.y < bar.y + 10 && close.width >= 44 && close.height >= 44 && close.x >= toggle.x + toggle.width);
+        const [bar, close, toggle, name, hint] = await Promise.all([
+          '.assign-bar', '.assign-close', '.assign-mode-toggle', '.assign-label', '.assign-hint',
+        ].map(s => page.locator(s).boundingBox()));
+        assert.ok(close.y < bar.y + 10 && close.width >= 44 && close.height >= 44);
+        assert.ok(name.x + name.width <= close.x && toggle.y >= Math.max(close.y + close.height, name.y + name.height));
+        assert.ok(hint.x + hint.width <= toggle.x && toggle.x + toggle.width <= bar.x + bar.width);
+        if (locale === 'zh-CN') assert.ok(toggle.height <= 48, 'mode switch should fit on one line');
         await page.locator('.assign-mode-toggle').tap();
       }
       await page.locator('.assign-close').tap();
       await page.goto(base + '/#/library');
       await page.getByRole('button', { name: /画廊|Gallery/ }).click();
       await checkThumbs('.library-card-media img');
+      await page.goto(base + '/#/settings/account');
+      const cached = page.locator('.local-cache-row').first();
+      await cached.waitFor();
+      const info = await cached.locator('.local-cache-row-info').boundingBox();
+      const actions = await cached.locator('.local-cache-row-btns').boundingBox();
+      assert.ok(info.width > width / 2 && actions.y >= info.y + info.height);
+      assert.ok(actions.x + actions.width <= width);
       await page.close();
       console.log('PASS', engine.name(), width, locale);
     }
