@@ -194,8 +194,9 @@
 
 /* In the task panel a link starts on the same edge as the text above and below it. */
 .work-panel .link-btn { position: relative; padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
-/* Short links such as "#1" keep the tap area their padding gave them. */
-.work-panel .link-btn::after { content: ""; position: absolute; inset: 0 -4px; }
+/* Short links such as "#1" keep the tap width their padding gave them. It grows only towards the
+   start: past the end it would let a panel with a link on its right edge scroll sideways. */
+.work-panel .link-btn::after { content: ""; position: absolute; inset-block: 0; inset-inline: -8px 0; }
 .work-panel .org-grow > .link-btn { align-self: flex-start; max-width: 100%; }
 
 /* Beside an open panel the composer lines up with the narrowed messages, and the panel takes the full
