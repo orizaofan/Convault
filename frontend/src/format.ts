@@ -38,6 +38,18 @@ export function formatDateTime(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+/** "3 小时前", "2 周前". The server records use every few minutes, so anything newer than 10 minutes is "刚刚". */
+export function formatAgo(iso: string, now = Date.now()): string {
+  const minutes = Math.max(0, (now - Date.parse(iso)) / 60000);
+  if (minutes < 10) return tr("刚刚");
+  const ago = new Intl.RelativeTimeFormat(intlLocale(), { numeric: "always" });
+  if (minutes < 60) return ago.format(-Math.floor(minutes), "minute");
+  if (minutes < 24 * 60) return ago.format(-Math.floor(minutes / 60), "hour");
+  const days = Math.floor(minutes / (24 * 60));
+  if (days < 14) return ago.format(-days, "day");
+  return days < 60 ? ago.format(-Math.floor(days / 7), "week") : ago.format(-Math.floor(days / 30), "month");
+}
+
 export function listTime(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);

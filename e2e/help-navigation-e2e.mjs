@@ -83,7 +83,8 @@ async function expiredNewForm(page) {
     const suggested = '#/new?title=Quarterly';
     await page.goto(base + '/' + suggested);
     const title = page.locator('.new-conv-title');
-    assert.equal(await title.inputValue(), 'Quarterly');
+    // The second round starts on the emptied form, which stays until the new address is rendered.
+    await page.waitForFunction(() => document.querySelector('.new-conv-title')?.value === 'Quarterly');
     const privacy = page.getByRole('checkbox', { name: /设为私密会话/ });
     await privacy.check();
     await page.keyboard.press('Control+k');

@@ -85,10 +85,13 @@ for (const engine of [chromium, webkit]) for (const width of [1280, 402]) {
     assert.equal(await input.inputValue(), '保留这份草稿');
 
     // Remount via the list while preserving an existing reading anchor.
-    await stream.evaluate(el => el.scrollTop = 700);
-    await atPosition(700);
-    await page.waitForTimeout(100); // savePosition runs in the scroll handler's animation frame.
-    await page.evaluate(() => { location.hash = '#/'; });
+    // Leave right after scrolling, before the scroll handler's animation frame has run.
+    await page.evaluate(() => {
+      const el = document.querySelector('.stream');
+      el.scrollTop = 700;
+      el.dispatchEvent(new Event('scroll'));
+      location.hash = '#/';
+    });
     await page.waitForFunction(() => location.hash === '#/');
     await page.evaluate(id => { location.hash = '#/c/' + id + '/dag'; }, conv.id);
     await page.locator('.topo-shell').waitFor();

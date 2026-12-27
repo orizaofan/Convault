@@ -56,7 +56,7 @@ node run-fixtures.mjs
 
 ## Recovery
 
-Run `python3 -m unittest discover -v -s scripts/tests` to check setup, storage policy, restore preflight and proxy configuration. The proxy test needs Nginx. To exercise Docker recovery, prepare a disposable installation with [the manual build](docs/deployment.md#first-start), then run `bash e2e/backup-restore-check.sh` with Bash, Docker Compose and `sha256sum` on the host. Set `CONVAULT_IMAGE` if you use a custom image tag. This test uses local storage in its own projects. It deliberately supplies damaged archives. Check its exit status and final success message.
+Run `python3 -m unittest discover -v -s scripts/tests` to check setup, storage policy, restore preflight and proxy configuration. The proxy test needs Nginx. To exercise Docker recovery, prepare a disposable installation with [the manual build](docs/deployment.md#first-start), then run `bash e2e/backup-restore-check.sh` with Bash, Docker Compose and `sha256sum` on the host. Set `CONVAULT_IMAGE` if you use a custom image tag. This test uses local storage in its own projects. It deliberately supplies damaged archives. Check its exit status and final success message. CI installs with `scripts/deploy.sh`, backs up and runs this test on every pull request. A separate weekly workflow checks the locked dependencies for published vulnerabilities.
 
 ## Key Engineering Rules
 

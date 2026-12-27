@@ -10,6 +10,7 @@ import { api, ApiError, type MemberNotice, ContinueSection, Conversation, DESIGN
 import { listTime } from "../format";
 import { notify } from "./Dialog";
 import TaskSection from "./TaskSection";
+import { backupReminderText, useBackupReminder } from "./BackupStatus";
 import Icon from "./Icon";
 import { workspaceEntryLink } from "../qr";
 import { QrCodeCard, QrScannerModal } from "./QrCode";
@@ -51,13 +52,14 @@ interface Props {
   deleted: ReadonlySet<string>; // hidden at once, before the list reloads
   onLoaded: (c: Conversation[]) => void;
   userId?: number | null;
+  isAdmin?: boolean;
   username: string;
   avatarUrl?: string | null;
   onLogout: () => void;
   onOpenCommandPalette?: () => void;
 }
 
-export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, loadedWorkConversations, onWorkLoaded, onGesturesChanged, version, messageVersion, deleted, onLoaded, userId = null, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
+export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, loadedWorkConversations, onWorkLoaded, onGesturesChanged, version, messageVersion, deleted, onLoaded, userId = null, isAdmin = false, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   useEffect(() => {
@@ -201,6 +203,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
   // Due work nobody is holding is shown too, quietly: what was observed, not why.
   const [stewardNeeds, setStewardNeeds] = useState(0);
   const [stewardPending, setStewardPending] = useState(false);
+  const backupDue = useBackupReminder(isAdmin && !activeSpace);
   const [, setDraftTick] = useState(0);
   useEffect(() => {
     const bump = () => setDraftTick((n) => n + 1);
@@ -480,7 +483,10 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
     ...(phone && stewardNeeds > 0
       ? [{ label: tr("管家有 {n} 件事需要你决定", { n: stewardNeeds }), onSelect: () => navigate("#/settings/steward") }]
       : []),
-    { label: tr("全部文件"), separatorBefore: phone && stewardNeeds > 0, onSelect: () => navigate("#/library") },
+    ...(phone && backupDue
+      ? [{ label: backupReminderText(backupDue), onSelect: () => navigate("#/settings/status") }]
+      : []),
+    { label: tr("全部文件"), separatorBefore: phone && (stewardNeeds > 0 || !!backupDue), onSelect: () => navigate("#/library") },
     {
       label: showArchived
         ? tr("‹ 返回会话")
@@ -733,7 +739,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
               items={accountMenuItems}
             >
               <UserAvatar userId={userId} name={username} avatarUrl={avatarUrl} size={30} className="account-avatar" />
-              {(stewardNeeds > 0 || stewardPending) && (
+              {(stewardNeeds > 0 || stewardPending || backupDue) && (
                 <span className={`mobile-avatar-dot${stewardNeeds > 0 ? " urgent" : ""}`} aria-hidden />
               )}
             </Menu>
@@ -1021,6 +1027,12 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
           {!phone && stewardNeeds > 0 && (
             <a href={spaceHash("#/settings/steward")} className="foot-link small">
               {tr("管家有 {n} 件事需要你决定", { n: stewardNeeds })}
+              <span className="foot-dot" aria-hidden />
+            </a>
+          )}
+          {!phone && backupDue && (
+            <a href="#/settings/status" className="foot-link small">
+              {backupReminderText(backupDue)}
               <span className="foot-dot" aria-hidden />
             </a>
           )}

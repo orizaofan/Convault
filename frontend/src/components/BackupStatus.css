@@ -1,0 +1,24 @@
+.backup-status .settings-row-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.backup-status .settings-row-sub > span { white-space: nowrap; }
+.backup-command > .settings-row-sub { display: block; }
+.backup-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border-radius: 10px; background: var(--fill); color: var(--text-2); }
+.backup-icon.ok { background: var(--ok-soft); color: var(--ok); }
+.backup-icon.due { background: var(--warn-soft); color: var(--warn); }
+.backup-how { flex: none; }
+.backup-how .icon { transition: transform var(--motion-duration-normal) var(--motion-ease-out-expo); }
+.backup-how[aria-expanded="true"] .icon { transform: rotate(180deg); }
+.backup-steps { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--motion-duration-normal) var(--motion-ease-out-expo); }
+.backup-steps.open { grid-template-rows: 1fr; }
+/* Hidden once closed, so the copy buttons cannot be reached by keyboard. */
+.backup-steps > div { overflow: hidden; min-height: 0; padding: 0 16px; visibility: hidden; transition: visibility var(--motion-duration-normal); }
+.backup-steps.open > div { visibility: visible; }
+.backup-steps > div > :first-child { padding-top: 2px; }
+.backup-steps > div > :last-child { margin: 0; padding: 10px 0 14px; }
+.backup-steps + .settings-row { border-top: 0.5px solid var(--separator); }
+.backup-command + .backup-command { margin-top: 10px; }
+.backup-command > div { display: flex; align-items: center; gap: 6px; margin-top: 4px; padding: 2px 4px 2px 12px; border-radius: 10px; background: var(--fill); }
+.backup-command code { flex: 1; min-width: 0; padding: 7px 0; background: none; font-size: 12.5px; overflow-wrap: anywhere; }
+.backup-command .icon-btn { flex: none; }
+.backup-command .copied { color: var(--ok); }
+@media (prefers-reduced-motion: reduce) { .backup-steps, .backup-steps > div, .backup-how .icon { transition: none; } }
+@media (pointer: coarse) { .backup-how { min-height: 40px; } }

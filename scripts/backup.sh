@@ -71,4 +71,8 @@ compose run --rm --no-deps -T app python -m app.cli blobs-export > "$STAGE/files
 mv "$STAGE/db.dump" "$STAGE/files.tgz" "$DEST/"
 mv "$STAGE/SHA256SUMS" "$DEST/"
 echo "backup written to $DEST"
+# Settings › System status shows this time and reminds administrators when it gets old.
+bytes=$(( $(wc -c < "$DEST/db.dump") + $(wc -c < "$DEST/files.tgz") ))
+compose run --rm --no-deps -T app python -m app.cli backup-record --bytes "$bytes" >/dev/null \
+  || echo "The backup is complete, but Convault could not record its time." >&2
 cat "$DEST/SHA256SUMS"

@@ -1,0 +1,52 @@
+name: Dependencies
+
+# Published vulnerabilities in the locked versions. Separate from CI, so an advisory published overnight
+# does not turn unrelated pull requests red.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  push:
+    branches: [main, master]
+    paths: &paths
+      - 'backend/requirements.txt'
+      - 'frontend/package-lock.json'
+      - 'e2e/package-lock.json'
+      - '.github/workflows/dependencies.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependencies-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: Known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Python
+        # Remove an exception once a fixed version is out.
+        # CVE-2026-137940: Pillow's ImageMath, which Convault does not use. No fixed version yet.
+        run: |
+          pip install pip-audit==2.10.0
+          pip-audit -r backend/requirements.txt --no-deps --disable-pip --ignore-vuln CVE-2026-137940
+      - name: Web client
+        if: ${{ !cancelled() }}
+        working-directory: frontend
+        run: npm audit --audit-level=high
+      - name: Browser tests
+        if: ${{ !cancelled() }}
+        working-directory: e2e
+        run: npm audit --audit-level=high

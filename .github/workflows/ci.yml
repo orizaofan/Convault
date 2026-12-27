@@ -112,6 +112,38 @@ jobs:
           sudo apt-get install -y --no-install-recommends nginx-light
       - run: python -m unittest discover -v -s scripts/tests
 
+  install:
+    name: Install, back up and restore with Docker
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start with the documented command
+        run: ./scripts/deploy.sh -y --wait 300
+      - name: Back up, and check that System status shows it
+        run: |
+          scripts/backup.sh "$RUNNER_TEMP/backup"
+          (cd "$RUNNER_TEMP/backup" && sha256sum -c SHA256SUMS)
+          timeout 120 bash -c 'until curl -fsS http://127.0.0.1:8080/readyz -o /dev/null; do sleep 2; done'
+          docker compose exec -T app python - <<'PY'
+          from app.config import get_settings
+          from app.db import control_session, init_engine
+          from app.services.backups import status
+
+          init_engine(get_settings().database_url)
+          with control_session() as db:
+              backup = status(db)
+          print(backup)
+          assert backup["last_at"] and backup["bytes"] > 0 and not backup["overdue"]
+          PY
+      - name: Restore into an isolated project
+        run: |
+          docker compose down
+          bash e2e/backup-restore-check.sh
+      - name: Show service logs
+        if: failure()
+        run: docker compose ps -a; docker compose logs --tail 80
+
   browser:
     name: Web UI on synthetic data (${{ matrix.shard }}/3)
     runs-on: ubuntu-latest

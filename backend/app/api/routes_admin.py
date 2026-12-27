@@ -20,6 +20,7 @@ from ..messaging.base import AdapterNotImplemented, WebhookRejected
 from ..messaging.ingest import bind_chat, connection_context
 from ..models import ChatBinding, ImConnection, InboundEvent, StagedObject, User
 from ..security.auth import Principal, require_admin, require_reader, require_space_manager, require_user
+from ..services import backups as backup_svc
 from ..services.attachments import effective_quota_bytes
 from ..services.conversations import Invalid, NotFound, get_conversation, iso
 from ..services.downloads import issue_download
@@ -126,7 +127,23 @@ def ops_status(request: Request, p: Principal = Depends(require_admin), db: Sess
         ),
         "disabled": int(db.scalar(select(func.count()).select_from(User).where(User.disabled_at.is_not(None))) or 0),
     }
+    data["backup"] = backup_svc.status(db)
     return data
+
+
+@router.get("/api/ops/backup")
+def backup_status(_: Principal = Depends(require_admin), db: Session = DB):
+    return backup_svc.status(db)
+
+
+class BackupReminderIn(BaseModel):
+    reminder_days: int
+
+
+@router.put("/api/ops/backup")
+def set_backup_reminder(body: BackupReminderIn, _: Principal = Depends(require_admin), db: Session = DB):
+    backup_svc.set_reminder(db, body.reminder_days)
+    return backup_svc.status(db)
 
 
 @router.get("/api/ops/traces")

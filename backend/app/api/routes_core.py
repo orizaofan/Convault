@@ -42,6 +42,7 @@ from ..services import steward as stw_svc
 from ..security.permissions import READ
 from ..services import revisions as rev_svc
 from ..services import search as search_svc
+from ..services import sessions as session_svc
 from ..services import sync as sync_svc
 from ..services.access import visible_attachment, visible_conversation, visible_search
 from ..services.downloads import issue_download
@@ -191,6 +192,23 @@ def change_password(body: PasswordIn, p: Principal = Depends(require_user), db: 
         raise HTTPException(status_code=400, detail="当前密码错误 / current password is wrong")
     set_password(db, u.username, body.new_password, keep_session_id=p.session_id)
     return {"ok": True}
+
+
+@router.get("/api/auth/sessions")
+def list_sessions(p: Principal = Depends(require_user), db: Session = DB):
+    return {"items": session_svc.list_sessions(db, p.user_id, p.session_id)}
+
+
+@router.delete("/api/auth/sessions/{ref}")
+def end_session_by_ref(ref: str, p: Principal = Depends(require_user), db: Session = DB):
+    """End another browser's session. The current one ends with /api/auth/logout."""
+    session_svc.end_session(db, p.user_id, ref, p.session_id)
+    return {"ok": True}
+
+
+@router.post("/api/auth/sessions/end-others")
+def end_other_sessions(p: Principal = Depends(require_user), db: Session = DB):
+    return {"ended": session_svc.end_other_sessions(db, p.user_id, p.session_id)}
 
 
 # ---------------------------------------------------------- conversations

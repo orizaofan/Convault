@@ -610,6 +610,7 @@ input[type="checkbox"].apple-switch:focus-visible { outline: none; box-shadow: v
 .conv-title { font-weight: 500; font-size: 14px; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .conv-item.active .conv-title { font-weight: 600; }
 .conv-time { color: var(--muted); font-size: 11.5px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.conv-item.active :is(.conv-time, .conv-sub) { color: var(--text-2); }
 .conv-sub { color: var(--muted); font-size: 12.5px; margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-foot { flex-shrink: 0; padding: 8px 10px 10px; border-top: 0.5px solid var(--separator); display: flex; flex-direction: column; gap: 2px; }
 .foot-link { display: flex; align-items: center; gap: 9px; width: 100%; border: 0; background: none; font: inherit; color: var(--text-2); font-size: 13.5px; padding: 7px 10px; border-radius: var(--r-sm); text-align: left; cursor: pointer; }
@@ -642,6 +643,7 @@ input[type="checkbox"].apple-switch:focus-visible { outline: none; box-shadow: v
 .new-page-body > input:focus { background: var(--composer-focus-bg); border-color: var(--composer-focus-border); box-shadow: 0 6px 24px var(--composer-shadow), var(--ring); }
 .new-page-body .row { gap: 8px; margin-top: 4px; justify-content: center; }
 .empty-shortcut { margin-top: 16px; font-size: 12.5px; color: var(--muted); }
+.empty-shortcut a { text-decoration: underline; text-underline-offset: 3px; }
 /* 继续工作: the main area with no conversation open (components/ReturnView.tsx). */
 .return-view { flex: 1; min-height: 0; width: 100%; max-width: 720px; margin: 0 auto; padding: 32px 28px 40px; overflow-y: auto; }
 .return-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }

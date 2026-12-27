@@ -1754,8 +1754,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     window.addEventListener("pagehide", finishScroll, true);
     return () => {
       window.removeEventListener("pagehide", finishScroll, true);
-      cancelAnimationFrame(saveFrame.current);
-      saveFrame.current = 0;
+      finishScroll(); // leaving within a frame of the last scroll must not lose the position
     };
   }, [compKey]);
 

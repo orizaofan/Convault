@@ -90,6 +90,10 @@ anonymous and with an MCP token.
   and every request re-validates the bearer token; an `Mcp-Session-Id` grants nothing. The token's
   `/dl/` links die with it.
 - Logging out revokes the session server-side.
+- Settings › Account lists the browsers signed in to the account (browser and system as each one
+  reported them, last use, sign-in date) and can end one or all others. They are refused on their next
+  request, open event streams end within 25 seconds, and the `/dl/` links the account's browsers issued in the
+  personal workspace are revoked. The list never returns a session identifier. Agent tokens cannot read it.
 - Changing the password ends every other browser session and invalidates every `/dl/` download link
   that user's browser sessions issued across both personal and shared spaces.
 - Deleting material revokes its links and exports (see README → Deletion).

@@ -183,6 +183,16 @@ scripts/backup.sh "$backup" && (cd "$backup" && sha256sum -c SHA256SUMS)
 
 Expect `db.dump` and `files.tgz` to pass checksum verification. Keep them with `SHA256SUMS` in an encrypted off-site copy. Check the original services again. The archive supports both local and object storage. Keep the exact `/data/.webhook.key` with its database for encrypted Webhook and Feishu credentials. Temporary exports, incomplete uploads and external staging copies are outside this backup.
 
+The script also records the finish time. Administrators see it in **Settings › System status**, together with a reminder in the sidebar once the last backup is older than 7 days. Change the interval there, or turn the reminder off if you back up another way, for example with volume snapshots. Convault cannot see those, and it does not check that a backup can be restored.
+
+To back up every day at 4 AM, add this line with `crontab -e` as a user who can run Docker, and use your installation directory:
+
+```cron
+0 4 * * * cd /path/to/convault && scripts/backup.sh >> /var/tmp/convault-backup.log 2>&1
+```
+
+The service is unavailable while the script runs. Each run creates a new directory under `backups/`, and none is deleted automatically: copy them off the server and remove old ones yourself.
+
 ### Rehearse on an isolated target
 
 **Restore replaces the target database and local originals and starts the target services.** The script has no dry-run mode. Use an isolated host or project with separate volumes, ports and credentials. For any MinIO or S3 target, prepare an empty bucket or unused prefix. Do not share a writable destination with the source. Block outbound integrations during the drill so restored schedules, Webhooks and staging jobs cannot reach real recipients.

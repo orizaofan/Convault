@@ -784,6 +784,7 @@ export default function App() {
           if (authedRef.current) setConvs(items);
         }}
         userId={userId}
+        isAdmin={userRole === "admin"}
         username={username}
         avatarUrl={avatarUrl}
         onOpenCommandPalette={() => setCmdOpen(true)}

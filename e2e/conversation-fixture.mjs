@@ -60,6 +60,8 @@ const responses = {
   '/api/spaces': {items: []},
   '/api/auth/providers': { google: false },
   '/api/auth/me': me,
+  '/api/ops/backup': { last_at: null, bytes: null, reminder_days: 7, overdue: false },
+  '/api/auth/sessions': { items: [] },
   '/api/config': { max_message_chars: 50000, max_attachments_per_message: 32 },
   '/api/work-items/continue': { sections: [], attention: 0 },
   '/api/steward/badge': { attention: false },
@@ -93,6 +95,15 @@ const responses = {
 };
 async function mockApi(page, overrides = {}) {
   const routes = { ...responses, ...overrides };
+  // Leave the event stream connecting. A refused stream is retried every few seconds and checks the session each
+  // time; WebKit reports those requests as page errors when a reload cancels them. A suite's own stream is kept.
+  await page.addInitScript(() => {
+    if (!/\[native code\]/.test(Function.prototype.toString.call(window.EventSource))) return;
+    window.EventSource = class extends EventTarget {
+      readyState = 0;
+      close() { this.readyState = 2; }
+    };
+  });
   await page.route('**/api/**', route => {
     const url = new URL(route.request().url());
     if (url.pathname === '/api/events') return route.fulfill({ status: 204, body: '' });

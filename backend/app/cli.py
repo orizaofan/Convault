@@ -6,6 +6,7 @@
   python -m app.cli enable-user --username alice
   python -m app.cli create-token [--username admin] --name "Claude Code" --conversation conv_... [--conversation ...] [--expires-days 30]
   python -m app.cli create-token [--username admin] --name "..." --all-conversations   (unrestricted; prefer scoped tokens)
+  python -m app.cli backup-record --bytes N   (called by scripts/backup.sh)
   python -m app.cli unlock-login       (clear login-throttle locks)
   python -m app.cli revoke-token [--username admin] tok_...
   python -m app.cli create-mock-connection [--username admin] --account demo --secret-env MOCK_IM_WEBHOOK_SECRET
@@ -49,6 +50,8 @@ def main(argv: list[str] | None = None) -> int:
     sp = sub.add_parser("set-password")
     sp.add_argument("--username", default=None)
     sp.add_argument("--password-stdin", action="store_true")
+    br = sub.add_parser("backup-record", help="used by scripts/backup.sh once a backup is complete")
+    br.add_argument("--bytes", type=int, required=True)
     cu = sub.add_parser("create-user")
     cu.add_argument("--username", required=True)
     cu.add_argument("--role", choices=("user", "admin"), default="user")
@@ -141,6 +144,12 @@ def main(argv: list[str] | None = None) -> int:
 
     init_engine(settings.database_url)
 
+    if args.cmd == "backup-record":
+        from .services.backups import record_backup
+
+        with control_session() as db:
+            record_backup(db, args.bytes)
+        return 0
     if args.cmd == "set-password":
         from sqlalchemy import select
 
