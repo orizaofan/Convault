@@ -64,7 +64,10 @@ export function useTaskPosition(
             const next = el.scrollTop + restingTop(row) - bounds.top - offset;
             // A task moving to another group should not pull the reader along.
             if (Math.abs(next - old.top) > el.clientHeight && old.rows.length > 1) continue;
-            top = next;
+            // Removing an animated translate can leave a target just below a whole
+            // pixel. WebKit truncates it on write, losing a pixel on each restore.
+            const pixel = Math.round(next);
+            top = Math.abs(next - pixel) < 0.001 ? pixel : next;
             break;
           }
         }

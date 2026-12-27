@@ -125,6 +125,18 @@ for (const [engine, width, pane] of [
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await row(nav, 31).waitFor();
     assert(Math.abs(await row(nav, 43).evaluate(relative) - neighbour) <= 1, "preserve anchor on reordering");
+    // Change the page boundary while rows are still moving. Compare with the
+    // original anchor every time so a one-pixel loss cannot accumulate.
+    if (width === 320) {
+      const remaining = tasks;
+      for (let i = 0; i < 4; i++) {
+        const insert = i % 2 === 0;
+        tasks = insert ? [make("new", "刚收到"), ...remaining] : remaining;
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await row(nav, 30).waitFor({ state: insert ? "visible" : "detached" });
+        assert(Math.abs(await row(nav, 43).evaluate(relative) - neighbour) <= 1, "no drift across repeated reordering");
+      }
+    }
     await input.dispatchEvent("compositionstart");
     await input.fill("zhe");
     await page.waitForTimeout(260);
