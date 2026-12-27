@@ -28,7 +28,9 @@ reuse them rather than add styles.
   on Windows), then the platform's Chinese face (PingFang SC, Microsoft YaHei UI, Noto Sans CJK on
   Linux). 15px base; message text 16px / 1.65; sender names 14.5px semibold; conversation title
   18px semibold; meta 12–13px. Comfortable at 100% zoom; never scaled with CSS zoom or transforms.
-  Nothing below 12px except the 7–8.5px extension label on file icons.
+  Small type has two sizes: `--t-fact` 12px for times, counts, states and labels (tabular digits), and
+  `--t-note` 13px for previews, notes and file details, 1.6 line height where they wrap. Nothing below
+  12px except the 7–8.5px extension label on file icons and the dense trace charts.
 - **Shapes**: 8px controls, 12px cards, 16px attachment cards and lone images, 18px message
   bubbles, round avatars, attach and send buttons. Shortcut hints use `<kbd>` (12px).
 - **Icons**: inline line icons (`components/Icon.tsx`, 1.6 stroke, no package), quiet grey in

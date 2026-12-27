@@ -142,6 +142,56 @@
 .conversation .send:not(:disabled) { background: var(--ember); color: #fff; }
 .conversation .send:hover:not(:disabled) { background: var(--ember-hover); }
 
+/* Small type has two sizes. Facts to glance at (times, counts, states, labels) are 12px with even digits;
+   sentences to read (previews, notes, file details) are 13px with more air. Dense trace charts keep their own. */
+:root {
+  --t-fact: 12px;
+  --t-note: 13px;
+}
+.conv-time, .conv-also, .date-sep, .msg-time, .cmd-group-label, .live-work-title, .msg-quote-seq, .msg-code-head,
+.work-fold-count, .work-entry.is-result .work-kind, .library-card-src, .library-card-badge, .thumb-badge,
+.office-notes-label, .archive-row-dir, .space-switcher-count, .space-menu-heading, .space-menu-badge, .local-cache-pill,
+.req-brief-ver, .req-brief-seq-chip, .topo-parallel-pill, .topo-col-label, .topo-dep-pill, .topo-state-badge,
+.topo-machine-sub, .topo-group-meta {
+  font-size: var(--t-fact);
+  font-variant-numeric: tabular-nums;
+}
+.small, .btn.small, .conv-sub, .list-tabs button, .conv-view-switch button, .empty-shortcut, .intro-meta, .msg-sender,
+.msg-deleted.small, .file-sub, .work-row-excerpt, .msg-details, .source-details, .panel-fold > summary, .result-meta,
+.work-panel h5, .work-actions .seg button, .settings-row-sub, .help-toc a, .help-dir-sub, .viewer-tech,
+.dispatch-hint, .dispatch-review p, .correction-note, .correction-history {
+  font-size: var(--t-note);
+}
+.work-row-excerpt, .msg-details, .source-details, .settings-row-sub, .dispatch-hint { line-height: 1.6; }
+.msg-quote-seq { opacity: 1; color: var(--muted); }
+.live-work-title { line-height: 1.5; }
+
+/* Counters: the same round badge everywhere, large enough for its digit. */
+.tool-count, .tab-count, .view-switch-count, .attach-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: var(--t-fact);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.tool-count { top: 0; right: 0; }
+
+/* Quiet, but never faint: these fell below 4.5:1. */
+.list-tabs button:not(.active), .conv-view-switch button:not(.active) { color: var(--text-2); }
+.user-avatar:not(.has-img) { color: color-mix(in srgb, var(--ua-hue, var(--accent)) 62%, var(--text)); }
+
+/* A row reads as two lines: name and state, then what was said and when, on shared baselines. */
+.conv-item .conv-sub { margin-top: 2px; }
+.conv-item .conv-meta { align-items: baseline; }
+.conv-item .conv-top { align-items: center; }
+.conv-item .work-row-where { font-variant-numeric: tabular-nums; }
+.msg-sender { align-items: baseline; }
+.msg-time { margin-top: 2px; }
+.work-tag { gap: 5px; }
+
 /* Beside an open panel the composer lines up with the narrowed messages, and the panel takes the full
    height. Below this width the panel floats over the page and needs no room. */
 @media (width > 1180px) {
