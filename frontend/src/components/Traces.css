@@ -35,6 +35,7 @@
 .trace-detail-row dd { margin: 0; color: var(--text); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .trace-detail-row dd .muted { display: inline-block; }
 .trace-detail-row .mono { font-size: 12px; }
+.trace-detail-row .trace-tool { word-break: normal; }
 
 /* A pause belongs to the call it follows. */
 .wf-gap { margin-top: -4px; padding: 0 14px 9px 31px; color: var(--muted); font-size: 12px; line-height: 17px; font-variant-numeric: tabular-nums; }

@@ -188,7 +188,10 @@ try {
   await page.getByRole("menuitem", { name: "更换执行者" }).click();
   const sw = panel.locator(".work-switch");
   await sw.locator(".agent-option", { hasText: claude.name }).click();
-  await sw.getByRole("button", { name: "立即强制改派", exact: true }).click();
+  const force = sw.getByRole("button", { name: "立即强制改派", exact: true });
+  assert(await force.isDisabled(), "switching to an executor without access requires a grant");
+  await sw.getByRole("checkbox", { name: "授权所选执行者访问整个会话及附件" }).check();
+  await force.click();
   const dlg = page.locator(".dialog[role=alertdialog]");
   await dlg.waitFor();
   assert((await dlg.innerText()).includes("会立即结束"), "the interruption is stated before it happens");
@@ -236,9 +239,9 @@ try {
   await mcp(silent.token, "list_my_work");
   await page.reload();
   await panel.locator(".progress-trigger").click();
-  await panel.locator(".work-next", { hasText: "最近连接过，但没有作为执行端轮询" }).waitFor();
-  assert((await panel.locator(".work-title-row .work-status").innerText()) === "执行端未连接", "still not polling");
-  ok("waiting tasks say 执行端未连接 (never polled; then connected but not polling) with setup steps, and 排队中 when busy");
+  await panel.locator(".work-next", { hasText: "最近连接过，暂无近期执行状态" }).waitFor();
+  assert((await panel.locator(".work-title-row .work-status").innerText()) === "已连接 · 待领取", "connected without executor status");
+  ok("waiting tasks distinguish a missing connection from a missing executor report with setup steps, and 排队中 when busy");
   void w2, void w3;
 
   // ------------------------------------------------------------ 7. a refresh on return keeps the draft and the reading position

@@ -132,6 +132,9 @@ for (const engine of [webkit, chromium]) {
       }), true, 'an expanded card must be focusable');
 
       // Every open group is a gapless block inside the message column, with no sideways scrolling.
+      const fits = await page.locator('.album[data-open] .album-tiles .thumb img').evaluateAll(images =>
+        images.map(img => getComputedStyle(img).objectFit));
+      assert.ok(fits.length >= 5 && fits.every(fit => fit === 'contain'), 'album tiles show the full image');
       const blocks = await page.locator('.album-tiles').evaluateAll(all => all.map(el => {
         const box = el.getBoundingClientRect();
         const tiles = [...el.children].map(t => t.getBoundingClientRect());

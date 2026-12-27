@@ -121,11 +121,9 @@ function statusLine(ov: WorkOverview, w: WorkSummary, readOnly: boolean): string
   const late = ov.not_yet_incorporated_seqs.length;
   const round = ov.latest_result?.round ?? ov.results.length;
   if (w.phase) {
-    if (w.phase.code === "waiting_executor" && !w.phase.wake_receipt && !getActiveSpaceId()) {
+    if (w.phase.code === "waiting_executor" && w.phase.executor_presence !== "connected" && !w.phase.wake_receipt && !getActiveSpaceId()) {
       const n = w.executor?.name ?? tr("执行者");
-      return w.phase.executor_presence === "connected"
-        ? tr("{n} 最近连接过，但没有作为执行端轮询；它开始轮询后才会处理。", { n })
-        : tr("等待 {n} 连接，连接后开始处理。", { n });
+      return tr("等待 {n} 连接，连接后开始处理。", { n });
     }
     // The user is looking at the result now. Opening it does not mean accepting it.
     const shown = w.phase.code === "result_new" ? { ...w, phase: { ...w.phase, code: "delivered" as const } } : w;
@@ -203,6 +201,10 @@ export function needsMyApproval(w: PhaseItem, readOnly = false) {
   return gate?.owner_user_id != null && gate.owner_user_id === getStorageUserId();
 }
 
+function declined(w: PhaseItem) {
+  return w.phase?.code === "waiting_capability" && w.waiting?.code === "declined";
+}
+
 export function phaseBadge(w: PhaseItem, readOnly: boolean): [string, WorkStatus] {
   const ph = w.phase;
   if (needsMyApproval(w, readOnly)) return [tr("需要你放行"), "waiting_for_user"];
@@ -212,6 +214,8 @@ export function phaseBadge(w: PhaseItem, readOnly: boolean): [string, WorkStatus
     if (ph.wake_receipt) return ph.wake_receipt.ok
       ? [tr("通知已送达 · 待领取"), "pending"] : [tr("唤醒失败 · 待领取"), "failed"];
   }
+  if (declined(w)) return [tr("执行者已拒单"), readOnly ? "pending" : "waiting_for_user"];
+  if (ph.code === "waiting_executor" && ph.executor_presence === "connected") return [tr("已连接 · 待领取"), "pending"];
   if (ph.code === "running" && ph.claimed_at) return [tr("已领取 · 进行中"), "in_progress"];
   if (ph.code === "waiting_capacity") return [tr("名额已满 · 排队中"), "pending"];
   return PHASE[ph.code];
@@ -341,6 +345,10 @@ export function progressLine(w: WorkSummary, readOnly = false, round: number | n
     case "unassigned":
       return tr("还没有指定执行者。");
     case "waiting_capability": {
+      if (declined(w)) {
+        const reason = w.waiting?.reason || ph.reason;
+        return reason ? tr("{name}已拒单，原因是{reason}", { name, reason }) : tr("执行者已拒单");
+      }
       const missing = (ph.missing ?? []).map((c) => CAP_ZH[c] ?? c);
       return missing.length ? tr("等待具备{v}能力的执行者；{name}没有这项能力。", { v: missing.join(tr("、")), name }) : tr("{name}暂时不能处理：{v}", { name, v: ph.reason ?? "" });
     }
@@ -354,6 +362,10 @@ export function progressLine(w: WorkSummary, readOnly = false, round: number | n
     case "waiting_capacity":
       return tr("{name}正在处理别的任务，等待空出执行名额。", { name });
     case "waiting_executor":
+      if (ph.executor_presence === "connected") {
+        if (getActiveSpaceId()) return tr("等待{name}领取任务。是否接单由持有者决定。", { name });
+        return tr("{name}最近连接过，暂无近期执行状态，正在等待领取任务。", { name });
+      }
       if (getActiveSpaceId()) return tr("等待{name}连接执行端。是否接单由持有者决定。", { name });
       return tr("已指派给{name}，它{v}；它的电脑上定时运行起来之后，任务才会开始。", { name, v: presenceText(ph.executor_presence, ph.executor_last_poll_at) });
     case "waiting_claim":
@@ -1092,6 +1104,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
           )}
         </div>
       </header>
+      {!progressOpen && !planned && declined(w) && <div className="small work-activity" role="status">{nowLine}</div>}
       {!progressOpen && activity && <div className="muted small work-activity" role="status">{activity}</div>}
       <div id={progressId} className="work-next work-status-card" hidden={!progressOpen} role="status">
         <p className="work-now">{nowLine}</p>
@@ -1212,7 +1225,6 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
                   onClick={() =>
                     void run(async () => {
                       await api("POST", `/api/work-items/${id}/owner-approve`, {});
-                      notify(tr("已放行任务，本地执行端现在可正常领取执行"), "info");
                     }, false)
                   }
                 >

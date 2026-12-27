@@ -72,6 +72,10 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     await card.getByRole('button', {name:approve ? '放行执行' : '拒绝接单'}).click();
     await card.waitFor({state:'detached'});
     assert.deepEqual(decision, {room_id:12, version, approve});
+    const notice = page.locator('.notice-toast.info');
+    await notice.waitFor();
+    await page.evaluate(() => { location.hash = '#/'; });
+    await notice.waitFor({state:'detached', timeout:1500});
     console.log(engine.name(), width, 'task links and private room decision passed');
   } finally {
     await browser.close();

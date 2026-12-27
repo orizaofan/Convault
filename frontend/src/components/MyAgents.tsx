@@ -1,6 +1,6 @@
 import { AgentAvatar } from "./Agent";
 import { ProfileEditor, WorkspaceRole, type Card } from "./AgentProfile";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RouteVisible } from "../layout";
 import {
   AgentDispatchMode,
@@ -131,14 +131,23 @@ export default function MyAgents() {
       .catch(e => live && setOptionsError((e as Error).message));
     return () => { live = false; };
   }, [version, visible]);
+  // Leaving this view also cancels notices from requests still in flight.
+  const notices = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const scope = new AbortController();
+    notices.current = scope;
+    return () => scope.abort();
+  }, [visible]);
+
   async function run(fn: () => Promise<unknown>, okMsg?: string) {
+    const signal = notices.current?.signal;
     setBusy(true);
     setError("");
     try {
       await fn();
       setToken("");
       refresh(v => v + 1);
-      if (okMsg) notify(okMsg, "info");
+      if (okMsg) notify(okMsg, "info", signal);
     } catch (e) {
       setError((e as Error).message);
       refresh(v => v + 1);

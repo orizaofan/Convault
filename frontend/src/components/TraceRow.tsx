@@ -41,6 +41,10 @@ export function formatDuration(ms: number | null | undefined): string {
   return b ? tr("{a} 天 {b} 小时", { a, b }) : tr("{a} 天", { a });
 }
 
+function toolNameParts(name: string) {
+  return name.split("_").map((part, i) => i ? <span key={i}>_<wbr />{part}</span> : part);
+}
+
 export function toolLabel(toolName: string): string | null {
   switch (toolName) {
     case "webhook:work_assigned":
@@ -76,6 +80,8 @@ export function toolLabel(toolName: string): string | null {
     case "get_conversation": return tr("查看会话");
     case "create_conversation": return tr("新建会话");
     case "list_files": return tr("列出文件");
+    case "list_agent_inbox": return tr("查看智能体收件箱");
+    case "acknowledge_agent_inbox": return tr("确认收件");
     case "read_attachment": return tr("读取附件");
     case "store_text_file": return tr("保存文本文件");
     case "request_work": return tr("请求协作");
@@ -258,7 +264,7 @@ export function TraceDetailPanel({
       )}
       <div className="trace-detail-row">
         <dt>{tr("工具")}</dt>
-        <dd className="mono">{item.tool_name}</dd>
+        <dd className="mono trace-tool">{toolNameParts(item.tool_name)}</dd>
       </div>
       {!item.ok && item.error_message && (
         <div className="trace-detail-row">
@@ -328,7 +334,7 @@ export function TraceStep({
     </>
   );
   const note = item.ok ? stepNote(item.summary) : null;
-  const facts = [time, actor, label && <code className="trace-tool">{item.tool_name}</code>, ...summaryFacts(item.summary)].filter(Boolean);
+  const facts = [time, actor, label && <code className="trace-tool">{toolNameParts(item.tool_name)}</code>, ...summaryFacts(item.summary)].filter(Boolean);
   return (
     <div className={`trace-row ${item.ok ? "" : "trace-err"} ${open ? "open" : ""}`}>
       <div
@@ -343,7 +349,7 @@ export function TraceStep({
         <div className="trace-body">
           <div className="trace-top">
             <span className="trace-name">
-              {label ? <span className="wf-action">{label}</span> : <span className="wf-action trace-tool">{item.tool_name}</span>}
+              {label ? <span className="wf-action">{label}</span> : <span className="wf-action trace-tool">{toolNameParts(item.tool_name)}</span>}
               {!item.ok && <span className="tag err">{failure(item)}</span>}
             </span>
             {share > 0 && (

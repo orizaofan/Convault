@@ -13,11 +13,13 @@ const actions = [
   ['read_attachment', '读取附件'],
   ['store_text_file', '保存文本文件'],
   ['request_work', '请求协作'],
+  ['list_agent_inbox', '查看智能体收件箱'],
+  ['acknowledge_agent_inbox', '确认收件'],
 ];
 const items = [trace, ...actions.map(([tool_name], index) => ({
   ...trace, id:'tr_' + (index + 2), tool_name, ok:true, error_code:null, error_message:null,
 }))];
-for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
+for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1360]]) {
   const browser = await engine.launch();
   try {
     for (const role of ['personal','member','admin']) {
@@ -67,6 +69,15 @@ for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
         await page.getByRole('button', { name:'按时间', exact:true }).click();
         const timeline = page.locator('.trace-run');
         for (const [, label] of actions) await timeline.getByText(label, {exact:true}).first().waitFor();
+        const receipt = timeline.locator('.trace-line').filter({hasText:'确认收件'}).first();
+        assert.equal(await receipt.locator('.trace-tool').textContent(), 'acknowledge_agent_inbox');
+        assert.ok(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth));
+        await receipt.click();
+        const raw = page.locator('.trace-detail dd.trace-tool');
+        await raw.waitFor();
+        assert.equal(await raw.textContent(), 'acknowledge_agent_inbox');
+        assert.equal(await raw.evaluate(el => getComputedStyle(el).wordBreak), 'normal');
+        await receipt.click();
         const line = timeline.locator('.trace-line').filter({hasText:'缺少必填参数'}).first();
         await line.getByText('失败 · 缺少必填参数').waitFor();
         assert.ok(!(await line.innerText()).includes('validation error'));

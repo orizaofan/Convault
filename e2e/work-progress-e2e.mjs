@@ -21,6 +21,9 @@ const cases = [
   [make('waiting_claim'), '待领取', /等待.*唤醒回执/, 1],
   [notify(true), '通知已送达 · 待领取', /已送达.*等待.*领取/, 1],
   [notify(false), '唤醒失败 · 待领取', /唤醒失败.*尚未领取/, 1],
+  [make('waiting_executor', 'pending', {executor_presence:'connected'}), '已连接 · 待领取', /等待.*领取任务。是否接单由持有者决定/, 1],
+  [make('waiting_executor', 'pending', {executor_presence:'connected',wake_receipt:{ok:false,at:stamp}}), '唤醒失败 · 待领取', /唤醒失败/, 1],
+  [{...make('waiting_capability'), waiting:{code:'declined',reason:'缺少下周预测资料'}}, '执行者已拒单', /已拒单.*缺少下周预测资料/, 1],
   [make('waiting_capacity'), '名额已满 · 排队中', /等待空出执行名额/, 1],
   [running('running'), '已领取 · 进行中', /正在执行.*最近心跳/, 3],
   [running('stalled'), '可能已中断', /可能已中断.*重新领取/, 3],
@@ -96,6 +99,9 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 1280]]) 
       assert.equal(await motion(ring), item.phase.code === 'running' ? 'cv-spin' : 'none', item.phase.code);
       assert.equal(await ring.locator('text').count(), 0);
       assert.equal(await ring.locator('.character').count(), 0);
+      if (item.waiting?.code === 'declined') {
+        assert.match(await inspect.innerText(), description, 'reason visible before expanding progress');
+      }
       if (item.phase.code === 'stalled') assert.equal(await ring.getAttribute('data-symbol'), 'error');
       if (item.phase.owner_user_id === 1) assert.equal(await ring.getAttribute('data-symbol'), 'pause');
       if (item.phase.code === 'waiting_claim') {

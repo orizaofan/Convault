@@ -29,8 +29,9 @@
 .album[data-open] .album-tiles[data-count="4"] .thumb-wrap:nth-child(3),
 .album[data-open] .album-tiles:not([data-count="2"], [data-count="3"], [data-count="4"]) .thumb-wrap:nth-last-child(3) { border-bottom-left-radius: var(--group-r); }
 
-/* The block reads as one picture wall on phones too. The viewer shows each picture whole. */
-.album-tiles .thumb img { object-fit: cover; padding: 0; }
+/* Keep the image inside the rounded corners, including on wide lead tiles. */
+.album-tiles .thumb img { object-fit: contain; padding: 6px; }
+.album-tiles .thumb:has(.thumb-badges) img { padding-bottom: 28px; }
 .album .thumb-wrap.att-highlight { box-shadow: none !important; }
 .album .thumb-wrap.att-highlight::after { box-shadow: inset 0 0 0 3px var(--accent); }
 
