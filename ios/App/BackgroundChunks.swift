@@ -151,6 +151,15 @@ final class TransferDelegate: NSObject, UIApplicationDelegate {
         return true
     }
 
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        // A Home Screen action that launches the app arrives here, a later one reaches the scene delegate.
+        if let item = options.shortcutItem { _ = LaunchRequests.shared.accept(item) }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = QuickActionScene.self
+        return configuration
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
         Task { await NoticeCenter.shared.registered(token) }
     }

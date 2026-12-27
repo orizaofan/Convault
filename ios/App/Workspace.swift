@@ -113,6 +113,18 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
         loadEntry(id, task: task, cachedAt: nil)
     }
 
+    #if os(iOS)
+    /// Changes only the hash route, so the open page keeps its lists and drafts.
+    func search(_ text: String) {
+        guard let current = web.url, server.contains(current),
+              var page = URLComponents(url: current, resolvingAgainstBaseURL: false) else { return }
+        finishRecents()
+        stopThread()
+        page.percentEncodedFragment = server.url(for: .search(text)).fragment(percentEncoded: true)
+        if let url = page.url { web.load(URLRequest(url: url)) }
+    }
+    #endif
+
     private func loadEntry(_ id: String?, task: String?, cachedAt: Date?, cacheOnly: Bool = false) {
         #if os(iOS)
         cancelEntryDeadline()

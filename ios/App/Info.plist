@@ -45,6 +45,24 @@
 		<key>UIApplicationSupportsMultipleScenes</key>
 		<false/>
 	</dict>
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>capture</string>
+			<key>UIApplicationShortcutItemTitle</key><string>收集</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>tray.and.arrow.down</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>search</string>
+			<key>UIApplicationShortcutItemTitle</key><string>搜索</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>magnifyingglass</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>tasks</string>
+			<key>UIApplicationShortcutItemTitle</key><string>任务提醒</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>checklist</string>
+		</dict>
+	</array>
 	<key>UILaunchScreen</key>
 	<dict/>
 	<key>UISupportedInterfaceOrientations</key>

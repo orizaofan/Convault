@@ -99,12 +99,44 @@ struct WorkspaceView: View {
     @ObservedObject private var notices = NoticeCenter.shared
     @ViewState private var inbox = false
     @ViewState private var phonePage: PhonePage?
+    @ObservedObject private var requests = LaunchRequests.shared
+
+    private func openPendingRequest() {
+        guard let request = requests.pending else { return }
+        // Asking again for the page already on screen needs no second copy after it closes.
+        if (request == .capture && capture) || (request == .tasks && inbox) { requests.pending = nil; return }
+        guard workspace.loggedIn, !capture, !transfers, !inbox, workspace.download == nil else { return }
+        switch request {
+        case .capture: capture = true
+        case .tasks: inbox = true
+        case .search(let text):
+            guard !workspace.loading, workspace.failure.isEmpty else { return }
+            phonePage = nil
+            workspace.search(text)
+        }
+        requests.pending = nil
+    }
 
     private func showPendingNotice() {
         guard workspace.loggedIn, !capture, !transfers, !inbox, workspace.download == nil,
               let target = notices.pending else { return }
         notices.pending = nil
         if target == .tasks { inbox = true } else { transfers = true }
+    }
+    /// Everything that decides whether a waiting notice or request can open now.
+    private struct Opening: Equatable {
+        let notice: NoticeCenter.Destination?
+        let request: LaunchRequests.Request?
+        let loading, capture, transfers, inbox: Bool
+        let download: UUID?
+    }
+    private var opening: Opening {
+        Opening(notice: notices.pending, request: requests.pending, loading: workspace.loading,
+                capture: capture, transfers: transfers, inbox: inbox, download: workspace.download?.id)
+    }
+    private func showPending() {
+        showPendingNotice()
+        openPendingRequest()
     }
     #endif
     @ViewState private var capture = false
@@ -165,6 +197,7 @@ struct WorkspaceView: View {
                     Image(systemName: notices.count > 0 ? "bell.badge.fill" : "bell")
                         .font(.title3).frame(width: 44, height: 44)
                 }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
                 .accessibilityLabel("任务提醒")
                 .accessibilityValue(notices.count > 0 ? "\(notices.count) 项" : "")
                 Button { transfers = true } label: {
@@ -177,6 +210,7 @@ struct WorkspaceView: View {
                             }
                         }
                 }
+                .keyboardShortcut("u", modifiers: [.command, .shift])
                 .accessibilityLabel("传输中心")
                 .accessibilityValue("\(center.count) 项待送达")
                 #endif
@@ -186,6 +220,7 @@ struct WorkspaceView: View {
                         Image(systemName: "tray.and.arrow.down").accessibilityLabel("收集")
                     }.frame(minWidth: 44, minHeight: 44)
                 }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
             }
         }.padding(.horizontal, 16)
     }
@@ -309,11 +344,7 @@ struct WorkspaceView: View {
         }
         .sensoryFeedback(.selection, trigger: inbox) { _, new in new }
         .sensoryFeedback(.selection, trigger: transfers) { _, new in new }
-        .onChange(of: notices.pending, initial: true) { _, _ in showPendingNotice() }
-        .onChange(of: capture) { _, _ in showPendingNotice() }
-        .onChange(of: transfers) { _, _ in showPendingNotice() }
-        .onChange(of: inbox) { _, _ in showPendingNotice() }
-        .onChange(of: workspace.download?.id) { _, _ in showPendingNotice() }
+        .onChange(of: opening, initial: true) { _, _ in showPending() }
         .sheet(isPresented: $inbox) {
             NoticeView(notices: notices) { conversation, task in
                 inbox = false
@@ -328,7 +359,7 @@ struct WorkspaceView: View {
         }
         .onChange(of: workspace.loggedIn) { _, loggedIn in
             if !loggedIn { transfers = false; capture = false; inbox = false }
-            else { showPendingNotice() }
+            else { showPending() }
         }
         .sheet(item: $workspace.download, onDismiss: workspace.cleanExport) { item in
             ExportPicker(url: item.url) { workspace.download = nil }

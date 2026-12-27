@@ -82,6 +82,34 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         browsers.first { $0.window === NSApp.keyWindow } ?? browsers.first { $0.window === NSApp.mainWindow }
     }
     @objc func newDocument() { _ = newWindow() }
+    @objc private func newTab() {
+        if let current { openTab(beside: current) } else { _ = newWindow() }
+    }
+    func openTab(beside browser: BrowserWindow) {
+        guard let host = browser.window, let tab = newWindow()?.window, tab.tabGroup !== host.tabGroup || tab.tabGroup == nil
+        else { return }
+        host.addTabbedWindow(tab, ordered: .above)
+        tab.makeKeyAndOrderFront(nil)
+    }
+    @objc private func findInPage() { current?.showFind() }
+    @objc private func findNext() { current?.findNext() }
+    @objc private func findPrevious() { current?.findPrevious() }
+    /// The menu item's tag is the direction. Zero returns to the actual size.
+    @objc private func changeZoom(_ sender: NSMenuItem) {
+        guard let zoom = BrowserWindow.zoom(sender.tag) else { return }
+        BrowserWindow.saveZoom(zoom)
+        for browser in browsers { browser.webView.pageZoom = zoom }
+    }
+
+    func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        for (title, action) in [("快速搜索…", #selector(searchFromMenu)), ("快速收集…", #selector(captureFromMenu)),
+                                ("新建窗口", #selector(newDocument))] {
+            menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
     @objc func back() { current?.goBack() }
     @objc func forward() { current?.goForward() }
     @objc func reload() { current?.reloadPage() }
@@ -96,7 +124,10 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
 
     private func presentSearch(prefill: String? = nil) {
         if quickSearch == nil {
-            quickSearch = QuickSearchPanel { [weak self] text in self?.openDestination(.search(text)) }
+            quickSearch = QuickSearchPanel(
+                server: { [weak self] in self?.server ?? .production },
+                onSearch: { [weak self] text in self?.openDestination(.search(text)) },
+                onOpen: { [weak self] destination in self?.openDestination(destination) })
         }
         quickSearch?.present(prefill: prefill)
     }
@@ -107,7 +138,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         // A collection form may already contain edited text, files or an upload.
         // Only reuse read-only pages already showing the requested view.
         if case .capture = destination { _ = newWindow(initialURL: url); return }
-        let existing = NSApp.orderedWindows.compactMap { $0.windowController as? BrowserWindow }.first {
+        let existing = (NSApp.orderedWindows.compactMap { $0.windowController as? BrowserWindow } + browsers).first { // background tabs last
             guard $0.window?.attachedSheet == nil, let shown = $0.webView.url, server.contains(shown) else { return false }
             return URLComponents(url: shown, resolvingAgainstBaseURL: false)?.percentEncodedFragment?
                 .split(separator: "?", maxSplits: 1).first.map(String.init) == destination.path
@@ -235,7 +266,9 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         case #selector(togglePin):
             menuItem.state = current?.window?.level == .floating ? .on : .off
             return current != nil
-        case #selector(reload), #selector(home), #selector(openInBrowser): return current != nil
+        case #selector(changeZoom): return !browsers.isEmpty && BrowserWindow.zoom(menuItem.tag) != nil
+        case #selector(reload), #selector(home), #selector(openInBrowser),
+             #selector(findInPage), #selector(findNext), #selector(findPrevious): return current != nil
         default: return true
         }
     }
@@ -270,7 +303,8 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
 
         let file = menu("文件")
         item(file, "新建窗口", #selector(newDocument), "n", [.command], self)
-        item(file, "快速收集…", #selector(captureFromMenu), "", [], self)
+        item(file, "新建标签页", #selector(newTab), "t", [.command], self)
+        item(file, "快速收集…", #selector(captureFromMenu), "n", [.command, .shift], self)
         item(file, "iCloud 接力…", #selector(relayFromMenu), "", [], self)
         item(file, "关闭窗口", #selector(NSWindow.performClose(_:)), "w")
         let edit = menu("编辑")
@@ -280,8 +314,21 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
             ("剪切", "cut:", "x", [.command]), ("拷贝", "copy:", "c", [.command]),
             ("粘贴", "paste:", "v", [.command]), ("全选", "selectAll:", "a", [.command]),
         ] { item(edit, title, NSSelectorFromString(selector), key, modifiers) }
+        edit.addItem(.separator())
+        item(edit, "在页面中查找…", #selector(findInPage), "f", [.command], self)
+        item(edit, "查找下一个", #selector(findNext), "g", [.command], self)
+        item(edit, "查找上一个", #selector(findPrevious), "g", [.command, .shift], self)
+        let view = menu("显示")
+        for (title, key, direction) in [("放大", "+", 1), ("放大", "=", 1), ("缩小", "-", -1), ("实际大小", "0", 0)] {
+            item(view, title, #selector(changeZoom), key, [.command], self)
+            view.items.last?.tag = direction
+            if key == "=" { // The same key without Shift.
+                view.items.last?.isHidden = true
+                view.items.last?.allowsKeyEquivalentWhenHidden = true
+            }
+        }
         let navigate = menu("导航")
-        item(navigate, "快速搜索…", #selector(searchFromMenu), "", [], self)
+        item(navigate, "快速搜索…", #selector(searchFromMenu), "f", [.command, .shift], self)
         item(navigate, "后退", #selector(back), "[", [.command], self)
         item(navigate, "前进", #selector(forward), "]", [.command], self)
         item(navigate, "重新载入", #selector(reload), "r", [.command], self)

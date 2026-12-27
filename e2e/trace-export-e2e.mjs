@@ -46,13 +46,17 @@ for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
       if (width <= 760) {
         await page.goBack();
         await page.locator('.settings-content').waitFor();
+        // Closing the directory focuses the title one frame later, which can take the text typed below.
+        await page.waitForFunction(() => document.activeElement?.matches('.cv-settings-title'));
       }
       const show = page.getByRole('button',{name:'导出日志'});
       if (role === 'member') {
         assert.equal(await show.count(),0);
       } else {
-        await page.getByLabel('按工具名筛选').fill('claim_work_item');
+        const tool = page.getByLabel('按工具名筛选');
+        await tool.fill('claim_work_item');
         await page.getByLabel('仅看失败').check();
+        assert.equal(await tool.inputValue(),'claim_work_item');
         await show.click();
         const download = page.getByRole('button',{name:'下载 CSV'});
         await download.click();

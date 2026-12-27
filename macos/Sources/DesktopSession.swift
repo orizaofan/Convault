@@ -132,6 +132,8 @@ final class DesktopSession {
         let prefix = base.percentEncodedPath
         base.percentEncodedPath = (prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix) + endpoint
         base.queryItems = query.isEmpty ? nil : query
+        // URLComponents leaves "+" alone, and the server would read it as a space.
+        base.percentEncodedQuery = base.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = base.url, server.contains(url) else { throw DesktopAPIError.unavailable("服务器地址无效。") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = method

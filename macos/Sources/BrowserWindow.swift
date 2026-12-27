@@ -2,7 +2,7 @@ import AppKit
 import WebKit
 
 @MainActor
-final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate {
+final class BrowserWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDelegate, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     let server: ServerLocation
     private weak var appOwner: DesktopApp?
@@ -16,6 +16,9 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
     private var retryButton: NSButton?
     private var backButton: NSButton?
     private var forwardButton: NSButton?
+    private let findBar = NSStackView()
+    private let findField = NSSearchField(string: "")
+    private let findResult = NSTextField(labelWithString: "")
     private var historyObservers: [NSKeyValueObservation] = []
 
     init(server: ServerLocation, configuration: WKWebViewConfiguration, owner: DesktopApp) {
@@ -33,11 +36,13 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
         window.title = "Convault"
         window.minSize = NSSize(width: 420, height: 360)
         window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
+        window.tabbingMode = .automatic
+        window.tabbingIdentifier = "ConvaultBrowser"
         window.delegate = self
         webView.navigationDelegate = self
         webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
+        webView.pageZoom = Self.savedZoom
 
         let root = NSView()
         window.contentView = root
@@ -84,6 +89,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
             errorPanel.leadingAnchor.constraint(greaterThanOrEqualTo: root.leadingAnchor, constant: 24),
             errorPanel.widthAnchor.constraint(lessThanOrEqualToConstant: 480),
         ])
+        buildFindBar(in: root)
         window.initialFirstResponder = webView
         historyObservers = [
             webView.observe(\.canGoBack, options: [.initial, .new]) { [weak self] _, _ in
@@ -111,6 +117,104 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
         return button
     }
 
+    // MARK: Zoom, shared by every window
+
+    private static let zoomKey = "desktopPageZoom"
+    private static let zoomSteps: [CGFloat] = [0.75, 0.85, 1, 1.15, 1.3, 1.5, 1.75, 2]
+    static var savedZoom: CGFloat {
+        let value = CGFloat(UserDefaults.standard.double(forKey: zoomKey))
+        return zoomSteps.contains(value) ? value : 1
+    }
+    /// The next size in a direction, or nil at either end. Zero returns to the actual size.
+    static func zoom(_ direction: Int) -> CGFloat? {
+        guard direction != 0 else { return savedZoom == 1 ? nil : 1 }
+        let index = (zoomSteps.firstIndex(of: savedZoom) ?? 2) + direction
+        return zoomSteps.indices.contains(index) ? zoomSteps[index] : nil
+    }
+    static func saveZoom(_ value: CGFloat) { UserDefaults.standard.set(Double(value), forKey: zoomKey) }
+
+    // MARK: Find in page
+
+    private func buildFindBar(in root: NSView) {
+        findField.placeholderString = "在页面中查找"
+        findField.setAccessibilityLabel("在页面中查找")
+        findField.delegate = self
+        findField.sendsWholeSearchString = true
+        findResult.textColor = .secondaryLabelColor
+        findResult.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let done = NSButton(title: "完成", target: self, action: #selector(closeFind))
+        done.bezelStyle = .rounded
+        for view in [findField, findResult, button("chevron.up", "上一个", #selector(findPrevious)),
+                     button("chevron.down", "下一个", #selector(findNext)), done] {
+            findBar.addArrangedSubview(view)
+        }
+        findBar.spacing = 6
+        findBar.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
+        findBar.wantsLayer = true
+        findBar.layer?.cornerRadius = 10
+        let material = NSVisualEffectView()
+        material.material = .popover
+        material.wantsLayer = true
+        material.layer?.cornerRadius = 10
+        material.isHidden = true
+        for view in [material, findBar] { view.translatesAutoresizingMaskIntoConstraints = false }
+        material.addSubview(findBar)
+        root.addSubview(material)
+        NSLayoutConstraint.activate([
+            findBar.leadingAnchor.constraint(equalTo: material.leadingAnchor), findBar.trailingAnchor.constraint(equalTo: material.trailingAnchor),
+            findBar.topAnchor.constraint(equalTo: material.topAnchor), findBar.bottomAnchor.constraint(equalTo: material.bottomAnchor),
+            material.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            material.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
+            findField.widthAnchor.constraint(equalToConstant: 200),
+        ])
+    }
+
+    @objc func showFind() {
+        guard !failed else { return }
+        findBar.superview?.isHidden = false
+        window?.makeFirstResponder(findField)
+        findField.selectText(nil)
+    }
+
+    @objc func closeFind() {
+        findBar.superview?.isHidden = true
+        findResult.stringValue = ""
+        window?.makeFirstResponder(webView)
+    }
+
+    @objc func findNext() { find(backwards: false) }
+    @objc func findPrevious() { find(backwards: true) }
+
+    private func find(backwards: Bool) {
+        let text = findField.stringValue
+        guard !text.isEmpty else { showFind(); return }
+        let options = WKFindConfiguration()
+        options.backwards = backwards
+        options.wraps = true
+        webView.find(text, configuration: options) { [weak self] result in
+            guard let self, self.findField.stringValue == text else { return }
+            self.findResult.stringValue = result.matchFound ? "" : "未找到"
+        }
+    }
+
+    func controlTextDidChange(_ notification: Notification) {
+        if notification.object as? NSSearchField === findField { findResult.stringValue = "" }
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard control === findField, !textView.hasMarkedText() else { return false }
+        switch command {
+        case #selector(NSResponder.insertNewline(_:)):
+            find(backwards: NSApp.currentEvent?.modifierFlags.contains(.shift) == true)
+        case #selector(NSResponder.cancelOperation(_:)): closeFind()
+        default: return false
+        }
+        return true
+    }
+
+    // The "+" button of the system tab bar.
+    override func newWindowForTab(_ sender: Any?) { appOwner?.openTab(beside: self) }
+
     func home() { webView.load(URLRequest(url: server.url)) }
     @objc func goBack() { webView.goBack() }
     @objc func goForward() { webView.goForward() }
@@ -131,6 +235,7 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, WKNavigationDel
 
     private func showError(_ message: String) {
         failed = true
+        findBar.superview?.isHidden = true
         errorDetail.stringValue = message
         webView.isHidden = true
         errorPanel.isHidden = false
