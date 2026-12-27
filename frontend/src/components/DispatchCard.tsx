@@ -122,7 +122,7 @@ export default function DispatchCard({ batch, messages, expanded, onToggle, onOp
         <strong>{coordinator
           ? tr("{name} 已分配 {n} 项任务", { name: coordinator, n: branches.length })
           : tr("已分配 {n} 项协作任务", { n: branches.length })}</strong>
-        <span className="dispatch-count">
+        <span className="dispatch-count" role="status">
           {done < branches.length ? tr("已交付 {done}/{total}", { done, total: branches.length })
             : phaseOf(summary) === "running" ? tr("全部交付 · 正在汇总")
             : summary.status === "completed" ? tr("汇总已交付") : tr("全部交付")}

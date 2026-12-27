@@ -68,6 +68,15 @@ for (const [engine, width, locale] of [[chromium, 1360, 'zh-CN'], [webkit, 402, 
     assert.equal(await row(1).locator('.fresh').count(), 0, 'other rows stay still');
     await update(2, run('正在还原第二轮讨论的三个假设，并逐条核对它们在原始会议记录中的出处与上下文'));
     await row(1).locator('.fresh').waitFor();
+    // The card is the one place for its own rows. An ordinary task keeps its line below the messages.
+    const below = page.locator('.live-work-bubble');
+    assert.equal(await below.count(), 0, 'progress on the card is not repeated below it');
+    items.push({ ...items[1], ...run('正在整理会议纪要'), work_item_id: 'wi_plain', title: '整理会议纪要', parallel_group_id: null });
+    await update(4, {});
+    await below.getByText('正在整理会议纪要').waitFor();
+    assert.equal(await below.count(), 1);
+    await update(4, { status: 'cancelled', phase: {code: 'cancelled'}, excerpt: null });
+    await below.waitFor({ state: 'detached' });
     await update(3, { status: 'waiting_for_user', phase: {code: 'needs_answer'} });
     await row(2).locator('.dispatch-state').getByText(zh ? '等你回答' : 'Waiting for your answer').waitFor();
     await update(1, { status: 'completed', phase: {code: 'result_new', new_result: true}, latest_result_message_id: 'msg_6', excerpt: null });
@@ -85,6 +94,7 @@ for (const [engine, width, locale] of [[chromium, 1360, 'zh-CN'], [webkit, 402, 
     await update(0, run());
     await card.getByText(zh ? '全部交付 · 正在汇总' : 'All delivered · Synthesizing').waitFor();
     await fits();
+    assert.equal(await below.count(), 1, 'the synthesis has no row on the card, so it stays below');
     await shot('done');
     const toggle = card.locator('footer button[aria-expanded]');
     await toggle.click();
