@@ -2903,7 +2903,6 @@ export const EN: Record<string, Entry> = {
   "接入或授权智能体 →": "Connect or grant agents →",
   "机器与任务拓扑图": "Machine & task flow",
   "机器与任务执行拓扑图": "Machine & task execution flow",
-  "{run}/{total} 台机器执行中": "{run}/{total} machines executing",
   "{n} 台并行指派": "{n} assigned in parallel",
 
   // Self-host defaults, Google OAuth setup & new-user onboarding / bot risk gate

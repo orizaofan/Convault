@@ -4,6 +4,7 @@ import { tr } from "../i18n";
 import HelpArticle, { useHelpDocs } from "./HelpArticle";
 import Icon from "./Icon";
 import { spaceHash } from "../api";
+import { usePhone } from "../layout";
 
 export default function HelpView({
   topic,
@@ -18,6 +19,9 @@ export default function HelpView({
 }) {
   const docs = useHelpDocs();
   const [query, setQuery] = useState("");
+  const phone = usePhone();
+  const [topicsOpen, setTopicsOpen] = useState(false);
+  const listing = topicsOpen || !!query.trim();
   const contentRef = useRef<HTMLDivElement>(null);
   const activeLink = useRef<HTMLAnchorElement>(null);
 
@@ -90,7 +94,12 @@ export default function HelpView({
               aria-label={tr("筛选文档…")}
             />
           </div>
-          <div className="help-nav-list">
+          {/* Phones keep the topics folded under the current one instead of in a sideways strip. */}
+          <button type="button" className="help-nav-toggle" aria-expanded={listing} onClick={() => setTopicsOpen((v) => !v)}>
+            <span>{activeDoc.title}</span>
+            <Icon name="chevronDown" size={16} />
+          </button>
+          <div className="help-nav-list" data-open={listing || undefined}>
             {filteredTopics.map((id) => {
               const d = docs[id];
               return (
@@ -98,6 +107,11 @@ export default function HelpView({
                   key={id}
                   ref={activeId === id ? activeLink : undefined}
                   href={spaceHash(`#/help/${id}`)}
+                  onClick={() => {
+                    if (!phone) return;
+                    setTopicsOpen(false);
+                    setQuery("");
+                  }}
                   aria-current={activeId === id ? "page" : undefined}
                   className={`help-nav-item ${activeId === id ? "active" : ""}`}
                 >

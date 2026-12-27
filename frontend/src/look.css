@@ -1,6 +1,6 @@
-/* The conversation page: one warm voice for the reader, open text for everyone else, and one raised
-   card for the thing that needs an answer. Loaded last; layout and touch rules stay where they were. */
-.conversation {
+/* One warm voice for the reader, open text for everyone else, and one raised card for the thing that
+   needs an answer. Loaded last; layout and touch rules stay where they were. */
+:root {
   --you: #ffeadd;
   --you-text: #35190c;
   --ember: #c2440c; /* the brand mark's orange: 5.0:1 under white text */
@@ -11,7 +11,7 @@
   --lift: 0 1px 2px rgba(53, 25, 12, 0.04), 0 8px 28px rgba(53, 25, 12, 0.07);
   --spring: cubic-bezier(.22, 1.23, .36, 1);
 }
-:root[data-theme="dark"] .conversation {
+:root[data-theme="dark"] {
   --you: #42261a;
   --you-text: #ffe9dc;
   --ember-text: #ff9f6e;
@@ -20,7 +20,7 @@
   --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .conversation {
+  :root:not([data-theme="light"]) {
     --you: #42261a;
     --you-text: #ffe9dc;
     --ember-text: #ff9f6e;
@@ -32,7 +32,7 @@
 
 /* Header and open tasks read as one quiet area; history fades out beneath it instead of meeting a rule. */
 .conversation .work-strip { border-bottom: 0; padding-block: 2px 8px; }
-.conversation :is(.work-card, .topo-strip-summary) { border-color: transparent; background: var(--surface); box-shadow: var(--card); }
+.conversation .work-card { background: var(--surface); box-shadow: var(--card); }
 .conversation .work-card:hover { background: var(--surface); box-shadow: var(--raised); }
 .conversation .stream-wrap::before {
   content: "";
@@ -83,6 +83,51 @@
 .conversation .question-state.open .question-reply:hover:not(:disabled) { border-color: transparent; background: var(--ember-hover); color: #fff; }
 .conversation .work-tag.k-question { color: var(--ember-text); }
 
+/* Said in words where the reader has to act; other states keep their quiet mark. */
+.work-card .task-progress:is(.waiting_for_user, .failed) > .sr-only {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: nowrap;
+}
+.work-card .task-progress:is(.waiting_for_user, .failed) { font-size: 12px; font-weight: 600; }
+.work-card .task-progress:is(.waiting_for_user, .failed) > .task-orbit { display: none; }
+.conv-state { color: var(--ember-text); font-weight: 600; }
+:is(.work-card, .conv-item) .task-progress.waiting_for_user { color: var(--ember-text); }
+
+/* A final summary is the agents' answer too: a plain card, without a coloured edge. */
+.synthesis-message { border: 0; border-radius: 18px; padding: 16px 18px; box-shadow: var(--card); }
+.dispatch-card > header { background: none; }
+
+/* The list: the open conversation is a sheet of paper lifted off the tinted rail. */
+.sidebar .conv-item.active { background: var(--surface-raised); box-shadow: var(--card); }
+.sidebar-room-agents { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--separator); }
+.sidebar-room-agents:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--separator); }
+
+/* 继续工作: what waits for the reader comes first and is the only card with colour. */
+.return-section h3 { margin-top: 26px; font-size: 13px; letter-spacing: 0; }
+.return-list { border-radius: 18px; }
+.return-list .conv-item { padding: 14px 18px; }
+.return-section:is([data-section="needs_you"], [data-section="approvals"]) > h3 { color: var(--ember-text); }
+.return-section:is([data-section="needs_you"], [data-section="approvals"]) > .return-list {
+  box-shadow: 0 0 0 1px var(--ember-line), var(--lift);
+}
+.return-list .answer-task { padding-right: 18px; }
+.return-list .answer-task > button {
+  padding-inline: 18px;
+  border-color: transparent;
+  background: var(--ember);
+  color: #fff;
+  box-shadow: none;
+}
+.return-list .answer-task > button:hover:not(:disabled) { background: var(--ember-hover); }
+
+.help-nav-toggle { display: none; }
+
 /* The composer floats, and its button lights up once there is something to send. */
 .conversation .composer-box {
   border-color: transparent;
@@ -106,19 +151,43 @@
 }
 
 @media (max-width: 760px) {
-  /* Open tasks stay on one line and slide sideways, leaving the height to the conversation. */
-  .conversation .work-strip {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-    padding-block: 8px;
-  }
-  .conversation .work-strip::-webkit-scrollbar { display: none; }
-  .conversation .work-strip > * { flex: none; }
-  .conversation .work-card { max-width: 78vw; }
+  /* One open task, as wide as the page allows; nothing slides sideways or is cut off. */
+  .conversation .work-strip { flex-wrap: nowrap; padding-block: 4px 8px; }
+  .conversation .work-card { flex: 1; }
+  .conversation .work-card .work-status { margin-inline-start: auto; }
+  .conversation .work-strip > .link-btn { flex: none; min-height: 44px; padding-inline: 8px; color: var(--text-2); }
   .conversation > .conv-header { border-bottom-color: transparent; }
   .conversation .msg.from-agent { max-width: 100%; }
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .help-nav-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: var(--card);
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    text-align: start;
+  }
+  .help-nav-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+  .help-nav-list { flex-direction: column; max-height: 50vh; overflow: hidden auto; }
+  .help-nav-list:not([data-open]) { display: none; }
+  .help-nav-item { white-space: normal; }
+}
+/* The landscape keyboard leaves one short row: there the topics stay beside the filter. */
+@container help (min-width: 480px) and (max-height: 260px) {
+  .help-nav-toggle { display: none; }
+  .help-nav-list, .help-nav-list:not([data-open]) { display: flex; flex-direction: row; overflow: auto hidden; }
+  .help-nav-item { white-space: nowrap; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -130,6 +199,10 @@
     & .question-reply .icon { transition: transform 240ms var(--spring); }
     & .composer-box { transition: box-shadow 200ms ease; }
   }
+  .layout[data-motion="full"] .answer-task > button { transition: transform 240ms var(--spring), background-color 150ms ease; }
+  .layout[data-motion="full"] .answer-task > button:active { transform: scale(.965); transition-duration: 80ms; }
+  .layout[data-motion="full"] .help-nav-toggle .icon { transition: transform 240ms var(--spring); }
+  .layout[data-motion="full"] .sidebar .conv-item { transition: background-color 160ms ease, box-shadow 200ms ease; }
   @media (hover: hover) {
     .layout[data-motion="full"] .conversation {
       & .work-card:hover:not(:active), & .file-card:hover { transform: translateY(-1px); }

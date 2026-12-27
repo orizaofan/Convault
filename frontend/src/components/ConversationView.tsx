@@ -3727,27 +3727,10 @@ export default function ConversationView({ conversationId, currentUserId = null,
           // An approval or a question must not disappear behind the two-card limit.
           const needsMe = (item: WorkSummary) => !viewOnly && (item.status === "waiting_for_user" || needsMyApproval(item));
           groupedOpen.sort((a, b) => Number(needsMe(b.item)) - Number(needsMe(a.item)));
-          const callableCnt = topology?.counts.callable_machines ?? 0;
-          const execCnt = topology?.counts.executing_machines ?? 0;
+          const room = phone ? 1 : 2; // on a phone one card fits the width; the panel lists the rest
           return (
             <div className="work-strip" role="region" aria-label={tr("进行中的任务")}>
-              {phone && (execCnt > 0 || groupedOpen.length > 1) && (
-                <button
-                  type="button"
-                  className="topo-strip-summary"
-                  onClick={() => switchView("dag")}
-                  title={tr("机器与任务执行拓扑图")}
-                >
-                  <span className={`topo-strip-dot${execCnt > 0 ? "" : " idle"}`} aria-hidden="true" />
-                  <Icon name="flow" size={14} />
-                  <span>
-                    {execCnt > 0
-                      ? tr("{run}/{total} 台机器执行中", { run: execCnt, total: Math.max(execCnt, callableCnt) })
-                      : tr("拓扑")}
-                  </span>
-                </button>
-              )}
-              {groupedOpen.slice(0, 2).map(({ item: w, parallelRunning, parallelTotal }) => (
+              {groupedOpen.slice(0, room).map(({ item: w, parallelRunning, parallelTotal }) => (
                 <button
                   key={w.work_item_id}
                   className="work-card"
@@ -3767,9 +3750,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   {needsMe(w) && <span className="sr-only">{w.status === "waiting_for_user" ? ACTION_LABEL.answer : ACTION_LABEL.approve_execution}</span>}
                 </button>
               ))}
-              {groupedOpen.length > 2 && (
+              {groupedOpen.length > room && (
                 <button className="link-btn small" onClick={(e) => openPanel("work", e.currentTarget)}>
-                  {tr("另有 {v} 项", { v: groupedOpen.length - 2 })}
+                  {tr("另有 {v} 项", { v: groupedOpen.length - room })}
                 </button>
               )}
             </div>

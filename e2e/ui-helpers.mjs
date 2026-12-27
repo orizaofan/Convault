@@ -62,3 +62,10 @@ export async function showsOriginalGif(image, original) {
   });
   return bytes !== null && Buffer.from(bytes).equals(original);
 }
+
+/** On phones the help topics are folded under the current one. */
+export async function openHelpTopics(page) {
+  const toggle = page.locator('.help-nav-toggle');
+  await page.locator('.help-nav').waitFor();
+  if (await toggle.isVisible() && await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+}

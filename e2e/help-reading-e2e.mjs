@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, webkit } from 'playwright';
 import { mockApi } from './conversation-fixture.mjs';
+import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const config = { '/api/config': { mcp_url: 'https://vault.example.test/mcp' } };
@@ -40,6 +41,7 @@ async function keyboardReading(browser) {
     await page.goForward();
     await waitFocused(heading);
 
+    await openHelpTopics(page);
     await page.locator('.help-nav-item[href="#/help/mcp"]').click();
     await page.waitForFunction(() => document.querySelector('[data-help-section="endpoint"]') &&
       document.querySelector('.help-content').scrollTop === 0);

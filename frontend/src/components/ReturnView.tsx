@@ -54,7 +54,7 @@ export default function ReturnView({ readOnly, onClip }: { readOnly?: boolean; o
       </header>
       {warning}
       {open.map((x) => (
-        <section key={x.key} className="return-section" aria-label={SECTION_LABEL[x.key]}>
+        <section key={x.key} className="return-section" data-section={x.key} aria-label={SECTION_LABEL[x.key]}>
           <h3>
             {SECTION_LABEL[x.key]}
             <span className="muted"> {x.total ?? x.items.length}</span>

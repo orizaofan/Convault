@@ -98,9 +98,9 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
         return { background: css.backgroundColor, canvas: getComputedStyle(document.body).backgroundColor,
           padding: parseFloat(css.paddingLeft) };
       });
-      assert.notEqual(bubble.background, bubble.canvas, 'Agent bubble blends into the conversation');
-      assert.notEqual(bubble.background, 'rgba(0, 0, 0, 0)');
-      assert.ok(bubble.padding > 0);
+      // Agents write on the page itself; the folded text still fades into an opaque canvas.
+      assert.equal(bubble.background, bubble.canvas, 'Agent text sits on the conversation');
+      assert.equal(bubble.padding, 0, 'Agent text lines up with the name above it');
     }
     await row.locator('.msg-fold-toggle').click();
     assert.equal(await row.locator('h2').innerText(),'审批流程评审');

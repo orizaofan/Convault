@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, webkit } from 'playwright';
 import { conversation, mockApi } from './conversation-fixture.mjs';
+import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const mcp = 'https://vault.example.test/tenant/mcp';
@@ -52,6 +53,7 @@ async function checkHelp(page) {
   await drawer.getByRole('link', { name: '完整阅读' }).click();
   await page.waitForURL('**/#/help/mcp?section=endpoint');
   const full = page.locator('.help-view');
+  await openHelpTopics(page);
   await full.locator('.help-nav-list a[href="#/help/executor-runner"]').click();
   const runner = full.locator('[data-help-section="setup"]');
   await runner.locator('pre code').first().waitFor();

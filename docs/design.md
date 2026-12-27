@@ -52,10 +52,12 @@ reuse them rather than add styles.
 
 ## The conversation
 
-- **Voice** (`conversationLook.css`): colour belongs to the reader. Your messages sit in warm peach
+- **Voice** (`look.css`): colour belongs to the reader. Your messages sit in warm peach
   bubbles; agents write directly on the page under their name; an unanswered question is the only raised
   card, with a solid brand-orange reply button. The send button takes the same orange once there is
-  something to send. Blue stays for links and running work. Messages that arrive while the page is open
+  something to send. It marks only what waits for the
+  reader, so the list says 等你回答 in the same colour and 继续工作 raises its 需要你回答 card. Blue stays
+  for links and running work. Messages that arrive while the page is open
   settle into place; history and reloads never animate, and reduced motion turns this off.
 - **Header**: the conversation's companion (24px live avatar) and title sit inside a centred
   floating white capsule pill (`.conv-title-pill`) that toggles 会话说明 on click and reveals the
@@ -95,7 +97,8 @@ reuse them rather than add styles.
 
 - **Toolbar**: 任务 (checklist icon) with the number of open items; on phones it moves into ⋯.
 - **Strip**: open items as small capsules under the header (the executor's character, title, status
-  chip, executor, and 回答 → / 查看结果 → when that is the next step), at most two plus 另有 n 项; nothing when no work is open. Clicking opens the item.
+  chip, executor, and 回答 → / 查看结果 → when that is the next step), at most two plus 另有 n 项 (on phones
+  one that fits the width, so nothing slides or is cut off); nothing when no work is open. Clicking opens the item.
 - **Panel** (`components/WorkPanel.tsx`, a side panel like 文件): list → detail → back. The detail
   answers three questions in order:
   1. **What is happening:** the title, one status chip and the executor on a secondary line (no

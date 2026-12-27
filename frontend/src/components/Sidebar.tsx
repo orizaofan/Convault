@@ -993,6 +993,9 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
                 </div>
                 <span className="conv-time">{listTime(c.last_message_at ?? c.updated_at)}</span>
                 <div className="conv-sub">
+                  {badge?.tone === "attention" && !draft && (
+                    <span className="conv-state" aria-hidden>{phaseBadge(badge.item, readOnly)[0]} · </span>
+                  )}
                   {draft ? (
                     <>
                       <span className="conv-draft">{tr("[草稿]")}</span>
