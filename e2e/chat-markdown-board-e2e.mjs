@@ -29,7 +29,9 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
   const page = await browser.newPage({viewport:{width,height:874},isMobile:phone,hasTouch:phone,locale:'zh-CN',serviceWorkers:'block'});
   const errors=[], external=[], posts=[];
   page.setDefaultTimeout(4500);
-  page.on('pageerror', e=>errors.push(e.message));
+  // WebKit reports any same-origin request that a reload cancels in these words; it is not an app error.
+  const cancelled = m => engine === webkit && m.includes('/api/') && m.endsWith('due to access control checks.');
+  page.on('pageerror', e=>{ if (!cancelled(e.message)) errors.push(e.message); });
   await page.route('**/*', r=>{
     const url=new URL(r.request().url());
     if (url.origin===new URL(base).origin) return r.continue();
