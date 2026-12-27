@@ -4,6 +4,8 @@ import { chromium, webkit } from 'playwright';
 import { mockApi, conversation, conversationResponses, message, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL || 'http://localhost:56123';
+// WebKit reports a read that a reload cancels as a page error.
+const cancelled = (engine, m) => engine.name() === 'webkit' && m.includes('/api/') && m.endsWith('due to access control checks.');
 const button = (root, name) => root.getByRole('button', { name, exact: true });
 const goal = '核对报名，汇总名额';
 const agents = ['核对', '复算'].map((name, i) => ({
@@ -27,7 +29,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
         close() { delete window.workEvent; }
       };
     });
-    page.on('pageerror', e => errors.push(e.message));
+    page.on('pageerror', e => { if (!cancelled(engine, e.message)) errors.push(e.message); });
     page.on('console', e => { if (/same key/.test(e.text())) errors.push(e.text()); });
     const task = { work_item_id: 'wi_plan', title: goal, conversation_id: conversation.id,
       executor: agents[0], status: 'pending', created_at: message.created_at, updated_at: message.created_at,

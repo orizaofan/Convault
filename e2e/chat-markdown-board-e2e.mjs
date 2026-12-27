@@ -4,6 +4,8 @@ import { chromium, webkit } from 'playwright';
 import { conversation, conversationResponses, file, layersClosed, list, message, mockApi, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
+// WebKit reports a read that a reload cancels as a page error.
+const cancelled = (engine, m) => engine.name() === 'webkit' && m.includes('/api/') && m.endsWith('due to access control checks.');
 const chat = base + '/#/c/' + conversation.id;
 const room = 'https://excalidraw.com/#room=demo_room,sample-Key';
 const snapshot = 'https://excalidraw.com/#json=demo_id,other_key';
@@ -29,7 +31,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
   const page = await browser.newPage({viewport:{width,height:874},isMobile:phone,hasTouch:phone,locale:'zh-CN',serviceWorkers:'block'});
   const errors=[], external=[], posts=[];
   page.setDefaultTimeout(4500);
-  page.on('pageerror', e=>errors.push(e.message));
+  page.on('pageerror', e => { if (!cancelled(engine, e.message)) errors.push(e.message); });
   await page.route('**/*', r=>{
     const url=new URL(r.request().url());
     if (url.origin===new URL(base).origin) return r.continue();
@@ -98,9 +100,9 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
         return { background: css.backgroundColor, canvas: getComputedStyle(document.body).backgroundColor,
           padding: parseFloat(css.paddingLeft) };
       });
-      assert.notEqual(bubble.background, bubble.canvas, 'Agent bubble blends into the conversation');
-      assert.notEqual(bubble.background, 'rgba(0, 0, 0, 0)');
-      assert.ok(bubble.padding > 0);
+      // Agents write on the page itself; the folded text still fades into an opaque canvas.
+      assert.equal(bubble.background, bubble.canvas, 'Agent text sits on the conversation');
+      assert.equal(bubble.padding, 0, 'Agent text lines up with the name above it');
     }
     await row.locator('.msg-fold-toggle').click();
     assert.equal(await row.locator('h2').innerText(),'审批流程评审');

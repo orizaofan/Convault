@@ -224,7 +224,7 @@ async function readableLabels(browser) {
     assert.ok(await title.evaluate(el => el.scrollWidth <= el.clientWidth), 'a short title fits beside the other sidebar content');
     await page.getByRole('button', { name: 'Tasks', exact: false }).click();
     const chip = page.locator('.sidebar .work-status').first();
-    assert.ok(await chip.evaluate(el => el.getBoundingClientRect().right <= el.parentElement.getBoundingClientRect().right + 1),
+    assert.ok(await chip.evaluate(el => el.getBoundingClientRect().right <= el.closest('.work-item-row').getBoundingClientRect().right + 1),
       'the full task status is inside the sidebar');
     await page.setViewportSize({ width: 320, height: 780 });
     await page.goto(base + '/#/new');

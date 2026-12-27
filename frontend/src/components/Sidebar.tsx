@@ -9,6 +9,7 @@ import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, type MemberNotice, ContinueSection, Conversation, DESIGN_PREVIEW, getActiveSpaceId, SpaceKind, SpaceSummary, spaceHash, WorkSummary, WorkRead, WorkCache } from "../api";
 import { listTime } from "../format";
 import { notify } from "./Dialog";
+import TaskSection from "./TaskSection";
 import Icon from "./Icon";
 import { workspaceEntryLink } from "../qr";
 import { QrCodeCard, QrScannerModal } from "./QrCode";
@@ -903,16 +904,12 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
               {sections
                 ?.filter((x) => x.items.length > 0)
                 .map((x) => (
-                  <section key={x.key} className="work-section" aria-label={SECTION_LABEL[x.key]}>
-                    <h4 className="work-section-head">
-                      {SECTION_LABEL[x.key]}
-                      <span className="muted"> {x.total ?? x.items.length}</span>
-                    </h4>
+                  <TaskSection key={x.key} section={x} place="sidebar" label={SECTION_LABEL[x.key]} heading="h4">
                     {x.items.map((w) => (
                       <TaskRow key={w.work_item_id} w={currentTask(w)} recent={x.key === "recent"} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />
                     ))}
                     <TaskPages section={x} />
-                  </section>
+                  </TaskSection>
                 ))}
             </>
           )}
@@ -993,6 +990,9 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
                 </div>
                 <span className="conv-time">{listTime(c.last_message_at ?? c.updated_at)}</span>
                 <div className="conv-sub">
+                  {badge?.tone === "attention" && !draft && (
+                    <span className="conv-state" aria-hidden>{phaseBadge(badge.item, readOnly)[0]} · </span>
+                  )}
                   {draft ? (
                     <>
                       <span className="conv-draft">{tr("[草稿]")}</span>
@@ -1082,13 +1082,16 @@ export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active:
   const compact = recent && ex?.kind === "result" && w.phase?.code === "delivered" && !w.phase.new_result && !w.outstanding_inputs;
   const details = (
     <a data-task-id={w.work_item_id} title={line ?? undefined} href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-      {w.executor && <AgentAvatar seed={w.executor.token_id} size={25} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
+      {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
       <div className="conv-meta">
         <div className="conv-top">
           <TaskTitle title={w.title} />
           <PhaseChip w={w} readOnly={!answer} variant="list" />
         </div>
-        <span className="conv-time">{listTime(w.updated_at)}</span>
+        <span className="conv-time">
+          {w.phase?.new_result && <span className="row-unread" aria-hidden />}
+          {listTime(w.updated_at)}
+        </span>
         <div className="conv-sub">
           <span className="work-row-where">
             {why && <span aria-hidden="true">{phaseBadge(w, !answer)[0]} · </span>}

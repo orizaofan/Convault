@@ -111,9 +111,9 @@ for (const [engine, width, reduce, mode, locale = 'zh-CN', colorScheme = 'light'
     }
     const marks = page.locator('.work-strip .task-orbit');
     assert.deepEqual(await marks.evaluateAll(els => els.map(el => getComputedStyle(el).animationName)),
-      Array(2).fill(slow ? 'task-breathe' : 'none'));
+      Array(mobile ? 1 : 2).fill(slow ? 'task-breathe' : 'none'));
     const badges = page.locator('.work-strip .task-progress.is-live');
-    assert.deepEqual(await badges.allInnerTexts(), Array(2).fill(locale === 'en-US' ? 'In progress' : '进行中'));
+    assert.deepEqual(await badges.allInnerTexts(), Array(mobile ? 1 : 2).fill(locale === 'en-US' ? 'In progress' : '进行中'));
     assert.ok(await badges.evaluateAll(els => els.every(el => {
       const card = el.closest('.work-card');
       return card.scrollWidth <= card.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1;

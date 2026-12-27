@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
 import { mockApi } from './conversation-fixture.mjs';
+import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const publicBase = 'https://downloads.example.test/tenant';
@@ -52,6 +53,7 @@ for (const engine of [webkit, chromium]) {
         const article = page.locator('.help-view .help-article');
         await article.getByRole('alert').waitFor();
         const topics = page.locator('.help-nav');
+        await openHelpTopics(page);
         await topics.locator('a[href="#/help/executor-runner"]').click();
         const setup = article.locator('[data-help-section="setup"]');
         await setup.getByRole('alert').waitFor();
@@ -61,6 +63,7 @@ for (const engine of [webkit, chromium]) {
         assert.ok(partial.every(code => !code.includes('--token-file')));
         await setup.getByRole('button', { name: retry }).click();
         await setup.locator('pre code').filter({ hasText: '--url ' + mcp }).waitFor();
+        await openHelpTopics(page);
         await topics.locator('a[href="#/help/mcp"]').click();
         const endpoint = article.locator('[data-help-section="endpoint"] .help-code-wrap').first();
         await endpoint.getByRole('button', { name: copy, exact: true }).click();

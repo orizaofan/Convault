@@ -1,0 +1,352 @@
+/* One warm voice for the reader, open text for everyone else, and one raised card for the thing that
+   needs an answer. Loaded last; layout and touch rules stay where they were. */
+:root {
+  --you: #ffeadd;
+  --you-text: #35190c;
+  --ember: #c2440c; /* the brand mark's orange: 5.0:1 under white text */
+  --ember-hover: #a83909;
+  --ember-text: #b23c08;
+  --ember-line: rgba(194, 68, 12, 0.24);
+  --ember-glow: rgba(194, 68, 12, 0.1);
+  --lift: 0 1px 2px rgba(53, 25, 12, 0.04), 0 8px 28px rgba(53, 25, 12, 0.07);
+  --spring: cubic-bezier(.22, 1.23, .36, 1);
+}
+:root[data-theme="dark"] {
+  --you: #42261a;
+  --you-text: #ffe9dc;
+  --ember-text: #ff9f6e;
+  --ember-line: rgba(255, 143, 92, 0.32);
+  --ember-glow: rgba(255, 143, 92, 0.13);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --you: #42261a;
+    --you-text: #ffe9dc;
+    --ember-text: #ff9f6e;
+    --ember-line: rgba(255, 143, 92, 0.32);
+    --ember-glow: rgba(255, 143, 92, 0.13);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+  }
+}
+
+/* Header and open tasks read as one quiet area; history fades out beneath it instead of meeting a rule. */
+.conversation .work-strip { border-bottom: 0; padding-block: 2px 8px; }
+.conversation .work-card { background: var(--surface); box-shadow: var(--card); }
+.conversation .work-card:hover { background: var(--surface); box-shadow: var(--raised); }
+.conversation .stream-wrap::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 20px;
+  z-index: 5;
+  pointer-events: none;
+  background: linear-gradient(var(--canvas), transparent);
+}
+
+/* Your words carry the colour. */
+.conversation .msg.outgoing { --bubble-out: var(--you); --bubble-out-text: var(--you-text); }
+.conversation .msg.outgoing .bubble { border-radius: 20px; }
+.conversation .msg.outgoing.grouped .bubble { border-bottom-right-radius: 6px; }
+.conversation .msg.outgoing.continued .bubble { border-top-right-radius: 6px; }
+
+/* Agents write on the page itself, aligned under their name. */
+.conversation .msg { margin-bottom: 26px; }
+.conversation .msg.grouped { margin-bottom: 6px; }
+.conversation .msg.from-agent { --bubble-agent: var(--canvas); }
+.conversation .msg.from-agent > .bubble:not(.editing, .forward-bubble, .req-brief-bubble) { padding: 1px 0; border-radius: 4px; }
+.conversation .msg-text .md-rendered blockquote {
+  margin: .8em 0;
+  padding: 1px 0 1px 14px;
+  border-left: 2px solid var(--ember);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+}
+.conversation .msg-text .md-rendered li::marker { color: var(--muted); }
+
+/* The one thing waiting for the reader. */
+.conversation .msg.from-agent:has(> .question-state.open) > .bubble:not(.editing) {
+  padding: 14px 18px;
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ember-line), var(--lift);
+}
+.conversation .question-state.open { margin: 6px 0 0; }
+.conversation .question-state.open .question-reply {
+  padding-inline: 14px 16px;
+  border-color: transparent;
+  background: var(--ember);
+  color: #fff;
+  box-shadow: none;
+}
+.conversation .question-state.open .question-reply:hover:not(:disabled) { border-color: transparent; background: var(--ember-hover); color: #fff; }
+.conversation .work-tag.k-question { color: var(--ember-text); }
+
+/* Said in words where the reader has to act; other states keep their quiet mark. */
+.work-card .task-progress:is(.waiting_for_user, .failed) > .sr-only {
+  position: static;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: nowrap;
+}
+.work-card .task-progress:is(.waiting_for_user, .failed) { font-size: 12px; font-weight: 600; }
+.work-card .task-progress:is(.waiting_for_user, .failed) > .task-orbit { display: none; }
+.conv-state { color: var(--ember-text); font-weight: 600; }
+:is(.work-card, .conv-item) .task-progress.waiting_for_user { color: var(--ember-text); }
+
+/* A final summary is the agents' answer too: a plain card, without a coloured edge. */
+.synthesis-message { border: 0; border-radius: 18px; padding: 16px 18px; box-shadow: var(--card); }
+.dispatch-card > header { background: none; }
+
+/* The list: the open conversation is a sheet of paper lifted off the tinted rail. */
+.sidebar .conv-item.active { background: var(--surface-raised); box-shadow: var(--card); }
+.sidebar-room-agents { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--separator); }
+.sidebar-room-agents:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--separator); }
+
+/* Tasks, in 继续工作 and the list: groups fold under a plain heading, and space separates them, not cards. */
+.return-section > .task-section-head { margin: 34px 0 6px; }
+.work-section > .task-section-head { margin: 14px 8px 2px; }
+.return-section .task-section-head, .work-section .task-section-head { font-size: var(--t-note); font-weight: 600; letter-spacing: 0; }
+.task-section-head > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  margin-inline-start: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+.task-section-head > button:hover { background: var(--hover); }
+.task-section-head > button > svg { color: var(--muted); }
+.task-section-head > button[aria-expanded="false"] > svg { transform: rotate(-90deg); }
+.task-section-count { font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; }
+:is([data-section="needs_you"], [data-section="approvals"]) > .task-section-head > button { color: var(--ember-text); }
+.return-list { overflow: visible; border-radius: 0; background: none; box-shadow: none; }
+.return-list .conv-item + .conv-item, .return-list .answer-task + .answer-task { border-top: 0; }
+
+/* A task: its state in a ring, the title, the latest line, and below them who has it and where,
+   hung from the ring by a thin line. */
+.conv-item.work-item-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
+  gap: 0;
+  align-items: center;
+  padding: 10px 8px;
+  border-radius: 12px;
+}
+.return-list .conv-item.work-item-row { margin-inline: -8px; padding-block: 12px; }
+.work-item-row > .conv-meta, .work-item-row .conv-top { display: contents; }
+.conv-item.work-item-row .task-progress {
+  grid-area: 1 / 1;
+  align-self: start;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.75px currentColor;
+}
+.work-item-row .task-orbit { width: 12px; height: 12px; }
+.work-item-row .task-progress[data-symbol="hollow"] > .task-orbit { visibility: hidden; }
+.conv-item.work-item-row .conv-title { grid-area: 1 / 2 / auto / 4; margin-inline-start: 12px; font-weight: 600; line-height: 22px; }
+.conv-item.work-item-row .conv-time { grid-area: 1 / 4; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 10px; line-height: 22px; align-self: start; }
+.row-unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.conv-item.work-item-row .work-row-excerpt { grid-area: 2 / 2 / auto / 5; margin: 2px 0 0 12px; color: var(--text-2); }
+.conv-item.work-item-row > .character { grid-area: 3 / 2; width: 20px; height: 20px; margin: 6px 0 0 12px; }
+.conv-item.work-item-row .conv-sub { grid-area: 3 / 3 / auto / 5; margin: 6px 0 0 7px; color: var(--muted); }
+.conv-item.work-item-row:not(:has(> .character)) .conv-sub { grid-column-start: 2; margin-inline-start: 12px; }
+/* The line runs from under the ring to the middle of the last row. */
+.work-item-row:has(.task-progress)::before {
+  content: "";
+  grid-area: 1 / 1 / 4 / 2;
+  align-self: stretch;
+  justify-self: end;
+  width: 11px;
+  margin: 26px -8px 9px 0;
+  border: solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-end-start-radius: 8px;
+}
+/* 回答 sits at the end of the last row, so the question keeps the full width. */
+.answer-task { position: relative; display: block; padding-right: 0; }
+.answer-task > .conv-item.work-item-row { padding-bottom: 14px; }
+.answer-task .conv-item.work-item-row .conv-sub { margin-inline-end: 72px; }
+.answer-task > .btn {
+  position: absolute;
+  inset-inline-end: 8px;
+  bottom: 8px;
+  min-height: 32px;
+  padding: 0 16px;
+  border-color: transparent;
+  background: var(--ember);
+  color: #fff;
+  box-shadow: none;
+}
+.return-list .answer-task > .btn { inset-inline-end: 0; }
+.answer-task > .btn:hover:not(:disabled) { background: var(--ember-hover); }
+@media (pointer: coarse) {
+  .answer-task > .btn { min-height: 40px; bottom: 6px; }
+  .answer-task > .conv-item.work-item-row { padding-bottom: 16px; }
+  .task-section-head > button { min-height: 40px; }
+}
+.return-list .grouped-deliveries details { margin-inline-start: 32px; }
+
+.help-nav-toggle { display: none; }
+
+/* The composer floats, and its button lights up once there is something to send. */
+.conversation .composer-box {
+  border-color: transparent;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--composer-border), var(--lift);
+}
+.conversation .composer-box:focus-within {
+  border-color: transparent;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--ember-line), 0 0 0 4px var(--ember-glow), var(--lift);
+}
+.conversation .send:not(:disabled) { background: var(--ember); color: #fff; }
+.conversation .send:hover:not(:disabled) { background: var(--ember-hover); }
+
+/* Small type has two sizes. Facts to glance at (times, counts, states, labels) are 12px with even digits;
+   sentences to read (previews, notes, file details) are 13px with more air. Dense trace charts keep their own. */
+:root {
+  --t-fact: 12px;
+  --t-note: 13px;
+}
+.conv-time, .conv-also, .date-sep, .msg-time, .cmd-group-label, .live-work-title, .msg-quote-seq, .msg-code-head,
+.work-fold-count, .work-entry.is-result .work-kind, .library-card-src, .library-card-badge, .thumb-badge,
+.office-notes-label, .archive-row-dir, .space-switcher-count, .space-menu-heading, .space-menu-badge, .local-cache-pill,
+.req-brief-ver, .req-brief-seq-chip, .topo-parallel-pill, .topo-col-label, .topo-dep-pill, .topo-state-badge,
+.topo-machine-sub, .topo-group-meta {
+  font-size: var(--t-fact);
+  font-variant-numeric: tabular-nums;
+}
+.small, .btn.small, .conv-sub, .list-tabs button, .conv-view-switch button, .empty-shortcut, .intro-meta, .msg-sender,
+.msg-deleted.small, .file-sub, .work-row-excerpt, .msg-details, .source-details, .panel-fold > summary, .result-meta,
+.work-panel h5, .work-actions .seg button, .settings-row-sub, .help-toc a, .help-dir-sub, .viewer-tech,
+.dispatch-hint, .dispatch-review p, .correction-note, .correction-history {
+  font-size: var(--t-note);
+}
+.work-row-excerpt, .msg-details, .source-details, .settings-row-sub, .dispatch-hint { line-height: 1.6; }
+.msg-quote-seq { opacity: 1; color: var(--muted); }
+.live-work-title { line-height: 1.5; }
+
+/* Counters: the same round badge everywhere, large enough for its digit. */
+.tool-count, .tab-count, .view-switch-count, .attach-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  font-size: var(--t-fact);
+  font-weight: 600;
+  line-height: 18px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.tool-count { top: 0; right: 0; }
+
+/* Quiet, but never faint: these fell below 4.5:1. */
+.list-tabs button:not(.active), .conv-view-switch button:not(.active) { color: var(--text-2); }
+.user-avatar:not(.has-img) { color: color-mix(in srgb, var(--ua-hue, var(--accent)) 62%, var(--text)); }
+
+/* A row reads as two lines: name and state, then what was said and when, on shared baselines. */
+.conv-item .conv-sub { margin-top: 2px; }
+.conv-item .conv-meta { align-items: baseline; }
+.conv-item .conv-top { align-items: center; }
+.conv-item .work-row-where { font-variant-numeric: tabular-nums; }
+.msg-sender { align-items: baseline; }
+.msg-time { margin-top: 2px; }
+.work-tag { gap: 5px; }
+
+/* In the task panel a link starts on the same edge as the text above and below it. */
+.work-panel .link-btn { position: relative; padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
+/* Short links such as "#1" keep the tap width their padding gave them. It grows only towards the
+   start: past the end it would let a panel with a link on its right edge scroll sideways. */
+.work-panel .link-btn::after { content: ""; position: absolute; inset-block: 0; inset-inline: -8px 0; }
+.work-panel .org-grow > .link-btn { align-self: flex-start; max-width: 100%; }
+
+/* Beside an open panel the composer lines up with the narrowed messages, and the panel takes the full
+   height. Below this width the panel floats over the page and needs no room. */
+@media (width > 1180px) {
+  .conversation:has(> .conv-body > .side-panel) > .composer { margin-right: var(--panel-w, 380px); }
+  .conv-body > .side-panel { margin-bottom: calc(-1 * var(--composer-h, 0px)); }
+  .conv-body > .resizer.left { margin-bottom: calc(-1 * var(--composer-h, 0px)); }
+}
+
+@media (max-width: 760px) {
+  /* One open task, as wide as the page allows; nothing slides sideways or is cut off. */
+  .conversation .work-strip { flex-wrap: nowrap; padding-block: 4px 8px; }
+  .conversation .work-card { flex: 1; }
+  .conversation .work-card .work-status { margin-inline-start: auto; }
+  .conversation .work-strip > .link-btn { flex: none; min-height: 44px; padding-inline: 8px; color: var(--text-2); }
+  .conversation > .conv-header { border-bottom-color: transparent; }
+  .conversation .msg.from-agent { max-width: 100%; }
+}
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .help-nav-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: var(--card);
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    text-align: start;
+  }
+  .help-nav-toggle[aria-expanded="true"] .icon { transform: rotate(180deg); }
+  .help-nav-list { flex-direction: column; max-height: 50vh; overflow: hidden auto; }
+  .help-nav-list:not([data-open]) { display: none; }
+  .help-nav-item { white-space: normal; }
+}
+/* The landscape keyboard leaves one short row: there the topics stay beside the filter. */
+@container help (min-width: 480px) and (max-height: 260px) {
+  .help-nav-toggle { display: none; }
+  .help-nav-list, .help-nav-list:not([data-open]) { display: flex; flex-direction: row; overflow: auto hidden; }
+  .help-nav-item { white-space: nowrap; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .conversation {
+    & .just-arrived { animation: message-arrives 380ms cubic-bezier(.22, .88, .28, 1) backwards; }
+    & .just-arrived:has(> .msg.outgoing) { transform-origin: right bottom; animation: message-leaves 340ms var(--spring) backwards; }
+    & .work-card, & .question-reply, & .file-card { transition: transform 240ms var(--spring), box-shadow 180ms ease, background-color 150ms ease; }
+    & :is(.work-card, .question-reply):active { transform: scale(.965); transition-duration: 80ms; }
+    & .question-reply .icon { transition: transform 240ms var(--spring); }
+    & .composer-box { transition: box-shadow 200ms ease; }
+  }
+  .layout[data-motion="full"] .answer-task > button { transition: transform 240ms var(--spring), background-color 150ms ease; }
+  .layout[data-motion="full"] .answer-task > button:active { transform: scale(.965); transition-duration: 80ms; }
+  .layout[data-motion="full"] .help-nav-toggle .icon { transition: transform 240ms var(--spring); }
+  .layout[data-motion="full"] .sidebar .conv-item { transition: background-color 160ms ease, box-shadow 200ms ease; }
+  @media (hover: hover) {
+    .layout[data-motion="full"] .conversation {
+      & .work-card:hover:not(:active), & .file-card:hover { transform: translateY(-1px); }
+      & .question-reply:hover .icon { transform: translateX(-2px); }
+    }
+  }
+}
+@keyframes message-arrives { from { opacity: 0; transform: translateY(6px); } }
+@keyframes message-leaves { from { opacity: 0; transform: translateY(6px) scale(.97); } }
+@media (forced-colors: active) {
+  .conversation .composer-box,
+  .conversation .msg.from-agent:has(> .question-state.open) > .bubble { border: 1px solid CanvasText; }
+}

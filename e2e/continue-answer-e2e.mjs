@@ -81,7 +81,7 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 402], [c
     const start = async () => {
       await page.goto(base + '/#/');
       if (phone && await button(tasks, '任务').getAttribute('aria-pressed') !== 'true') await page.locator('.attention-row').click();
-      await tasks.getByText(task.title, { exact: true }).waitFor();
+      await tasks.getByText(task.title, { exact: true }).waitFor({ state: 'attached' });
     };
     await start();
     assert.equal(reads, 1);
@@ -92,6 +92,17 @@ for (const [engine, width] of [[webkit, 320], [webkit, 402], [chromium, 402], [c
       await page.waitForTimeout(400);
       await page.screenshot({ path: process.env.SHOTS + '/tasks-' + width + '.png' });
     }
+    // A group folds under its heading, keeps its count in view, and stays folded after a reload.
+    const fold = tasks.locator('.task-section-head > button').first();
+    const heading = await fold.innerText();
+    await fold.click();
+    await tasks.locator('.work-item-row').waitFor({ state: 'hidden' });
+    await page.reload();
+    await start();
+    assert.equal(await fold.getAttribute('aria-expanded'), 'false');
+    assert.equal(await fold.innerText(), heading);
+    await fold.click();
+    await tasks.locator('.work-item-row').waitFor();
     await button(tasks, '回答').click();
     await reply.waitFor();
     assert.match(await reply.innerText(), /#2/);

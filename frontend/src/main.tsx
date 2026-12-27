@@ -8,6 +8,7 @@ import { trackVisualViewport } from "./layout";
 import "./styles.css";
 import "./phoneSwipes.css";
 import "./iosWorkspace.css";
+import "./look.css";
 
 installFileDropGuard();
 registerPwa();

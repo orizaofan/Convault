@@ -10,7 +10,7 @@ import { validCollaboration } from "../collaboration";
 import WorkRelations from "./WorkRelations";
 import { useContext, useId, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, getActiveSpaceId, Message, ToolTraceItem, ToolTraceResponse, WorkAction, WorkEntry, WorkFile, WorkMaterial, WorkOverview, WorkPhase, WorkStatus, WorkSummary, WorkRead, url } from "../api";
-import { formatBytes, formatDateTime, uuid } from "../format";
+import { formatBytes, formatDateTime, listTime, uuid } from "../format";
 import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
 import { HelpButton } from "./FeatureHelp";
@@ -1517,7 +1517,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
                       <PhaseChip w={w} readOnly={readOnly} variant="list" />
                     </span>
                     <span className="muted small">
-                      {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")} · {liveProgress(w) || formatDateTime(w.updated_at)}
+                      {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")} · {liveProgress(w) || <time dateTime={w.updated_at} title={formatDateTime(w.updated_at)}>{listTime(w.updated_at)}</time>}
                     </span>
                   </span>
                   {w.risk_signals && w.risk_signals.length > 0 && (

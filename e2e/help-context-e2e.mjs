@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium, devices, webkit } from 'playwright';
 import { conversation, list, mockApi } from './conversation-fixture.mjs';
+import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const agent = {
@@ -43,6 +44,7 @@ async function privateConversation(page, desktop) {
   await form.locator('.new-conv-agents summary').click();
   await form.getByRole('checkbox', { name: /Review reader/ }).check();
   await palette(page, '帮助文档');
+  await openHelpTopics(page);
   await page.locator('.help-nav-list a[href="#/help/tokens"]').click();
   await returnFromHelp(page);
 

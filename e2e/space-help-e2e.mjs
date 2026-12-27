@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { mockApi } from './conversation-fixture.mjs';
+import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const browser = await chromium.launch();
@@ -21,6 +22,7 @@ try {
     await page.getByRole('link', {name: '完整阅读'}).click();
     await page.locator('.help-view').waitFor();
     assert.match(new URL(page.url()).hash, /^#\/w\/7\/help/);
+    await openHelpTopics(page);
     await page.locator('.help-nav-list a').filter({hasText: 'MCP'}).first().click();
     assert.match(new URL(page.url()).hash, /^#\/w\/7\/help/);
     await page.locator('.help-view').getByRole('link', {name: '返回', exact: true}).click();

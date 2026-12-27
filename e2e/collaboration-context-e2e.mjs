@@ -154,7 +154,10 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
     assert.equal(tagBoxes.length, 3);
     for (const h of tagBoxes) assert.ok(h <= 26, 'work-tag must stay single-line, got height ' + h);
     if (width > 500) await page.locator('.conv-view-switch .view-switch-count').filter({hasText:'2'}).click();
-    else await page.getByText('2/3 台机器执行中', { exact: true }).click();
+    else {
+      await page.getByRole('button', { name: '会话操作' }).click();
+      await page.getByRole('menuitem', { name: '机器与任务拓扑图' }).click();
+    }
     await page.getByText('2 台并行中', { exact: true }).waitFor();
     await page.getByText('前置依赖', { exact: true }).waitFor();
     assert.ok((await page.locator('svg.topo-svg path.topo-edge-pulse').count()) >= 2, 'parallel active pulse paths rendered');

@@ -1348,6 +1348,28 @@ export default function ConversationView({ conversationId, currentUserId = null,
   dagModeRef.current = dagMode;
   const lastSeqRef = useRef(lastSeq);
   lastSeqRef.current = lastSeq;
+  // The open side panel runs down past the composer, which keeps to the conversation's own column.
+  const composerRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const el = composerRef.current;
+    if (!panelMode || !el) return;
+    const measure = () => el.parentElement?.style.setProperty("--composer-h", `${el.offsetHeight}px`);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [panelMode, loading]);
+  // Only messages that come in while the page is open move into place; history and reloads stay still.
+  const settledSeq = useRef<number | null>(null);
+  useEffect(() => {
+    if (loading) return;
+    if (settledSeq.current === null) {
+      settledSeq.current = lastSeq;
+      return;
+    }
+    const t = setTimeout(() => { settledSeq.current = lastSeq; }, 450);
+    return () => clearTimeout(t);
+  }, [lastSeq, loading]);
   const hasTransfersRef = useRef(false);
 
   useEffect(() => {
@@ -3705,27 +3727,10 @@ export default function ConversationView({ conversationId, currentUserId = null,
           // An approval or a question must not disappear behind the two-card limit.
           const needsMe = (item: WorkSummary) => !viewOnly && (item.status === "waiting_for_user" || needsMyApproval(item));
           groupedOpen.sort((a, b) => Number(needsMe(b.item)) - Number(needsMe(a.item)));
-          const callableCnt = topology?.counts.callable_machines ?? 0;
-          const execCnt = topology?.counts.executing_machines ?? 0;
+          const room = phone ? 1 : 2; // on a phone one card fits the width; the panel lists the rest
           return (
             <div className="work-strip" role="region" aria-label={tr("进行中的任务")}>
-              {phone && (execCnt > 0 || groupedOpen.length > 1) && (
-                <button
-                  type="button"
-                  className="topo-strip-summary"
-                  onClick={() => switchView("dag")}
-                  title={tr("机器与任务执行拓扑图")}
-                >
-                  <span className={`topo-strip-dot${execCnt > 0 ? "" : " idle"}`} aria-hidden="true" />
-                  <Icon name="flow" size={14} />
-                  <span>
-                    {execCnt > 0
-                      ? tr("{run}/{total} 台机器执行中", { run: execCnt, total: Math.max(execCnt, callableCnt) })
-                      : tr("拓扑")}
-                  </span>
-                </button>
-              )}
-              {groupedOpen.slice(0, 2).map(({ item: w, parallelRunning, parallelTotal }) => (
+              {groupedOpen.slice(0, room).map(({ item: w, parallelRunning, parallelTotal }) => (
                 <button
                   key={w.work_item_id}
                   className="work-card"
@@ -3745,9 +3750,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   {needsMe(w) && <span className="sr-only">{w.status === "waiting_for_user" ? ACTION_LABEL.answer : ACTION_LABEL.approve_execution}</span>}
                 </button>
               ))}
-              {groupedOpen.length > 2 && (
+              {groupedOpen.length > room && (
                 <button className="link-btn small" onClick={(e) => openPanel("work", e.currentTarget)}>
-                  {tr("另有 {v} 项", { v: groupedOpen.length - 2 })}
+                  {tr("另有 {v} 项", { v: groupedOpen.length - room })}
                 </button>
               )}
             </div>
@@ -3876,7 +3881,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
               const sep = d !== lastDate;
               lastDate = d;
               return (
-                <div key={m.id} className={final ? "synthesis-message" : undefined}>
+                <div key={m.id} className={[final && "synthesis-message", settledSeq.current !== null && m.seq > settledSeq.current && "just-arrived"].filter(Boolean).join(" ") || undefined}>
                   {sep && (
                     <div className="date-sep">
                       <span>{d}</span> {formatTime(m.created_at)}
@@ -4195,7 +4200,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
           />
         </Suspense>
       )}
-      <footer className="composer" data-phone-part="composer" hidden={chatHidden || selecting !== null}>
+      <footer ref={composerRef} className="composer" data-phone-part="composer" hidden={chatHidden || selecting !== null}>
         {dropNotice && (
           <div className="error-text small composer-note" role="alert">
             {dropNotice}
