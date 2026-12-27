@@ -784,17 +784,25 @@ input[type="checkbox"].apple-switch:focus-visible { outline: none; box-shadow: v
   overflow-wrap: anywhere;
 }
 .dispatch-card > header { background: var(--fill); }
-.dispatch-card time { color: var(--muted); font-size: 12px; }
+.dispatch-card time { margin-inline-start: 10px; }
+.dispatch-count { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+/* One segment per assignment, in the order of the rows below. */
+.dispatch-track { display: flex; gap: 3px; padding: 0 14px 10px; background: var(--fill); }
+.dispatch-track i { position: relative; flex: 1; height: 3px; border-radius: 2px; overflow: hidden; background: var(--separator); }
+.dispatch-track i.in_progress { background: var(--accent-line); }
+.dispatch-track i.waiting_for_user { background: var(--warn); }
+.dispatch-track i.failed { background: var(--danger); }
+.dispatch-track i.completed { background: var(--ok); }
 .dispatch-card > footer { padding-block: 2px; }
 .dispatch-card > footer button { min-height: 40px; font-size: 13px; }
 .dispatch-branch {
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 26%) minmax(0, 1fr) auto;
-  gap: 5px 12px;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  gap: 2px 12px;
   align-items: center;
   text-align: start;
-  padding: 12px 14px;
+  padding: 11px 14px;
   background: transparent;
   border: none;
   border-bottom: 1px solid var(--separator);
@@ -804,15 +812,30 @@ input[type="checkbox"].apple-switch:focus-visible { outline: none; box-shadow: v
   cursor: pointer;
 }
 .dispatch-branch:hover, .dispatch-branch:focus-visible { background: var(--fill); }
-.dispatch-agent { min-width: 0; display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
-.dispatch-agent bdi { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dispatch-title { overflow-wrap: anywhere; line-height: 1.45; }
-.dispatch-branch .work-status { max-width: 13em; white-space: normal; overflow-wrap: anywhere; }
+.dispatch-avatar { grid-row: 1 / 3; display: grid; place-items: center; }
+.dispatch-title { overflow-wrap: anywhere; line-height: 1.45; font-weight: 500; }
+.dispatch-note { grid-column: 2 / -1; min-width: 0; display: flex; gap: 8px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.dispatch-agent { flex: 0 1 auto; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }
+.dispatch-said { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dispatch-state.completed { color: var(--ok); }
+.dispatch-state.in_progress { color: var(--accent-text); }
+.dispatch-state.waiting_for_user { color: var(--warn); }
+.dispatch-state.failed { color: var(--danger); }
 @container (max-width: 510px) {
-  .dispatch-branch { grid-template-columns: minmax(0, 1fr) fit-content(55%); }
-  .dispatch-title { grid-column: 1 / -1; grid-row: 2; }
+  .dispatch-said { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .dispatch-card > footer button { min-height: 44px; }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .dispatch-track i { transition: background-color 320ms ease; }
+  .layout[data-motion="full"] .dispatch-track i[data-running]::after {
+    content: ""; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, var(--accent), transparent);
+    animation: dispatch-run 2.4s ease-in-out infinite;
+  }
+  .layout[data-motion="full"] .dispatch-said.fresh { animation: dispatch-said 260ms var(--glide); }
+  .layout[data-motion="full"] .dispatch-branch[data-delivered="now"] .task-orbit path { animation: trace-check 320ms var(--glide); }
+}
+@keyframes dispatch-run { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes dispatch-said { from { opacity: 0; transform: translateY(5px); } }
 
 .msg { position: relative; display: flex; flex-direction: column; gap: 4px; margin: 2px 0 18px; width: fit-content; max-width: min(46em, 84%); }
 .msg.grouped { margin-bottom: 4px; }

@@ -6,7 +6,7 @@ const base = process.env.BASE_URL || 'http://127.0.0.1:5173';
 for (const [engine, width, locale] of [[chromium, 1360, 'zh-CN'], [webkit, 402, 'zh-CN'], [webkit, 320, 'en-US']]) {
   const browser = await engine.launch();
   try {
-    const page = await browser.newPage({ viewport: { width, height: 880 }, locale, hasTouch: width < 500, serviceWorkers: 'block' });
+    const page = await browser.newPage({ viewport: { width, height: 880 }, locale, reducedMotion: 'no-preference', deviceScaleFactor: 2, hasTouch: width < 500, serviceWorkers: 'block' });
     const errors = [];
     page.on('pageerror', e => errors.push(e.message));
     page.setDefaultTimeout(8000);
@@ -32,6 +32,8 @@ for (const [engine, width, locale] of [[chromium, 1360, 'zh-CN'], [webkit, 402, 
     const data = conversationResponses(conv, messages, []);
     data[prefix + '/work-items'] = { items };
     await mockApi(page, { ...data, '/api/conversations': { items: [conv], total: 1, next_cursor: null } });
+    // A result shown in the stream is marked as opened.
+    await page.route('**/api/work-items/*/seen', r => r.fulfill({ json: { phase: { code: 'delivered', new_result: false, outstanding_inputs: 0 } } }));
     const url = base + '/#/c/' + conv.id;
     await page.goto(url);
     const card = page.locator('.dispatch-card');
@@ -41,7 +43,49 @@ for (const [engine, width, locale] of [[chromium, 1360, 'zh-CN'], [webkit, 402, 
     assert.equal(await page.locator('.stream .msg').count(), 3);
     for (const seq of [1, 7, 8]) await page.locator('#msg-' + seq).waitFor();
     assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1));
-    if (process.env.SHOTS_DIR) await card.screenshot({path: process.env.SHOTS_DIR + '/dispatch-' + width + '.png'});
+    // Live progress: each row states what its agent recorded, and only a change moves.
+    const zh = locale === 'zh-CN';
+    const row = i => card.locator('.dispatch-branch').nth(i);
+    const shot = async name => {
+      if (!process.env.SHOTS_DIR) return;
+      await page.waitForTimeout(400);
+      await card.screenshot({path: process.env.SHOTS_DIR + '/dispatch-' + name + '-' + width + '.png'});
+    };
+    const update = async (i, patch) => {
+      Object.assign(items[i], patch);
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    };
+    const fits = async () => assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      [...el.querySelectorAll('.dispatch-branch')].every(r => r.scrollWidth <= r.clientWidth + 1)));
+    const run = (text) => ({ status: 'in_progress', phase: {code: 'running', claimed_at: message.created_at},
+      excerpt: text ? {kind: 'progress', text} : null });
+    await card.getByText(zh ? '已交付 0/3' : '0/3 delivered').waitFor();
+    await row(0).getByText(zh ? '已签收，等待首条进展' : 'Claimed · Waiting for the first update').waitFor();
+    assert.equal(await card.locator('.fresh, [data-delivered]').count(), 0, 'opening a conversation replays nothing');
+    await shot('start');
+    await update(1, run('已对完 120 / 300 笔，正在核对退款'));
+    await row(0).locator('.fresh').getByText('已对完 120 / 300 笔，正在核对退款').waitFor();
+    assert.equal(await row(1).locator('.fresh').count(), 0, 'other rows stay still');
+    await update(2, run('正在还原第二轮讨论的三个假设，并逐条核对它们在原始会议记录中的出处与上下文'));
+    await row(1).locator('.fresh').waitFor();
+    await update(3, { status: 'waiting_for_user', phase: {code: 'needs_answer'} });
+    await row(2).locator('.dispatch-state').getByText(zh ? '等你回答' : 'Waiting for your answer').waitFor();
+    await update(1, { status: 'completed', phase: {code: 'result_new', new_result: true}, latest_result_message_id: 'msg_6', excerpt: null });
+    await card.getByText(zh ? '已交付 1/3' : '1/3 delivered').waitFor();
+    await row(0).getByText('第一项实际交付').waitFor();
+    assert.equal(await row(0).getAttribute('data-delivered'), 'now');
+    assert.equal(await card.locator('.dispatch-track i').count(), 3);
+    assert.equal(await card.locator('.dispatch-track i.completed').count(), 1);
+    await fits();
+    await shot('mixed');
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    assert.equal(await card.locator('.dispatch-track [data-running]').evaluate(el => getComputedStyle(el, '::after').animationName), 'none');
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    for (const i of [2, 3]) await update(i, { status: 'completed', phase: {code: 'delivered'}, excerpt: null });
+    await update(0, run());
+    await card.getByText(zh ? '全部交付 · 正在汇总' : 'All delivered · Synthesizing').waitFor();
+    await fits();
+    await shot('done');
     const toggle = card.locator('footer button[aria-expanded]');
     await toggle.click();
     assert.equal(await page.locator('.stream .msg').count(), 8);

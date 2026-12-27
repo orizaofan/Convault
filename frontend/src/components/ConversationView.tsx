@@ -3883,7 +3883,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     </div>
                   )}
                   {batch && first === m && (
-                    <DispatchCard readOnly={readOnly || !!conv?.archived} batch={batch} expanded={!!expanded} onOpen={openWork}
+                    <DispatchCard readOnly={readOnly || !!conv?.archived} batch={batch} messages={messages} expanded={!!expanded} onOpen={openWork}
                       onToggle={() => {
                         if (locatedDispatch === m.id) setHighlight(null);
                         toggleDispatch(m.id);
