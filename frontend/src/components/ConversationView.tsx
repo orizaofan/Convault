@@ -3375,6 +3375,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const activeOrDoneWork = work.filter((w) => w.status !== "cancelled");
   const openWorkItems = activeOrDoneWork.filter((w) => isOpen(w.status) || w.outstanding_inputs > 0);
   const runningWork = activeOrDoneWork.filter((w) => w.status === "in_progress" && phaseOf(w) === "running");
+  // A dispatch card already says what its agents are doing. While selecting, the cards give way to messages.
+  const onCards = new Set(selecting ? [] : [...dispatches.values()].flatMap(d => d.branches.map(w => w.work_item_id)));
+  const liveBelow = runningWork.filter(w => !onCards.has(w.work_item_id));
   const hasTopologyEntry =
     dagMode ||
     openWorkItems.length > 0 ||
@@ -3932,7 +3935,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     </div>
                   )}
                   {batch && first === m && (
-                    <DispatchCard readOnly={readOnly || !!conv?.archived} batch={batch} expanded={!!expanded} onOpen={openWork}
+                    <DispatchCard readOnly={readOnly || !!conv?.archived} batch={batch} messages={messages} expanded={!!expanded} onOpen={openWork}
                       onToggle={() => {
                         if (locatedDispatch === m.id) setHighlight(null);
                         toggleDispatch(m.id);
@@ -4018,9 +4021,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <div className="muted small" style={{ marginTop: 2 }}>{tr("发送中…")}</div>
               </div>
             )}
-            {runningWork.length > 0 && (
+            {liveBelow.length > 0 && (
               <div className="live-work-stack" role="status" aria-live="polite">
-                {runningWork.map((w, index) => {
+                {liveBelow.map((w, index) => {
                   const label = tr("查看进行中的任务：{title}", { title: w.title });
                   const note = liveProgress(w) || tr("已签收，等待首条进展");
                   const hint = [w.executor?.name, label, note].filter(Boolean).join(" · ");
@@ -4036,7 +4039,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                         ? <AgentAvatar seed={w.executor.token_id} size={26} state="orbit" live={index === 0} priority={8} />
                         : <PhaseChip w={w} readOnly={readOnly || !!conv?.archived} />}
                       <span className="live-work-copy">
-                        {runningWork.length > 1 && <bdi className="live-work-title">{w.title}</bdi>}
+                        {liveBelow.length > 1 && <bdi className="live-work-title">{w.title}</bdi>}
                         <bdi>{note}</bdi>
                       </span>
                     </button>
