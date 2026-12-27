@@ -112,6 +112,7 @@ struct WorkspaceView: View {
     @ViewState private var disconnecting = false
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let disconnected: () -> Void
 
     init(server: ServerLocation, disconnected: @escaping () -> Void) {
@@ -225,14 +226,18 @@ struct WorkspaceView: View {
                                 .padding(.top, workspace.queuedTasks ? 0 : 48)
                                 .padding(.bottom, workspace.queuedTasks ? 0 : 80)
                         }
-                        if dockVisible {
-                            GeometryReader { frame in
-                                PhoneDock(workspace: workspace, center: center, notices: notices,
-                                          capture: { capture = true }, transfers: { transfers = true },
-                                          inbox: { inbox = true }, switchServer: { reset = true },
-                                          bottomInset: frame.safeAreaInsets.bottom, page: $phonePage)
+                        ZStack {
+                            if dockVisible {
+                                GeometryReader { frame in
+                                    PhoneDock(workspace: workspace, center: center, notices: notices,
+                                              capture: { capture = true }, transfers: { transfers = true },
+                                              inbox: { inbox = true }, switchServer: { reset = true },
+                                              bottomInset: frame.safeAreaInsets.bottom, page: $phonePage)
+                                }
+                                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity.combined(with: .offset(y: 24)))
                             }
                         }
+                        .animation(reduceMotion ? nil : .spring(response: 0.36, dampingFraction: 0.86), value: dockVisible)
                     }
                     .background {
                         if dockVisible || (!useOriginalToolbar && (workspace.phone.mode == .covered ||

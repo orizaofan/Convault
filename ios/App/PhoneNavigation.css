@@ -114,3 +114,29 @@
 .cv-swipe-hint[data-ready] { color: white; background: #2766d6; }
 [data-cv-slide="left"] .cv-swipe-hint { left: calc(100% + 6px); }
 [data-cv-slide="right"] .cv-swipe-hint { right: calc(100% + 6px); }
+
+/* The page's reduced-motion rule gives every element a 0.01ms transition.
+   WebKit would show each dragged position one frame late. */
+html[data-cv-nav] .layout > :is(.main, .sidebar) { transition: none !important; }
+/* While a chat arrives or is dragged away, the real list stays below it. */
+html[data-cv-nav] .layout.has-main { overflow: hidden; pointer-events: none; }
+html[data-cv-nav] .layout.has-main > .sidebar:not([data-keep-filtered-list]) {
+  display: flex;
+  position: absolute;
+  inset: var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px) var(--safe-left, 0px);
+}
+html[data-cv-nav] .layout.has-main > .main {
+  position: relative;
+  z-index: 1;
+  box-shadow: -10px 0 28px rgb(0 0 0 / 14%);
+  will-change: translate;
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Cards rise from the edge they are pulled back to. */
+  html[data-cv-ui="1"] .layout[data-motion="full"] .side-panel[data-pull-close],
+  html[data-cv-ui="1"]:has(.layout[data-motion="full"]) .menu-sheet:not([data-cv-popup]) > :is(.menu, .menu-cancel) {
+    animation: cv-card-in 340ms cubic-bezier(.2,1.12,.36,1);
+  }
+  html[data-cv-ui="1"]:has(.layout[data-motion="full"]) .menu-sheet:not([data-cv-popup]) { animation: fade-in 200ms ease; }
+  @keyframes cv-card-in { from { translate: 0 56px; opacity: .3; } }
+}

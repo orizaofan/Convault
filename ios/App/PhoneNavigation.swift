@@ -54,6 +54,13 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
     private var edgeOrigin = CGPoint.zero
     enum EdgeRoute: Equatable { case settings(String), chat(Int) }
     private var edgePage: EdgeRoute?
+    // At most one move is in flight, so a busy page never queues stale positions.
+    private var edgeSending = false
+    private var edgeNext: CGFloat?
+    // The settings page that moved aside and is waiting for its route to change.
+    private var leaving: EdgeRoute?
+    // The web view's own background while its page is moved aside.
+    private var uncovered: UIColor??
     private let feedback = UISelectionFeedbackGenerator()
     private var source: String?
     private var styles: String?
@@ -152,6 +159,10 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         workspace?.phone = State()
         edge.isEnabled = false
         edgePage = nil
+        edgeNext = nil
+        edgeSending = false
+        leaving = nil
+        slide(0)
         workspace?.web.allowsBackForwardNavigationGestures = true
     }
 
@@ -361,6 +372,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
             workspace.web.allowsBackForwardNavigationGestures = !state.usesEdge
         }
         edge.isEnabled = state.edgeRoute != nil
+        if let page = leaving, state.edgeRoute != page { arrive() }
         #if DEBUG
         if state.mode == .tasks && (workspace.phone.mode != .tasks || workspace.phone.taskLoading != state.taskLoading) {
             if state.taskLoading { workspace.traceWeb("task list waiting") }
@@ -443,11 +455,96 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         gesture === edge && other is UIPanGestureRecognizer
     }
 
+    private func dragChat(_ phase: String, _ revision: Int, x: CGFloat, speed: CGFloat = 0, done: @escaping () -> Void = {}) {
+        guard let workspace = ready, !documentID.isEmpty else { return }
+        workspace.web.callAsyncJavaScript("return window.cvPhone?.dragBack(phase, revision, x, speed, id)",
+            arguments: ["phase": phase, "revision": revision, "x": x, "speed": speed, "id": documentID],
+            in: nil, in: world) { _ in done() }
+    }
+
+    private func moveChat(_ revision: Int, x: CGFloat) {
+        guard !edgeSending else { edgeNext = x; return }
+        edgeSending = true
+        let id = documentID
+        dragChat("move", revision, x: x) { [weak self] in
+            guard let self, id == self.documentID else { return }
+            self.edgeSending = false
+            guard let next = self.edgeNext else { return }
+            self.edgeNext = nil
+            if self.edgePage == .chat(revision) { self.moveChat(revision, x: next) }
+        }
+    }
+
+    // Move only the page, below the native title bar. The gesture is measured
+    // in the web view itself, which stays in place.
+    private func slide(_ x: CGFloat) {
+        guard let web = workspace?.web else { return }
+        if x > 0, uncovered == nil {
+            uncovered = .some(web.backgroundColor)
+            web.backgroundColor = workspace.map { UIColor($0.phone.canvas) }
+        } else if x == 0, let original = uncovered {
+            web.backgroundColor = original
+            uncovered = nil
+        }
+        web.scrollView.transform = x == 0 ? .identity : CGAffineTransform(translationX: x, y: 0)
+    }
+
+    private func arrive() {
+        guard leaving != nil, let web = workspace?.web else { return }
+        leaving = nil
+        web.scrollView.layer.removeAllAnimations()
+        slide(0)
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        web.scrollView.alpha = 0
+        UIView.animate(withDuration: 0.2) { web.scrollView.alpha = 1 }
+    }
+
+    private func finishSettings(_ page: EdgeRoute, commit: Bool, speed: CGFloat) {
+        guard let workspace = ready, case .settings(let name) = page else { slide(0); return }
+        let view = workspace.web.scrollView
+        let width = workspace.web.bounds.width
+        guard commit else {
+            UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.36, delay: 0,
+                           usingSpringWithDamping: 0.86, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction]) {
+                view.transform = .identity
+            } completion: { [weak self] finished in
+                // A new drag may already have taken over.
+                if finished, self?.edgePage == nil { self?.slide(0) }
+            }
+            return
+        }
+        leaving = page
+        let left = max(0, width - view.transform.tx)
+        let time = UIAccessibility.isReduceMotionEnabled ? 0 : min(0.28, max(0.12, left / max(speed, 900)))
+        UIView.animate(withDuration: time, delay: 0, options: [.curveEaseOut]) {
+            view.transform = CGAffineTransform(translationX: width, y: 0)
+        } completion: { [weak self] _ in
+            guard let self, self.leaving == page else { return }
+            self.settings(.back, page: name)
+            // The page may ask about unsaved changes and stay. Bring it back.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                guard let self, self.leaving == page else { return }
+                self.arrive()
+            }
+        }
+    }
+
     @objc private func handleEdge(_ gesture: UIPanGestureRecognizer) {
         guard let workspace = ready else { return }
+        let x = max(0, gesture.location(in: workspace.web).x - edgeOrigin.x)
         switch gesture.state {
+        case .began, .changed:
+            guard let page = edgePage else { return }
+            guard page == workspace.phone.edgeRoute, leaving == nil else { cancelEdge(); return }
+            switch page {
+            case .settings:
+                slide(x)
+            case .chat(let revision):
+                if gesture.state == .began { edgeNext = nil; dragChat("begin", revision, x: 0) }
+                moveChat(revision, x: x)
+            }
         case .ended:
-            defer { edgePage = nil }
             // Translation can reset to zero at .began, including the entire
             // displacement of a fast swipe. Measure from touch-down instead.
             let end = gesture.location(in: workspace.web)
@@ -456,15 +553,25 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
             guard let page = edgePage, page == workspace.phone.edgeRoute,
                   dx > abs(end.y - edgeOrigin.y) * 1.5, speed > -100,
                   dx > min(100, workspace.web.bounds.width * 0.24) ||
-                    (dx > 32 && speed > 600) else { return }
+                    (dx > 32 && speed > 600) else { cancelEdge(); return }
+            edgePage = nil
+            edgeNext = nil
             switch page {
-            case .settings(let name): settings(.back, page: name)
-            case .chat(let revision):
-                workspace.web.callAsyncJavaScript("return window.cvPhone?.chatBack(revision, id)",
-                    arguments: ["revision": revision, "id": documentID], in: nil, in: world, completionHandler: nil)
+            case .settings: finishSettings(page, commit: true, speed: speed)
+            case .chat(let revision): dragChat("commit", revision, x: x, speed: speed)
             }
-        case .cancelled, .failed: edgePage = nil
+        case .cancelled, .failed: cancelEdge()
         default: break
+        }
+    }
+
+    private func cancelEdge() {
+        guard let page = edgePage else { return }
+        edgePage = nil
+        edgeNext = nil
+        switch page {
+        case .settings: finishSettings(page, commit: false, speed: 0)
+        case .chat(let revision): dragChat("cancel", revision, x: 0)
         }
     }
 
@@ -584,6 +691,15 @@ private struct AccountLabel: View {
     }
 }
 
+private struct DockPress: ButtonStyle {
+    let still: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !still ? 0.9 : 1)
+            .animation(still ? nil : .spring(response: 0.28, dampingFraction: 0.62), value: configuration.isPressed)
+    }
+}
+
 @MainActor
 struct PhoneDock: View {
     @ObservedObject var workspace: Workspace
@@ -598,6 +714,8 @@ struct PhoneDock: View {
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @Environment(\.colorScheme) private var scheme
     @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Namespace private var highlight
     @ScaledMetric(relativeTo: .caption2) private var textSize = 11.5
     @ViewState private var measured: CGFloat = 88
     private var state: PhoneNavigation.State { workspace.phone }
@@ -624,7 +742,13 @@ struct PhoneDock: View {
         }
         .foregroundStyle(selected ? accent : Color.primary)
         .frame(minWidth: 44, maxWidth: .infinity, minHeight: height)
-        .background(selected ? Color.vaultAccent.opacity(scheme == .dark ? 0.21 : 0.11) : .clear, in: Capsule())
+        .background {
+            if selected {
+                // One capsule travels between the tabs.
+                Capsule().fill(Color.vaultAccent.opacity(scheme == .dark ? 0.21 : 0.11))
+                    .matchedGeometryEffect(id: "selected", in: highlight)
+            }
+        }
         .contentShape(Rectangle())
     }
 
@@ -822,7 +946,8 @@ struct PhoneDock: View {
             nativeTab(.collect, "tray.and.arrow.down.fill", dot: current.personal && center.count > 0)
             nativeTab(.profile, "person.fill", dot: current.accountDot || (current.personal && notices.count > 0))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DockPress(still: still))
+        .animation(still ? nil : .spring(response: 0.36, dampingFraction: 0.76), value: page?.rawValue ?? current.mode.rawValue)
         .padding(.horizontal, 5)
         .padding(.vertical, compact ? 3 : 5)
         .background {
@@ -876,9 +1001,13 @@ struct PhoneDock: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            if let page { pageBody(page) } else { Color.clear.allowsHitTesting(false) }
-            bar
+            if let page {
+                pageBody(page).id(page)
+                    .transition(still ? AnyTransition.identity : AnyTransition.opacity.combined(with: .offset(y: 10)))
+            } else { Color.clear.allowsHitTesting(false) }
+            bar.zIndex(1)
         }
+        .animation(still ? nil : .easeOut(duration: 0.2), value: page)
         .overlay(alignment: .topTrailing) { if page == nil && state.mode != .search && showTransfer { transferButton } }
     }
 }

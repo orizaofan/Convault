@@ -1,7 +1,7 @@
 // Simulated shared project with a person and an agent named 林默.
 import assert from "node:assert/strict";
 import { chromium, webkit } from "playwright";
-import { mockApi, conversation, conversationResponses, prefix, list, message } from "./conversation-fixture.mjs";
+import { draftIs, mockApi, conversation, conversationResponses, prefix, list, message } from "./conversation-fixture.mjs";
 
 const base = process.env.BASE_URL ?? "http://localhost:56123";
 const button = (page, name) => page.getByRole("button", { name, exact: true });
@@ -79,7 +79,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402], [webkit, 320]]) 
     assert.equal(await button(p, "取消派单").count(), 0);
     await button(p, "发送").click();
     await button(p, "重试原消息").waitFor();
-    assert.equal(await input.inputValue(), "请复核");
+    await draftIs(p, "请复核");
     assert.equal(await p.locator(".quote-chip").count(), 2);
     assert.deepEqual(attempts[0].mention_user_ids, [2]);
     assert.deepEqual(attempts[0].mention_token_ids, []);

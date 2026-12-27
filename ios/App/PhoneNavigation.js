@@ -46,6 +46,131 @@
   }
   const chatCovered = () => modal() || !!document.querySelector('[data-phone-part=selection],.side-panel,.viewer,[data-message-editing]');
 
+  // The chat slides over the real list, so a drag can reveal it before the
+  // route changes. Only one page transition runs at a time. Anything unexpected
+  // falls back to the ordinary, immediate route change.
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+  const glide = 'cubic-bezier(.22,1,.36,1)';
+  let motion = null, returning = false;
+  const animated = layout => !reduceMotion.matches && layout.dataset.motion === 'full';
+  function startMotion(kind, c) {
+    endMotion();
+    const main = unique(c.layout, ':scope > main:not([hidden])');
+    if (!main) return null;
+    motion = {kind, main, layout:c.layout, sidebar:c.sidebar, hash:location.hash, width:innerWidth, animations:[], timer:0};
+    html.dataset.cvIphone = c.tasks.getAttribute('aria-pressed') === 'true' ? 'tasks' : 'chats';
+    html.dataset.cvNav = kind;
+    return motion;
+  }
+  function endMotion() {
+    if (!motion) return;
+    const {main, sidebar, animations, timer} = motion;
+    motion = null;
+    clearTimeout(timer);
+    animations.forEach(animation => animation.cancel());
+    main.style.removeProperty('translate');
+    sidebar.style.removeProperty('translate');
+    html.removeAttribute('data-cv-nav');
+    // sync() leaves the list styling alone while both pages are visible.
+    last = '';
+    schedule();
+  }
+  function place(x) {
+    motion.x = x;
+    motion.main.style.translate = x + 'px 0';
+    motion.sidebar.style.translate = (x / motion.width - 1) * 22 + '% 0';
+  }
+  function settle(x, duration, done) {
+    const current = motion;
+    const from = [current.main, current.sidebar].map(el => el.style.translate);
+    place(x);
+    if (!duration || !animated(current.layout)) return done();
+    current.animations = [current.main, current.sidebar].map((el, i) =>
+      el.animate([{translate:from[i]}, {translate:el.style.translate}], {duration, easing:glide}));
+    const finish = () => {
+      if (motion !== current || current.settled) return;
+      current.settled = true;
+      clearTimeout(current.timer);
+      done();
+    };
+    current.settled = false;
+    current.animations[0].onfinish = finish;
+    // Still finish the navigation if WebKit suspends the animation.
+    current.timer = setTimeout(finish, duration + 300);
+  }
+  function canReturn() {
+    return nativeBar && !disposed && chatLink?.isConnected && chatRoute === location.hash && !chatCovered() &&
+      chatTarget(controls()) === chatLink && window.getSelection()?.isCollapsed !== false;
+  }
+  function beginReturn() {
+    if (!canReturn()) return false;
+    const c = controls();
+    if (!startMotion('pop', c)) return false;
+    motion.link = chatLink;
+    const list = listFor(c.sidebar, 'chats');
+    const saved = positions.get(c.sidebar);
+    if (list && saved?.scope === c.state.scope) list.scrollTop = saved.top;
+    place(0);
+    return true;
+  }
+  function finishReturn(commit, speed = 0) {
+    const current = motion;
+    const left = commit ? current.width - current.x : current.x;
+    const duration = Math.max(160, Math.min(380, speed > 0 && commit ? left / speed * 2200 : 380 * Math.sqrt(left / current.width)));
+    if (!commit) return settle(0, duration, endMotion);
+    settle(current.width, duration, () => {
+      if (!current.link.isConnected || current.hash !== location.hash) return endMotion();
+      returning = true;
+      try { current.link.click(); } finally { returning = false; }
+      // Keep the chat off screen until React has mounted the list. If the page
+      // refuses to leave, bring the conversation back.
+      let tries = 0;
+      const wait = () => {
+        if (motion !== current) return;
+        if (!current.layout.isConnected || current.layout.dataset.phoneMain === 'list') endMotion();
+        else if (++tries < 40) current.timer = setTimeout(wait, 16);
+        else settle(0, 240, endMotion);
+      };
+      wait();
+    });
+  }
+  // Show the conversation arriving from the right. Mounting a long chat can take
+  // longer than the whole transition, so it only sets off once it has been painted.
+  function pushChat(c) {
+    if (!nativeBar || !animated(c.layout) || !startMotion('push', c)) return;
+    const current = motion;
+    place(current.width);
+    let tries = 0;
+    const wait = () => {
+      if (motion !== current) return;
+      if (current.layout.isConnected && current.layout.dataset.phoneMain === 'detail') {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (motion === current) settle(0, 380, endMotion);
+        }));
+      } else if (++tries < 40) current.timer = setTimeout(wait, 16);
+      else endMotion();
+    };
+    wait();
+  }
+  function returnTap(event) {
+    if (returning || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.('[data-phone-part=chat-back]');
+    if (!link || link !== chatLink) return;
+    // A second tap waits for the return already in progress.
+    if (motion?.kind !== 'pop') {
+      const layout = link.closest('[data-phone-layout]');
+      if (!layout || !animated(layout) || !beginReturn()) return;
+      finishReturn(true);
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+  function interruptMotion(event) {
+    if (!motion || (event.type === 'resize' && motion.width === innerWidth) ||
+        (event.type === 'visibilitychange' && !document.hidden)) return;
+    endMotion();
+  }
+
   // The server's regular message sheet remains the source of both permissions
   // and actions. Only decorate the matching sheet, never infer a command from
   // a message body or implement a write operation in the app.
@@ -655,7 +780,10 @@
     const link = event.target.closest?.('[data-phone-list=chats] a[href],[data-phone-part=search-all]');
     if (!link || !html.hasAttribute('data-cv-iphone')) return;
     const current = controls();
-    if (current && current.sidebar.contains(link)) savePosition(current.sidebar, current.state.scope);
+    if (!current?.sidebar.contains(link)) return;
+    savePosition(current.sidebar, current.state.scope);
+    if (link.matches('a[data-conversation-id]') && link.hash !== location.hash && !event.metaKey && !event.ctrlKey &&
+        !event.shiftKey && !event.altKey && current.state.mode === 'chats') pushChat(current);
   }
   function clearPosition(event) {
     if (event.target.matches?.('input[data-phone-action=filter]')) {
@@ -1141,7 +1269,8 @@
       if (controlsNow) html.dataset.cvUi = '1';
       else html.removeAttribute('data-cv-ui');
       html.toggleAttribute('data-cv-chat', !!state.chat);
-      if (['legacy','detail','settings'].includes(state.mode)) html.removeAttribute('data-cv-iphone');
+      if (state.mode === 'detail' && motion) { /* The list is still visible behind the moving page. */ }
+      else if (['legacy','detail','settings'].includes(state.mode)) html.removeAttribute('data-cv-iphone');
       else html.setAttribute('data-cv-iphone', state.mode);
       // First restore the compact header and dock padding, otherwise WebKit
       // clamps a near-end offset against a different scroll range.
@@ -1214,6 +1343,11 @@
   window.addEventListener('keydown', keydown, true);
   window.addEventListener('input', clearPosition, true);
   window.addEventListener('click', followLink, true);
+  const motionEvents = ['resize','visibilitychange'];
+  if (nativeBar) {
+    window.addEventListener('click', returnTap, true);
+    motionEvents.forEach(event => window.addEventListener(event, interruptMotion, true));
+  }
   if (nativeBar) window.addEventListener('click', tapBubble, true);
   const phoneEvents = {load:accountPicture, error:accountPicture, click:rememberFold, selectionchange:resetSelection,
     touchstart:beginTouch, touchmove:moveHold, touchend:endTouch, touchcancel:cancelTouch, blur:cancelTouch, resize:resizeTouch, visibilitychange:cancelTouch};
@@ -1260,6 +1394,21 @@
           !chatLink?.isConnected || chatRoute !== location.hash || chatCovered() ||
           chatTarget(controls()) !== chatLink || window.getSelection()?.isCollapsed === false) return false;
       chatLink.click();
+      return true;
+    },
+    // The native edge gesture reports the finger, the page follows it.
+    dragBack(phase, revision, x, speed, id) {
+      if (id !== documentID || revision !== chatRevision) return false;
+      if (phase === 'begin') return beginReturn();
+      if (phase === 'move') {
+        if (motion?.kind !== 'pop' || motion.timer) return false;
+        place(Math.min(motion.width, Math.max(0, x)));
+        return true;
+      }
+      const commit = phase === 'commit';
+      // Without a drag to finish, a recognized swipe is still a request to go back.
+      if (motion?.kind !== 'pop') return commit && this.chatBack(revision, id);
+      if (!motion.timer) finishReturn(commit && canReturn(), speed);
       return true;
     },
     settings(action, page, id) {
@@ -1343,7 +1492,10 @@
       html.style.setProperty('--cv-transfer-space', transfer ? '50px' : '0px');
     },
     dispose() {
+      endMotion();
       disposed = true;
+      window.removeEventListener('click', returnTap, true);
+      motionEvents.forEach(event => window.removeEventListener(event, interruptMotion, true));
       updateThread('');
       identity = null;
       cancelFold?.();
