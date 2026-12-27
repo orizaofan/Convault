@@ -279,6 +279,8 @@ export async function checkNavigation([source, styles, native = true]) {
       await until(() => !thread.lines.at(-1).clipped, 'restored message missed');
     }
     const menuOpen = async () => {
+      // Closing a sheet steps back in history a moment later; a menu opened before that is closed by it.
+      await until(() => !window.history.state?.cvLayer, 'previous sheet still in history');
       message.click();
       await until(() => one('.cv-bubble-grid') && !state.chatBack, 'message shortcuts');
       const grid = one('.cv-bubble-grid');
