@@ -70,23 +70,38 @@
     animations.forEach(animation => animation.cancel());
     main.style.removeProperty('translate');
     sidebar.style.removeProperty('translate');
+    html.style.removeProperty('--cv-nav-p');
     html.removeAttribute('data-cv-nav');
     // sync() leaves the list styling alone while both pages are visible.
     last = '';
     schedule();
   }
+  const shadeOpacity = p => (1 - p) * 0.12;
   function place(x) {
     motion.x = x;
+    const p = Math.max(0, Math.min(1, x / motion.width));
+    motion.p = p;
     motion.main.style.translate = x + 'px 0';
-    motion.sidebar.style.translate = (x / motion.width - 1) * 22 + '% 0';
+    motion.sidebar.style.translate = (p - 1) * 22 + '% 0';
+    html.style.setProperty('--cv-nav-p', p.toFixed(4));
   }
   function settle(x, duration, done) {
     const current = motion;
+    current.animations.forEach(animation => animation.cancel());
+    current.animations = [];
     const from = [current.main, current.sidebar].map(el => el.style.translate);
+    const fromShade = shadeOpacity(current.p ?? 0);
     place(x);
     if (!duration || !animated(current.layout)) return done();
+    const toShade = shadeOpacity(current.p);
     current.animations = [current.main, current.sidebar].map((el, i) =>
       el.animate([{translate:from[i]}, {translate:el.style.translate}], {duration, easing:glide}));
+    try {
+      current.animations.push(current.sidebar.animate(
+        [{opacity:fromShade}, {opacity:toShade}],
+        {duration, easing:glide, pseudoElement:'::after'}
+      ));
+    } catch (_) {}
     const finish = () => {
       if (motion !== current || current.settled) return;
       current.settled = true;
@@ -116,7 +131,7 @@
   function finishReturn(commit, speed = 0) {
     const current = motion;
     const left = commit ? current.width - current.x : current.x;
-    const duration = Math.max(160, Math.min(380, speed > 0 && commit ? left / speed * 2200 : 380 * Math.sqrt(left / current.width)));
+    const duration = Math.max(140, Math.min(320, speed > 0 && commit ? (left / speed) * 1000 : 320 * Math.sqrt(left / current.width)));
     if (!commit) return settle(0, duration, endMotion);
     settle(current.width, duration, () => {
       if (!current.link.isConnected || current.hash !== location.hash) return endMotion();

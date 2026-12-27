@@ -51,7 +51,7 @@ graph.task_groups.push({ group_id:'done', title:'整理版本记录', open:false
     status:'completed', phase:{code:'delivered'}}], links:[] });
 
 for (const [engine, width, reduce, mode, locale = 'zh-CN', colorScheme = 'light'] of [
-  [chromium, 1280, false, 'full'], [webkit, 1280, true, 'full'],
+  [chromium, 1280, false, 'full'], [chromium, 1280, false, 'off'], [webkit, 1280, true, 'full'],
   [webkit, 402, false, 'full'], [chromium, 402, false, 'off'], [chromium, 402, false, 'reduced'],
   [webkit, 320, false, 'full', 'en-US', 'dark'],
 ]) {
@@ -121,6 +121,44 @@ for (const [engine, width, reduce, mode, locale = 'zh-CN', colorScheme = 'light'
     const editor = page.locator('.composer-box textarea');
     await editor.fill('保留这份草稿');
     assert.equal(await page.locator('button.send').isEnabled(), true);
+    // Side panel entrance animation and decorative release transitions must obey both app and OS motion settings.
+    await page.locator('.header-actions .files-toggle').click();
+    const panel = page.locator('.side-panel.file-drawer');
+    await panel.waitFor();
+    const panelMotion = await panel.evaluate(el => {
+      const style = getComputedStyle(el);
+      return { animationName: style.animationName, transitionDuration: parseFloat(style.transitionDuration) || 0 };
+    });
+    assert.equal(panelMotion.animationName, slow ? 'cv-panel-in' : 'none');
+    if (mobile) {
+      assert.equal(panelMotion.transitionDuration > 0.01, slow);
+      // Direct finger dragging must still follow the finger when motion is reduced or off.
+      const dragged = await panel.evaluate(async el => {
+        // Measure with the panel fully open, then wait for the actual snap-back on cancellation.
+        const settled = () => Promise.all(el.getAnimations().map(a => a.finished));
+        await settled();
+        const target = el.querySelector('.panel-head') || el;
+        const emit = (type, x, count, elapsed) => {
+          const t = { identifier: 1, clientX: x, clientY: 120 };
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          Object.defineProperties(event, {
+            touches: { value: count ? [t] : [] }, changedTouches: { value: [t] }, timeStamp: { value: 1000 + elapsed },
+          });
+          target.dispatchEvent(event);
+        };
+        emit('touchstart', 12, 1, 0);
+        emit('touchmove', 92, 1, 50);
+        const midX = el.getBoundingClientRect().left;
+        emit('touchcancel', 92, 0, 75);
+        const leaked = el.hasAttribute('data-drag');
+        el.getBoundingClientRect(); // Flush the style change so getAnimations includes the return transition.
+        await settled();
+        return { midX, endX: el.getBoundingClientRect().left, leaked };
+      });
+      assert.ok(dragged.midX > 60 && Math.abs(dragged.endX) < 1 && !dragged.leaked, 'direct drag failed: ' + JSON.stringify(dragged));
+    }
+    await panel.locator('.panel-head button').click();
+    await panel.waitFor({ state: 'hidden' });
     if (!mobile) {
       const view = page.locator('.conv-view-switch');
       await aligned(view);
@@ -137,6 +175,64 @@ for (const [engine, width, reduce, mode, locale = 'zh-CN', colorScheme = 'light'
       await aligned(filter);
       await view.getByRole('button').first().click();
       await aligned(view);
+      assert.equal(await editor.inputValue(), '保留这份草稿');
+      // CommandPalette: cross-screen wrap snaps immediately into view, adjacent movement keeps spring in full motion.
+      await page.locator('.sidebar-tools .cmd-btn').click();
+      const palette = page.locator('.cmd-palette');
+      await palette.waitFor();
+      await page.locator('.cmd-list[data-spring-ready]').waitFor();
+      await palette.locator('.cmd-item-title', { hasText: conv.title }).waitFor();
+      assert.equal(await palette.evaluate(el => getComputedStyle(el).animationName), slow ? 'cmd-pop' : 'none');
+      const cmdCheck = await page.evaluate(async () => {
+        const input = document.querySelector('.cmd-input');
+        const list = document.querySelector('.cmd-list');
+        const pill = document.querySelector('.cmd-highlight');
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const press = key => input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        const measure = () => {
+          const active = list.querySelector('.cmd-item.active');
+          const lr = list.getBoundingClientRect();
+          const ar = active.getBoundingClientRect();
+          const pr = pill.getBoundingClientRect();
+          return {
+            id: active.id,
+            diffTop: pr.top - ar.top,
+            diffHeight: pr.height - ar.height,
+            inView: pr.top >= lr.top - 1 && pr.bottom <= lr.bottom + 1,
+            pillTop: pr.top,
+            activeTop: ar.top,
+          };
+        };
+        const count = list.querySelectorAll('.cmd-item').length;
+        press('ArrowUp');
+        await frame();
+        const wrapUp = measure();
+        press('ArrowDown');
+        await frame();
+        const wrapDown = measure();
+        press('ArrowDown');
+        await frame();
+        const adjMid = measure();
+        const deadline = performance.now() + 900;
+        let adjEnd = adjMid;
+        while (Math.abs(adjEnd.diffTop) >= 1 && performance.now() < deadline) {
+          await frame();
+          adjEnd = measure();
+        }
+        return { count, wrapUp, wrapDown, adjMid, adjEnd };
+      });
+      assert.ok(cmdCheck.count >= 10, 'palette should overflow for wrap check: ' + cmdCheck.count);
+      assert.equal(cmdCheck.wrapUp.id, 'cmd-opt-' + (cmdCheck.count - 1));
+      assert.ok(Math.abs(cmdCheck.wrapUp.diffTop) <= 1 && cmdCheck.wrapUp.inView, 'wrap up highlight lagged offscreen: ' + JSON.stringify(cmdCheck.wrapUp));
+      assert.equal(cmdCheck.wrapDown.id, 'cmd-opt-0');
+      assert.ok(Math.abs(cmdCheck.wrapDown.diffTop) <= 1 && cmdCheck.wrapDown.inView, 'wrap down highlight lagged: ' + JSON.stringify(cmdCheck.wrapDown));
+      assert.equal(cmdCheck.adjEnd.id, 'cmd-opt-1');
+      assert.ok(Math.abs(cmdCheck.adjEnd.diffTop) <= 1 && cmdCheck.adjEnd.inView, 'adjacent highlight did not settle: ' + JSON.stringify(cmdCheck.adjEnd));
+      if (slow && engine === chromium) {
+        assert.ok(Math.abs(cmdCheck.adjMid.diffTop) > 1, 'adjacent move lost spring transition: ' + JSON.stringify(cmdCheck.adjMid));
+      }
+      await page.keyboard.press('Escape');
+      await palette.waitFor({ state: 'hidden' });
       assert.equal(await editor.inputValue(), '保留这份草稿');
     }
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);

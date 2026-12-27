@@ -1,6 +1,7 @@
 import { useContinueTasks } from "./ContinueTasks";
-import { KeyboardEvent, useEffect, useRef, useState } from "react";
+import { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, Conversation, FileItem, getActiveSpaceId, spaceHash, UserRole, WorkSummary } from "../api";
+import { prefersFullMotion, Spring, SPRING_PRESETS } from "../spring";
 import { formatBytes, listTime } from "../format";
 import { AgentAvatar } from "./Agent";
 import Icon, { IconName } from "./Icon";
@@ -52,6 +53,12 @@ export default function CommandPalette({
   const input = useRef<HTMLInputElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const highlight = useRef<HTMLDivElement>(null);
+  const ySpring = useRef(new Spring(0, SPRING_PRESETS.pill.stiffness, SPRING_PRESETS.pill.damping, SPRING_PRESETS.pill.mass));
+  const hSpring = useRef(new Spring(0, SPRING_PRESETS.pill.stiffness, SPRING_PRESETS.pill.damping, SPRING_PRESETS.pill.mass));
+  const placed = useRef(false);
+  const prevIndex = useRef(-1);
+  const raf = useRef(0);
   const composing = useRef(false);
   const navigated = useRef(false);
 
@@ -186,9 +193,82 @@ export default function CommandPalette({
   ].sort((a, b) => GROUPS.indexOf(a.group) - GROUPS.indexOf(b.group));
   const current = Math.min(sel, items.length - 1);
 
-  useEffect(() => {
-    list.current?.querySelector(`#cmd-opt-${current}`)?.scrollIntoView({ block: "nearest" });
-  }, [current]);
+  useLayoutEffect(() => {
+    const container = list.current;
+    const pill = highlight.current;
+    if (!container || !pill) return;
+    const active = container.querySelector<HTMLElement>(`#cmd-opt-${current}`);
+    if (!active) {
+      pill.style.opacity = "0";
+      container.removeAttribute("data-spring-ready");
+      placed.current = false;
+      prevIndex.current = -1;
+      return;
+    }
+    const previous = prevIndex.current;
+    prevIndex.current = current;
+    if (previous !== current) active.scrollIntoView({ block: "nearest" });
+    let top = 0;
+    let node: HTMLElement | null = active;
+    while (node && node !== container) {
+      top += node.offsetTop;
+      node = node.offsetParent as HTMLElement | null;
+    }
+    const height = active.offsetHeight;
+    if (!height) return;
+    container.setAttribute("data-spring-ready", "");
+    pill.style.opacity = "1";
+    const ys = ySpring.current;
+    const hs = hSpring.current;
+    const animate = prefersFullMotion();
+    const viewTop = container.scrollTop;
+    const viewBottom = viewTop + container.clientHeight;
+    const offScreen = ys.value + hs.value <= viewTop || ys.value >= viewBottom;
+    const longJump = container.clientHeight > 0 && Math.abs(top - ys.value) >= container.clientHeight * 0.85;
+    const wrapped = previous >= 0 && items.length > 2 &&
+      ((previous === 0 && current === items.length - 1) ||
+        (previous === items.length - 1 && current === 0));
+    if (!placed.current || !animate || offScreen || longJump || wrapped) {
+      placed.current = true;
+      if (raf.current) {
+        cancelAnimationFrame(raf.current);
+        raf.current = 0;
+      }
+      ys.snap(top);
+      hs.snap(height);
+      pill.style.transform = `translate3d(0, ${top}px, 0)`;
+      pill.style.height = `${height}px`;
+      return;
+    }
+    ys.set(top);
+    hs.set(height);
+    if (raf.current) cancelAnimationFrame(raf.current);
+    let lastTime = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min((now - lastTime) / 1000, 0.05);
+      lastTime = now;
+      const y = ys.step(dt);
+      const h = hs.step(dt);
+      pill.style.transform = `translate3d(0, ${y.toFixed(2)}px, 0)`;
+      pill.style.height = `${Math.max(1, h).toFixed(2)}px`;
+      if (ys.atRest() && hs.atRest()) {
+        ys.snap(ys.target);
+        hs.snap(hs.target);
+        pill.style.transform = `translate3d(0, ${ys.target}px, 0)`;
+        pill.style.height = `${hs.target}px`;
+        raf.current = 0;
+      } else {
+        raf.current = requestAnimationFrame(tick);
+      }
+    };
+    raf.current = requestAnimationFrame(tick);
+    return () => {
+      if (raf.current) {
+        cancelAnimationFrame(raf.current);
+        raf.current = 0;
+      }
+    };
+  }, [current, items.length, query]);
 
   function open(it: Item) {
     navigated.current = true;
@@ -250,6 +330,7 @@ export default function CommandPalette({
           </button>
         </div>
         <div className="cmd-list" id="cmd-list" ref={list} role="listbox" aria-label={tr("跳转目标")}>
+          <div ref={highlight} className="cmd-highlight" aria-hidden="true" />
           {GROUPS.map((g) => {
             const inGroup = items.map((it, i) => [it, i] as const).filter(([it]) => it.group === g);
             if (!inGroup.length) return null;

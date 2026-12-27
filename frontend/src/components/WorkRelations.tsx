@@ -28,7 +28,7 @@ export default function WorkRelations({ id, cid, items, editable, onChanged, onL
       {r.kind === "review" && r.stale && r.current_result_id && <button className="btn small" disabled={busy} onClick={() => void run(() => put(r.source_work_item_id, "review", r.current_result_id))}>{tr("采用最新结果")}</button>}
       <button className="btn small" disabled={busy} onClick={() => void run(() => api("DELETE", `/api/work-items/${id}/links/${r.id}`))}>{tr("移除关联")}</button>
     </>}</div>)}
-    {editable && <form className="org-row" onSubmit={e => { e.preventDefault(); void run(() => put(source, kind, candidates.find(w => w.work_item_id === source)?.latest_result_message_id)); }}>
+    {editable && <form className="org-row" data-panel-editing={source ? "true" : undefined} onSubmit={e => { e.preventDefault(); void run(() => put(source, kind, candidates.find(w => w.work_item_id === source)?.latest_result_message_id)); }}>
       <label className="field"><span>{tr("关联方式")}</span><select value={kind} onChange={e => { setKind(e.target.value); setSource(""); }}><option value="depends_on">{tr("依赖")}</option><option value="review">{tr("评审")}</option></select></label>
       <label className="field"><span>{tr("同一会话的任务")}</span><select value={source} onChange={e => setSource(e.target.value)} required><option value="">{tr("请选择")}</option>{candidates.filter(w => kind !== "review" || w.latest_result_message_id).map(w => <option key={w.work_item_id} value={w.work_item_id}>{w.title}</option>)}</select></label>
       <button className="btn small" disabled={busy || !source}>{tr("添加关联")}</button>

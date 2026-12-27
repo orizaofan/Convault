@@ -57,6 +57,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
     // At most one move is in flight, so a busy page never queues stale positions.
     private var edgeSending = false
     private var edgeNext: CGFloat?
+    private var edgeTicked = false
     // The settings page that moved aside and is waiting for its route to change.
     private var leaving: EdgeRoute?
     // The web view's own background while its page is moved aside.
@@ -161,6 +162,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         edgePage = nil
         edgeNext = nil
         edgeSending = false
+        edgeTicked = false
         leaving = nil
         slide(0)
         workspace?.web.allowsBackForwardNavigationGestures = true
@@ -437,16 +439,18 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
     // Use exactly the visible back button, even for deep links.
     func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         guard gesture === edge, let web = workspace?.web else { return false }
-        guard touch.location(in: web).x <= 24 else { return false }
+        // Generous 36pt edge zone makes one-handed swipe-back effortless even with cases.
+        guard touch.location(in: web).x <= 36 else { return false }
         edgeOrigin = touch.location(in: web)
         edgePage = workspace?.phone.edgeRoute
+        edgeTicked = false
         return true
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
         guard gesture === edge, let web = workspace?.web else { return false }
         let move = edge.translation(in: web)
-        return move.x > 0 && move.x > abs(move.y) * 1.5
+        return move.x > 0 && move.x > abs(move.y) * 1.2
     }
 
     func gestureRecognizer(_ gesture: UIGestureRecognizer,
@@ -516,7 +520,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         }
         leaving = page
         let left = max(0, width - view.transform.tx)
-        let time = UIAccessibility.isReduceMotionEnabled ? 0 : min(0.28, max(0.12, left / max(speed, 900)))
+        let time = UIAccessibility.isReduceMotionEnabled ? 0 : min(0.26, max(0.12, left / max(speed, 950)))
         UIView.animate(withDuration: time, delay: 0, options: [.curveEaseOut]) {
             view.transform = CGAffineTransform(translationX: width, y: 0)
         } completion: { [weak self] _ in
@@ -533,10 +537,17 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
     @objc private func handleEdge(_ gesture: UIPanGestureRecognizer) {
         guard let workspace = ready else { return }
         let x = max(0, gesture.location(in: workspace.web).x - edgeOrigin.x)
+        let threshold = min(92, workspace.web.bounds.width * 0.22)
         switch gesture.state {
         case .began, .changed:
             guard let page = edgePage else { return }
             guard page == workspace.phone.edgeRoute, leaving == nil else { cancelEdge(); return }
+            if !edgeTicked, x >= threshold {
+                edgeTicked = true
+                feedback.selectionChanged()
+            } else if edgeTicked, x < threshold * 0.72 {
+                edgeTicked = false
+            }
             switch page {
             case .settings:
                 slide(x)
@@ -547,15 +558,16 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         case .ended:
             // Translation can reset to zero at .began, including the entire
             // displacement of a fast swipe. Measure from touch-down instead.
+            // Once locked horizontally by ShouldBegin, tolerate natural thumb arc drift on release.
             let end = gesture.location(in: workspace.web)
             let dx = end.x - edgeOrigin.x
             let speed = gesture.velocity(in: workspace.web).x
             guard let page = edgePage, page == workspace.phone.edgeRoute,
-                  dx > abs(end.y - edgeOrigin.y) * 1.5, speed > -100,
-                  dx > min(100, workspace.web.bounds.width * 0.24) ||
-                    (dx > 32 && speed > 600) else { cancelEdge(); return }
+                  speed > -260,
+                  dx > threshold || (dx > 28 && speed > 360) else { cancelEdge(); return }
             edgePage = nil
             edgeNext = nil
+            edgeTicked = false
             switch page {
             case .settings: finishSettings(page, commit: true, speed: speed)
             case .chat(let revision): dragChat("commit", revision, x: x, speed: speed)
@@ -569,6 +581,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         guard let page = edgePage else { return }
         edgePage = nil
         edgeNext = nil
+        edgeTicked = false
         switch page {
         case .settings: finishSettings(page, commit: false, speed: 0)
         case .chat(let revision): dragChat("cancel", revision, x: 0)

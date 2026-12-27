@@ -1507,7 +1507,14 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
   }, [selected, creating, listState]);
   const title = draft ? tr("新建任务") : selected ? tr("任务") : tr("任务");
   return (
-    <ConversationPanel onSwipeClose={draft || selected ? undefined : onClose} className="work-panel" phonePart="tasks" label={tr("任务")} notice={locateAlert}>
+    <ConversationPanel
+      onSwipeClose={draft || selected ? undefined : onClose}
+      onEdgeBack={!draft && selected ? () => onSelect(null) : undefined}
+      className="work-panel"
+      phonePart="tasks"
+      label={tr("任务")}
+      notice={locateAlert}
+    >
       <div className="panel-head">
         {(selected || draft) && (
           <button ref={back} className="icon-btn" onClick={() => (draft ? onBackFromCreate() : onSelect(null))} aria-label={tr("返回任务列表")}>

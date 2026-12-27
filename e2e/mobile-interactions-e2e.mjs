@@ -48,10 +48,20 @@ for (const [engine,type] of Object.entries({chromium,webkit})) {
   const msg=page.locator('[data-msg-id="msg_mobile"]');
   const action=msg.locator('.msg-actions');
   const state=()=>action.evaluate(e=>({opacity:getComputedStyle(e).opacity,pointer:getComputedStyle(e).pointerEvents,open:e.closest('.msg').classList.contains('actions-open'),focus:document.activeElement?.outerHTML.slice(0,150)}));
-  const initial=await state();
-  await msg.locator('.msg-text').tap({position:{x:4,y:20}});await page.waitForTimeout(200);const first=await state();
-  await msg.locator('.msg-text').tap({position:{x:4,y:20}});await page.waitForTimeout(200);const second=await state();
-  await page.getByLabel('消息内容').click();await page.waitForTimeout(200);const outside=await state();
+  // WebKit can expose a partially faded toolbar during the initial render.
+  // Wait for the actual transition, then check the same opacity endpoints.
+  const settled=async()=>{
+   await action.evaluate(async el=>{
+    await new Promise(resolve=>requestAnimationFrame(resolve));
+    await Promise.all(el.getAnimations().filter(a=>a.transitionProperty==='opacity').map(a=>a.finished.catch(()=>{})));
+   });
+   return state();
+  };
+  const initial=await settled();
+  assert.equal(initial.pointer,'none');
+  await msg.locator('.msg-text').tap({position:{x:4,y:20}});const first=await settled();
+  await msg.locator('.msg-text').tap({position:{x:4,y:20}});const second=await settled();
+  await page.getByLabel('消息内容').click();const outside=await settled();
   results.push({engine,scenario:'tap actions',initial,first,second,outside});
   assert.equal(initial.opacity,'0');
   assert.equal(first.opacity,'1');
@@ -63,17 +73,14 @@ for (const [engine,type] of Object.entries({chromium,webkit})) {
     text.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,composed:true}));
     text.dispatchEvent(new MouseEvent('click',{bubbles:true,composed:true}));
    });
-   await page.waitForTimeout(200);
-   assert.equal((await state()).opacity,i===0?'1':'0','Text-node pointer targets must toggle like element targets');
+   assert.equal((await settled()).opacity,i===0?'1':'0','Text-node pointer targets must toggle like element targets');
   }
 
   await msg.evaluate(el=>el.focus());
   // WebKit uses Option+Tab to include buttons in keyboard navigation.
   for(let i=0;i<12 && !await action.evaluate(el=>el.contains(document.activeElement));i++) await page.keyboard.press(engine==='webkit' ? 'Alt+Tab' : 'Tab');
-  await page.waitForTimeout(200);
-
   assert.equal(await action.evaluate(el=>el.contains(document.activeElement)),true,'Keyboard can reach message actions');
-  assert.equal((await state()).opacity,'1','Keyboard actions remain visible');
+  assert.equal((await settled()).opacity,'1','Keyboard actions remain visible');
   await page.getByLabel('消息内容').click();
   const hashes=[];
   for(const color of ['red','blue','blue']) {

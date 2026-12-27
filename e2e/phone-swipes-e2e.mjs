@@ -15,6 +15,21 @@ const images = ['street', 'office'].map(name => ({
   ...file, id: name, original_name: name + '.png', detected_mime: 'image/png', mime: 'image/png',
   preview: 'image', previewable_image: true, text_preview: false, kind: 'image', image_width: 32, image_height: 32,
 }));
+const swipeWork = {
+  work_item_id: 'wi_swipe_1', conversation_id: conv.id, conversation_title: conv.title,
+  title: '核对片尾字幕', created_at: message.created_at, updated_at: message.created_at,
+  status: 'completed', phase: { code: 'delivered', new_result: false },
+  executor: { name: '剪辑助手', token_id: 'tok_edit' },
+};
+const swipeWorkResult = {
+  kind: 'result', seq: 2, message_id: 'note-1', round: 1, text: '字幕已核对完成。',
+  created_at: message.created_at, by: { kind: 'token', token_name: '剪辑助手' },
+};
+const swipeWorkOverview = {
+  work_item: swipeWork, materials: [], questions: [], open_question: null,
+  results: [swipeWorkResult], latest_result: swipeWorkResult,
+  instructions: [], runs: [], not_yet_incorporated_seqs: [], next_actions: [], relationships: [],
+};
 const routes = {
   ...conversationResponses(conv, rows, images),
   '/api/conversations': list([conv, { ...conv, id: 'second', title: '拍摄安排' }]),
@@ -42,10 +57,10 @@ async function checkSwipes() {
     for (let i = 0; i < 80 && !test(); ++i) await frame();
     check(test(), name);
   }
-  async function swipe(selector, dx, dy = 0, mode = '') {
+  async function swipe(selector, dx, dy = 0, mode = '', startX) {
     const el = one(selector);
     check(el, selector);
-    const x = mode === 'edge' ? 12 : mode === 'far-edge' ? innerWidth - 14 : innerWidth / 2;
+    const x = startX ?? (mode === 'edge' ? 12 : mode === 'far-edge' ? innerWidth - 14 : innerWidth / 2);
     function emit(type, px, py, count, elapsed) {
       const t = { identifier: 1, clientX: x + px, clientY: 80 + py };
       const event = new Event(type, { bubbles: true, cancelable: true });
@@ -58,8 +73,12 @@ async function checkSwipes() {
     }
     emit('touchstart', 0, 0, 1, 0);
     const blocked = emit('touchmove', dx, dy, 1, mode === 'hold' ? 510 : 50);
-    if (mode === 'scroll') check(!blocked, 'scroll / native action was intercepted');
-    if (mode === 'commit') check(el.closest('[data-drag="ready"]'), 'missing release cue');
+    const dragged = [...document.querySelectorAll('[data-drag]')];
+    if (mode === 'scroll') check(!blocked && !dragged.length, 'scroll / native action was intercepted');
+    if (mode === 'commit') check(el.closest('[data-drag="ready"]') && dragged.length === 1, 'missing or competing release cue');
+    if (mode === 'commit' && el.closest('.side-panel') && !el.closest('.viewer')) {
+      check(dragged[0].dataset.dragAxis === (dx ? 'x' : 'y'), 'panel moved on the wrong axis');
+    }
     if (mode === 'multi') emit('touchstart', dx, dy, 2, 65);
     if (mode === 'resize') window.dispatchEvent(new Event('resize'));
     if (mode === 'cancel') emit('touchcancel', dx, dy, 0, 75);
@@ -116,6 +135,32 @@ async function checkSwipes() {
   await until(() => at('street'), 'previous preview');
   one('.viewer-bar > button:last-child').click();
   await until(() => !one('.viewer') && !history.state?.cvLayer, 'preview dismissal');
+  // Reopen from the file drawer: >38 px switches image exclusively; <=38 px (including 28–38 px) closes only the viewer.
+  one('.file-thumb').click();
+  await until(() => at('street'), 'reopen preview from drawer');
+  await swipe(picture, -87, 1, 'commit');
+  await until(() => at('office'), 'second preview for edge boundary');
+  await swipe(picture, 104, 0, 'commit', 39);
+  await until(() => one('.viewer') && at('street'), '39px swipe must switch image without closing viewer');
+  await swipe(picture, -87, 1, 'commit');
+  await until(() => at('office'), 'return to second preview');
+  one('.viewer-zoom button:last-child').click();
+  await frame();
+  await swipe(picture, 110, 0, 'scroll', 12);
+  await swipe(picture, 110, 0, 'scroll', 32);
+  check(one('.viewer') && at('office'), 'zoomed left-edge swipe closed preview');
+  one('.viewer-zoom button:nth-child(2)').click();
+  await frame();
+  await swipe(picture, 104, 0, 'cancel', 38);
+  check(one('.viewer') && at('office'), 'cancelling at 38px changed image');
+  await swipe(picture, 104, 0, 'commit', 32);
+  await until(() => !one('.viewer') && !history.state?.cvLayer, '32px edge swipe did not close preview exclusively');
+  check(one('.file-drawer .file-thumb'), '32px preview close also closed file drawer');
+  one('.file-thumb').click();
+  await until(() => at('street'), 'reopen preview for last edge pixel');
+  await swipe(picture, 110, 0, 'commit', 38);
+  await until(() => !one('.viewer') && !history.state?.cvLayer, '12px left-edge swipe over drawer did not close preview');
+  check(one('.file-drawer .file-thumb'), 'left-edge preview close also closed file drawer');
   await swipe('.file-drawer .panel-head', 0, 105, 'commit');
   check(!one('.file-drawer') && location.hash.endsWith('/c/conv_mobile'), 'close and clear file route');
 
@@ -198,12 +243,47 @@ async function checkSwipes() {
   if (addSchedule) {
     addSchedule.click();
     await until(() => one('.schedule-form'), 'schedule editor');
-    await swipe('.work-panel .panel-head', 0, 105, 'scroll');
-    check(one('.schedule-form'), 'discarded schedule editor');
-    [...one('.schedule-form').querySelectorAll('button')].find(b => b.textContent.includes('取消')).click();
+    const titleInput = one('.schedule-form input');
+    const instrInput = one('.schedule-form textarea');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(titleInput, '每日巡检');
+    titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(instrInput, '汇总今日进度');
+    instrInput.dispatchEvent(new Event('input', { bubbles: true }));
     await frame();
+    await swipe('.work-panel .panel-head', 0, 105, 'scroll');
+    await swipe('.work-panel .panel-head', 112, 0, 'scroll', 12);
+    await swipe('.work-panel .panel-body', 112, 0, 'scroll', 12);
+    await swipe('.schedule-form label span', 112, 0, 'scroll', 12);
+    check(one('.schedule-form') && titleInput.value === '每日巡检' && instrInput.value === '汇总今日进度', 'discarded schedule editor');
+    [...one('.schedule-form').querySelectorAll('button')].find(b => b.textContent.includes('取消')).click();
+    await until(() => !one('.schedule-form'), 'close schedule editor');
   }
-  await swipe('.work-panel .panel-head', 0, 108);
+  one('.work-panel .work-row').click();
+  await until(() => one('.work-panel .work-detail'), 'task detail');
+  check(!one('.work-panel[data-pull-close]'), 'task detail must not enable pull-down');
+  await swipe('.work-panel .panel-head', 0, 105, 'scroll');
+  check(one('.work-panel .work-detail'), 'pull-down closed task detail');
+  one('.work-detail .work-cta button').click();
+  await until(() => one('.work-actions textarea'), 'detail compose');
+  const detailInput = one('.work-actions textarea');
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(detailInput, '补充要求草稿');
+  detailInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await frame();
+  await swipe('.work-panel .panel-head', 112, 0, 'scroll', 12);
+  await swipe('.work-panel .work-detail', 112, 0, 'scroll', 12);
+  check(one('.work-actions textarea')?.value === '补充要求草稿', 'left-edge swipe discarded detail draft');
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(detailInput, '');
+  detailInput.dispatchEvent(new Event('input', { bubbles: true }));
+  await frame();
+  [...one('.work-actions').querySelectorAll('button')].find(b => b.textContent.includes('收起')).click();
+  await until(() => !one('.work-actions'), 'collapse detail compose');
+  await swipe('.work-panel .work-detail', 112, 0, 'commit', 12);
+  await until(() => !one('.work-panel .work-detail') && one('.work-panel .work-row'), 'detail left-edge swipe did not return to task list');
+  await swipe('.work-panel .panel-head', 112, 0, 'commit', 32);
+  await until(() => !one('.work-panel'), 'second left-edge swipe did not close task list');
+  one('.header-actions .work-toggle').click();
+  await until(() => one('.work-panel .panel-head'), 'reopen task list');
+  await swipe('.work-panel .panel-head', 0, 108, 'commit', 32);
   check(!one('.work-panel'), 'task panel dismissal');
   one('.header-actions [aria-haspopup="menu"]').click();
   await until(() => one('.menu-grip'), 'action sheet');
@@ -234,7 +314,13 @@ for (const engine of [webkit, chromium]) {
         page.on('pageerror', e => errors.push(e.message));
         try {
           const fixture = draft ? draftRoutes() : revisions ? revisionRoutes() : routes;
-          await mockApi(page, mode === 'web' ? { ...fixture, [prefix]: { ...conv, can_check_correction: true } } : fixture);
+          await mockApi(page, mode === 'web' ? {
+            ...fixture,
+            [prefix]: { ...conv, can_check_correction: true },
+            [prefix + '/work-items']: list([swipeWork]),
+            ['/api/work-items/' + swipeWork.work_item_id]: swipeWorkOverview,
+            ['/api/work-items/' + swipeWork.work_item_id + '/traces']: list([]),
+          } : fixture);
           await page.route('**/api/**', r => {
             const request = r.request();
             const { pathname } = new URL(request.url());

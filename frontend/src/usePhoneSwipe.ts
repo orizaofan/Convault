@@ -5,10 +5,14 @@ type Swipe = {
   direction: "left" | "right" | "down" | "horizontal";
   threshold: number;
   travel: number;
-  accept?: (origin: Element) => boolean;
+  edge?: "left";
+  accept?: (origin: Element, x: number) => boolean;
   commit: (sign: number) => void;
 };
 
+const EDGE_ZONE = 28;
+export const LEFT_EDGE = 38;
+const claimedTouches = new WeakSet<Event>();
 const selected = () => !!window.getSelection()?.toString();
 
 // Only a single, active contact installs listeners. No document-wide scroll
@@ -16,7 +20,7 @@ const selected = () => !!window.getSelection()?.toString();
 export function usePhoneSwipe(key: string, options: Swipe | null) {
   const cancel = useRef<(() => void) | null>(null);
   const enabled = options !== null;
-  useLayoutEffect(() => () => cancel.current?.(), [key, enabled, options?.direction]);
+  useLayoutEffect(() => () => cancel.current?.(), [key, enabled, options?.direction, options?.edge]);
 
   if (!options) return undefined;
   const swipe = options;
@@ -27,7 +31,13 @@ export function usePhoneSwipe(key: string, options: Swipe | null) {
     const origin = event.target;
     if (!(origin instanceof Element) || !root.contains(origin)) return; // portals own their gestures
     const { clientX: x, clientY: y, identifier } = event.touches[0];
-    if (x < 28 || x > window.innerWidth - 28 || (swipe.accept && !swipe.accept(origin))) return;
+    if (swipe.edge === "left") {
+      if (x > LEFT_EDGE) return;
+    } else if (x < EDGE_ZONE || x > window.innerWidth - EDGE_ZONE) {
+      return;
+    }
+    if (swipe.accept && !swipe.accept(origin, x)) return;
+    const startEvent = event.nativeEvent;
 
     const vertical = swipe.direction === "down";
     const started = event.timeStamp;
@@ -50,26 +60,33 @@ export function usePhoneSwipe(key: string, options: Swipe | null) {
       window.removeEventListener("resize", resized);
       window.removeEventListener("hashchange", stop);
       document.removeEventListener("visibilitychange", stop);
-      delete root.dataset.drag;
-      root.style.removeProperty("--drag");
-      root.style.removeProperty("--drag-y");
+      if (locked) {
+        delete root.dataset.drag;
+        delete root.dataset.dragAxis;
+        root.style.removeProperty("--drag");
+        root.style.removeProperty("--drag-y");
+      }
       cancel.current = null;
     };
     const another = (e: TouchEvent) => { if (e.touches.length > 1) stop(); };
+    const ratio = swipe.edge === "left" ? 1.2 : 1.6;
     const track = (t: Touch, time: number) => {
       if (viewportZoomed() || selected() || t.identifier !== identifier) return false;
       const dx = t.clientX - x, dy = t.clientY - y;
       const delta = vertical ? dy : dx;
       const cross = Math.abs(vertical ? dx : dy);
       if (!locked) {
+        if (claimedTouches.has(startEvent)) return false;
         if (time - started > 350) return false; // long press / text selection
         if (Math.max(cross, Math.abs(delta)) < 10) return true;
-        if (Math.abs(delta) < 1.6 * cross) return false;
+        if (Math.abs(delta) < ratio * cross) return false;
         if (swipe.direction !== "horizontal" && (swipe.direction === "left" ? delta > 0 : delta < 0)) return false;
+        claimedTouches.add(startEvent);
         locked = true;
+        root.dataset.dragAxis = vertical ? "y" : "x";
         root.style.setProperty("--drag-y", Math.round(y - root.getBoundingClientRect().top) + "px");
       }
-      if (cross > Math.max(32, Math.abs(delta) * 0.85)) return false;
+      if (swipe.edge !== "left" && cross > Math.max(32, Math.abs(delta) * 0.85)) return false;
       signed = swipe.direction === "horizontal" ? delta :
         swipe.direction === "left" ? Math.min(delta, 0) : Math.max(delta, 0);
       return true;

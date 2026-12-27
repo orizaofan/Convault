@@ -1,32 +1,39 @@
-/* One warm voice for the reader, open text for everyone else, and one raised card for the thing that
+/* One clean elevated bubble for the reader, open text for everyone else, and one raised card for the thing that
    needs an answer. Loaded last; layout and touch rules stay where they were. */
 :root {
-  --you: #ffeadd;
-  --you-text: #35190c;
+  --you: #f1f3f6;
+  --you-text: #111318;
+  --you-line: rgba(15, 23, 42, 0.06);
+  --you-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   --ember: #c2440c; /* the brand mark's orange: 5.0:1 under white text */
   --ember-hover: #a83909;
   --ember-text: #b23c08;
   --ember-line: rgba(194, 68, 12, 0.24);
   --ember-glow: rgba(194, 68, 12, 0.1);
-  --lift: 0 1px 2px rgba(53, 25, 12, 0.04), 0 8px 28px rgba(53, 25, 12, 0.07);
+  --lift: 0 1px 2px rgba(15, 23, 42, 0.035), 0 10px 28px -8px rgba(15, 23, 42, 0.075);
   --spring: cubic-bezier(.22, 1.23, .36, 1);
+  --spring-snappy: cubic-bezier(.2, 1.15, .32, 1);
 }
 :root[data-theme="dark"] {
-  --you: #42261a;
-  --you-text: #ffe9dc;
+  --you: #23242a;
+  --you-text: #f4f4f6;
+  --you-line: rgba(255, 255, 255, 0.075);
+  --you-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
   --ember-text: #ff9f6e;
   --ember-line: rgba(255, 143, 92, 0.32);
   --ember-glow: rgba(255, 143, 92, 0.13);
-  --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+  --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px -6px rgba(0, 0, 0, 0.42);
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --you: #42261a;
-    --you-text: #ffe9dc;
+    --you: #23242a;
+    --you-text: #f4f4f6;
+    --you-line: rgba(255, 255, 255, 0.075);
+    --you-shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
     --ember-text: #ff9f6e;
     --ember-line: rgba(255, 143, 92, 0.32);
     --ember-glow: rgba(255, 143, 92, 0.13);
-    --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 28px rgba(0, 0, 0, 0.34);
+    --lift: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px -6px rgba(0, 0, 0, 0.42);
   }
 }
 
@@ -44,11 +51,22 @@
   background: linear-gradient(var(--canvas), transparent);
 }
 
-/* Your words carry the colour. */
+/* Your words sit in a crisp neutral elevated bubble; brand ember is reserved strictly for items waiting on you. */
 .conversation .msg.outgoing { --bubble-out: var(--you); --bubble-out-text: var(--you-text); }
-.conversation .msg.outgoing .bubble { border-radius: 20px; }
+.conversation .msg.outgoing .bubble {
+  border-radius: 20px;
+  box-shadow: inset 0 0 0 1px var(--you-line), var(--you-shadow);
+}
+.conversation .msg.outgoing .bubble.editing { box-shadow: var(--raised); }
 .conversation .msg.outgoing.grouped .bubble { border-bottom-right-radius: 6px; }
 .conversation .msg.outgoing.continued .bubble { border-top-right-radius: 6px; }
+.conversation .msg.outgoing .msg-quote-item {
+  border-left-color: var(--line-strong);
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+.conversation .msg.outgoing .msg-quote-item:hover {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
 
 /* Agents write on the page itself, aligned under their name. */
 .conversation .msg { margin-bottom: 26px; }
@@ -129,7 +147,7 @@
 .task-section-head > button:hover { background: var(--hover); }
 .task-section-head > button > svg { color: var(--muted); }
 .task-section-head > button[aria-expanded="false"] > svg { transform: rotate(-90deg); }
-.task-section-count { font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; }
+.task-section-count { font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; line-height: 1; }
 :is([data-section="needs_you"], [data-section="approvals"]) > .task-section-head > button { color: var(--ember-text); }
 .return-list { overflow: visible; border-radius: 0; background: none; box-shadow: none; }
 .return-list .conv-item + .conv-item, .return-list .answer-task + .answer-task { border-top: 0; }
@@ -154,18 +172,18 @@
   justify-content: center;
   width: 20px;
   height: 20px;
-  margin: 1px 0 0;
+  margin: 0;
   border-radius: 50%;
   box-shadow: inset 0 0 0 1.75px currentColor;
 }
 .work-item-row .task-orbit { width: 12px; height: 12px; }
 .work-item-row .task-progress[data-symbol="hollow"] > .task-orbit { visibility: hidden; }
-.conv-item.work-item-row .conv-title { grid-area: 1 / 2 / auto / 4; margin-inline-start: 12px; font-weight: 600; line-height: 22px; }
-.conv-item.work-item-row .conv-time { grid-area: 1 / 4; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 10px; line-height: 22px; align-self: start; }
-.row-unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.conv-item.work-item-row .work-row-excerpt { grid-area: 2 / 2 / auto / 5; margin: 2px 0 0 12px; color: var(--text-2); }
-.conv-item.work-item-row > .character { grid-area: 3 / 2; width: 20px; height: 20px; margin: 6px 0 0 12px; }
-.conv-item.work-item-row .conv-sub { grid-area: 3 / 3 / auto / 5; margin: 6px 0 0 7px; color: var(--muted); }
+.conv-item.work-item-row .conv-title { grid-area: 1 / 2 / auto / 4; margin-inline-start: 12px; font-weight: 600; line-height: 20px; }
+.conv-item.work-item-row .conv-time { grid-area: 1 / 4; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 10px; line-height: 20px; align-self: start; }
+.row-unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
+.conv-item.work-item-row .work-row-excerpt { grid-area: 2 / 2 / auto / 5; margin: 3px 0 0 12px; color: var(--text-2); }
+.conv-item.work-item-row > .character { grid-area: 3 / 2; width: 20px; height: 20px; margin: 5px 0 0 12px; align-self: center; }
+.conv-item.work-item-row .conv-sub { grid-area: 3 / 3 / auto / 5; margin: 5px 0 0 7px; line-height: 20px; color: var(--muted); }
 .conv-item.work-item-row:not(:has(> .character)) .conv-sub { grid-column-start: 2; margin-inline-start: 12px; }
 /* The line runs from under the ring to the middle of the last row. */
 .work-item-row:has(.task-progress)::before {
@@ -205,7 +223,7 @@
 
 .help-nav-toggle { display: none; }
 
-/* The composer floats, and its button lights up once there is something to send. */
+/* The composer floats cleanly; its primary action stays crisp monochrome so brand ember exclusively signals items awaiting you. */
 .conversation .composer-box {
   border-color: transparent;
   background: var(--surface);
@@ -214,10 +232,10 @@
 .conversation .composer-box:focus-within {
   border-color: transparent;
   background: var(--surface);
-  box-shadow: 0 0 0 1px var(--ember-line), 0 0 0 4px var(--ember-glow), var(--lift);
+  box-shadow: 0 0 0 1px var(--composer-focus-border), var(--ring), var(--lift);
 }
-.conversation .send:not(:disabled) { background: var(--ember); color: #fff; }
-.conversation .send:hover:not(:disabled) { background: var(--ember-hover); }
+.conversation .send:not(:disabled) { background: var(--cta-bg); color: var(--cta-fg); }
+.conversation .send:hover:not(:disabled) { background: var(--cta-hover); }
 
 /* Small type has two sizes. Facts to glance at (times, counts, states, labels) are 12px with even digits;
    sentences to read (previews, notes, file details) are 13px with more air. Dense trace charts keep their own. */
@@ -243,14 +261,17 @@
 .msg-quote-seq { opacity: 1; color: var(--muted); }
 .live-work-title { line-height: 1.5; }
 
-/* Counters: the same round badge everywhere, large enough for its digit. */
+/* Counters: optical flex centering so CJK and tabular digits never drift vertically. */
 .tool-count, .tab-count, .view-switch-count, .attach-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-width: 18px;
   height: 18px;
   padding: 0 5px;
   font-size: var(--t-fact);
   font-weight: 600;
-  line-height: 18px;
+  line-height: 1;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -260,14 +281,16 @@
 .list-tabs button:not(.active), .conv-view-switch button:not(.active) { color: var(--text-2); }
 .user-avatar:not(.has-img) { color: color-mix(in srgb, var(--ua-hue, var(--accent)) 62%, var(--text)); }
 
-/* A row reads as two lines: name and state, then what was said and when, on shared baselines. */
-.conv-item .conv-sub { margin-top: 2px; }
-.conv-item .conv-meta { align-items: baseline; }
-.conv-item .conv-top { align-items: center; }
+/* A row reads as two clean lines; center-align instead of baseline so overflow:hidden titles never push timestamps down. */
+.conv-item .conv-sub { margin-top: 2px; line-height: 1.45; }
+.conv-item .conv-meta { align-items: center; }
+.conv-item .conv-top { align-items: center; line-height: 1.35; }
+.conv-item .conv-time { display: inline-flex; align-items: center; gap: 4px; line-height: 1.35; }
 .conv-item .work-row-where { font-variant-numeric: tabular-nums; }
-.msg-sender { align-items: baseline; }
-.msg-time { margin-top: 2px; }
-.work-tag { gap: 5px; }
+.msg-sender { align-items: center; line-height: 1.35; }
+.msg-sender .source-toggle { display: inline-flex; align-items: center; line-height: 1.35; padding: 0 2px; }
+.msg-time { display: inline-flex; align-items: center; gap: 5px; line-height: 1.35; margin-top: 2px; }
+.work-tag { gap: 5px; line-height: 1.35; }
 
 /* In the task panel a link starts on the same edge as the text above and below it. */
 .work-panel .link-btn { position: relative; padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
@@ -326,17 +349,19 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .layout[data-motion="full"] .conversation {
-    & .just-arrived { animation: message-arrives 380ms cubic-bezier(.22, .88, .28, 1) backwards; }
+    & .just-arrived { animation: message-arrives 360ms cubic-bezier(.22, 1, .36, 1) backwards; }
     & .just-arrived:has(> .msg.outgoing) { transform-origin: right bottom; animation: message-leaves 340ms var(--spring) backwards; }
-    & .work-card, & .question-reply, & .file-card { transition: transform 240ms var(--spring), box-shadow 180ms ease, background-color 150ms ease; }
-    & :is(.work-card, .question-reply):active { transform: scale(.965); transition-duration: 80ms; }
+    & .work-card, & .question-reply, & .file-card { transition: transform 240ms var(--spring), box-shadow 200ms ease, background-color 150ms ease; }
+    & :is(.work-card, .question-reply):active { transform: scale(.965); transition-duration: 75ms; }
     & .question-reply .icon { transition: transform 240ms var(--spring); }
-    & .composer-box { transition: box-shadow 200ms ease; }
+    & .composer-box { transition: box-shadow 200ms ease, background-color 180ms ease; }
   }
   .layout[data-motion="full"] .answer-task > button { transition: transform 240ms var(--spring), background-color 150ms ease; }
-  .layout[data-motion="full"] .answer-task > button:active { transform: scale(.965); transition-duration: 80ms; }
+  .layout[data-motion="full"] .answer-task > button:active { transform: scale(.965); transition-duration: 75ms; }
+  .layout[data-motion="full"] .task-section-head > button > svg { transition: transform 220ms var(--spring-snappy); }
   .layout[data-motion="full"] .help-nav-toggle .icon { transition: transform 240ms var(--spring); }
-  .layout[data-motion="full"] .sidebar .conv-item { transition: background-color 160ms ease, box-shadow 200ms ease; }
+  .layout[data-motion="full"] .sidebar .conv-item { transition: background-color 160ms ease, box-shadow 200ms ease, transform 220ms var(--spring); }
+  .layout[data-motion="full"] .sidebar .conv-item:active { transform: scale(.99); transition-duration: 75ms; }
   @media (hover: hover) {
     .layout[data-motion="full"] .conversation {
       & .work-card:hover:not(:active), & .file-card:hover { transform: translateY(-1px); }

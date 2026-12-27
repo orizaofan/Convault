@@ -128,7 +128,7 @@ export default function CollaborationStatus({ item, summaryLinkShown, suspended,
       </>}
       {!view.planning && retained.length > 1 && view.can_edit && view.summary.status === 'pending' && <button className="btn small" onClick={() => setOmitting(v => !v)}>{tr('选择部分分支汇总')}</button>}
     </div>}
-    {final && !readOnly && view.can_edit && members.length > 0 && <details><summary>{tr('更换成果确认人')}</summary>
+    {final && !readOnly && view.can_edit && members.length > 0 && <details data-panel-editing={reviewer && Number(reviewer) !== view.reviewer_user_id ? "true" : undefined}><summary>{tr('更换成果确认人')}</summary>
       <label className="field"><span>{tr('成果确认人')}</span><select disabled={busy} value={reviewer || view.reviewer_user_id} onChange={e => setReviewer(e.target.value)}>
         {!members.some(m => m.user_id === view.reviewer_user_id) && <option value={view.reviewer_user_id}>{view.reviewer_name}</option>}
         {members.map(m => <option key={m.user_id} value={m.user_id}>{m.username}</option>)}

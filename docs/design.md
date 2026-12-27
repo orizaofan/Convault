@@ -19,8 +19,8 @@ reuse them rather than add styles.
   `prefers-reduced-transparency: reduce`. Agent characters may use gradients and subtle motion (see
   **Characters**).
 - **Colour**: one blue accent for compact controls (`--accent` #0066cc light, #0a64c9 dark); reading
-  surfaces stay quiet: your messages are pale peach with dark brown text (`--you` #ffeadd /
-  `--you-text` #35190c; #42261a with #ffe9dc in dark mode), others sit on the canvas. Companion colours are separate from the accent and never encode
+  surfaces stay quiet: your messages sit in crisp cool-neutral elevated bubbles (`--you` #f1f3f6 /
+  `--you-text` #111318 light; #23242a with #f4f4f6 in dark mode) with hairline borders, others sit on the canvas. Companion colours are separate from the accent and never encode
   status (see **Characters**). Secondary text `--muted` #6e6e73 (5.1:1 on white, 4.5:1 on the
   sidebar); separators `--separator` used sparingly. Selection in lists is a restrained grey
   (`--selected`), not the accent.
@@ -54,11 +54,10 @@ reuse them rather than add styles.
 
 ## The conversation
 
-- **Voice** (`look.css`): colour belongs to the reader. Your messages sit in warm peach
-  bubbles; agents write directly on the page under their name; an unanswered question is the only raised
-  card, with a solid brand-orange reply button. The send button takes the same orange once there is
-  something to send. It marks only what waits for the
-  reader, so the list says 等你回答 in the same colour and 继续工作 raises its 需要你回答 card. Blue stays
+- **Voice** (`look.css`): reading surfaces stay crisp and calm. Your messages sit in clean cool-neutral
+  elevated bubbles; agents write directly on the page under their name; an unanswered question is the only raised
+  card, with a solid brand-orange reply button. Brand orange (`--ember`) is reserved exclusively for what waits for the
+  reader, so the list says 等你回答 in the same colour and 继续工作 raises its 需要你回答 card. The send button uses high-contrast monochrome (`--cta-bg`) once there is something to send, and blue stays
   for links and running work. Messages that arrive while the page is open
   settle into place; history and reloads never animate, and reduced motion turns this off.
 - **Header**: the conversation's companion (24px live avatar) and title sit inside a centred

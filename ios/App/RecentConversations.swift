@@ -620,7 +620,7 @@ struct RecentThreadView: View {
                                 }
                                 .padding(.horizontal, 14).padding(.vertical, 10)
                                 .background(line.incoming ? Color(uiColor: .secondarySystemBackground) :
-                                    Color.vaultAccent.opacity(0.13), in: RoundedRectangle(cornerRadius: 18))
+                                    Color(uiColor: .tertiarySystemFill), in: RoundedRectangle(cornerRadius: 18))
                             }
                             if line.incoming { Spacer(minLength: 36) }
                         }
@@ -641,9 +641,10 @@ struct RecentThreadView: View {
         }
         .privacySensitive()
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
-        .simultaneousGesture(DragGesture(minimumDistance: 20).onEnded { value in
-            if value.startLocation.x < 24, value.translation.width > 74,
-               value.translation.width > 1.5 * abs(value.translation.height) { back() }
+        .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { value in
+            if value.startLocation.x < 36,
+               value.translation.width > 58 || (value.translation.width > 28 && value.predictedEndTranslation.width > 120),
+               value.translation.width > 1.2 * abs(value.translation.height) { back() }
         })
     }
 }

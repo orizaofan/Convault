@@ -121,7 +121,6 @@
   .phone-row-front {
     display: flex;
     width: calc(100% + var(--reveal) + var(--drag, 0px));
-    transition: width 180ms ease-out;
   }
   .phone-row:is([data-drag], [data-open]) :is(.conv-time, .conv-work-pill) { display: none; }
   .phone-row:is([data-drag], [data-open]) .conv-top { grid-column: 1 / -1; }
@@ -138,7 +137,6 @@
   .phone-row-tools {
     display: flex;
     translate: calc(var(--reveal) + var(--drag, 0px)) 0;
-    transition: translate 180ms ease-out;
     position: absolute;
     inset: 2px auto 2px 100%;
     width: 128px;
@@ -174,9 +172,6 @@
     width: 44px;
     height: 44px;
     flex: none;
-  }
-  .msg[data-quote-swipe], .side-panel[data-pull-close], .viewer-pane[data-swipe-image] img {
-    transition: translate 160ms ease-out;
   }
   .msg[data-drag], .viewer-pane[data-drag] img { translate: var(--drag) 0; }
   .msg[data-drag] .msg-actions { visibility: hidden; }
@@ -233,9 +228,27 @@
     border-radius: 18px 18px 0 0;
     box-shadow: var(--pop);
   }
+  .side-panel[data-drag][data-drag-axis="x"] {
+    translate: var(--drag) 0;
+    border-radius: 18px 0 0 18px;
+    box-shadow: -10px 0 28px rgb(0 0 0 / 16%);
+  }
+  .viewer[data-drag][data-drag-axis="x"] {
+    translate: var(--drag) 0;
+    transition: none;
+    box-shadow: -10px 0 28px rgb(0 0 0 / 28%);
+  }
   .side-panel[data-drag="ready"] .panel-head::before { background: var(--muted); }
-  .phone-row[data-drag] > div, .msg[data-drag], .side-panel[data-drag],
-  .viewer-pane[data-drag] img { transition: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    .layout[data-motion="full"] .phone-row-front { transition: width 220ms cubic-bezier(.22, 1.12, .36, 1); }
+    .layout[data-motion="full"] .phone-row-tools { transition: translate 220ms cubic-bezier(.22, 1.12, .36, 1); }
+    .layout[data-motion="full"] :is(.msg[data-quote-swipe], .side-panel[data-pull-close], .side-panel[data-edge-back], .viewer, .viewer-pane[data-swipe-image] img) {
+      transition: translate 220ms cubic-bezier(.22, 1.12, .36, 1);
+    }
+    .layout[data-motion="full"] :is(.phone-row[data-drag] > div, .msg[data-drag], .side-panel[data-drag], .viewer[data-drag], .viewer-pane[data-drag] img) {
+      transition: none;
+    }
+  }
 }
 
 /* Keep filenames readable next to the navigation and close controls. */
@@ -257,5 +270,6 @@
   /* Even the global 0.01ms transition can leave Chromium measuring a single chip's flex layout. */
   .quote-chip, .quote-chip * { transition: none; }
   .phone-row-front, .phone-row-tools, .msg[data-quote-swipe],
-  .side-panel[data-pull-close], .viewer-pane[data-swipe-image] img { transition: none; }
+  .side-panel[data-pull-close], .side-panel[data-edge-back], .viewer,
+  .viewer-pane[data-swipe-image] img { transition: none; }
 }

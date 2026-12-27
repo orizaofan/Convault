@@ -5,7 +5,7 @@ import { formatBytes, formatDateTime } from "../format";
 import FileBadge from "./FileBadge";
 import Clamp from "./Clamp";
 import Icon from "./Icon";
-import { usePhoneSwipe } from "../usePhoneSwipe";
+import { LEFT_EDGE, usePhoneSwipe } from "../usePhoneSwipe";
 import { RouteVisible, usePhone } from "../layout";
 import { tr } from "../i18n";
 import { canSystemShareFiles, localOfficeOpenLabel, openAttachmentViaSystemShare, useLocalAttachment } from "../localFileCache";
@@ -373,13 +373,19 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
   const markFailed = useCallback((vid: string) => setFailed((s) => new Set(s).add(vid)), []);
   const setSize = (vid: string, w: number, h: number) => setSizes((s) => (s[vid]?.w === w && s[vid]?.h === h ? s : { ...s, [vid]: { w, h } }));
 
+  const viewerCovered = () =>
+    !!document.querySelector(".menu-layer, .dialog-backdrop, dialog[open], [aria-modal=true]:not(.viewer, .side-panel)");
   const swipeImage = usePhoneSwipe(id, narrow && routeVisible && !compare && zoom === "fit" &&
     isImage(cur) && (nav || avail.length > 1) ? {
       direction: "horizontal", threshold: 56, travel: 82,
-      accept: el => el.matches("img") && !el.closest("a, button") &&
-        !document.querySelector(".menu-layer, [aria-modal=true]:not(.viewer, .side-panel)"),
+      accept: (el, x) => x > LEFT_EDGE && el.matches("img") && !el.closest("a, button") && !viewerCovered(),
       commit: sign => step(sign < 0 ? 1 : -1),
     } : null);
+  const edgeClose = usePhoneSwipe(id + ":edge", narrow && routeVisible && !compare && zoom === "fit" ? {
+    direction: "right", edge: "left", threshold: 64, travel: 220,
+    accept: el => !el.closest("button, a, input, select, textarea, video, audio") && !viewerCovered(),
+    commit: onClose,
+  } : null);
   const steps = (nav || avail.length > 1) && (
     <>
       <button className="viewer-step prev" onClick={() => step(-1)} aria-label={tr("上一个")}>
@@ -392,7 +398,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
   );
 
   return (
-    <div className="viewer" role="dialog" aria-modal="true" onKeyDown={onTab} aria-label={cur ? tr("预览 {original_name}", { original_name: cur.original_name }) : tr("预览")}>
+    <div className="viewer" onTouchStart={edgeClose} role="dialog" aria-modal="true" onKeyDown={onTab} aria-label={cur ? tr("预览 {original_name}", { original_name: cur.original_name }) : tr("预览")}>
       <div className="viewer-bar">
         <span className="viewer-title">
           {cur ? cur.original_name : error ? tr("无法打开") : tr("加载中…")}

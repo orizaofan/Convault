@@ -74,17 +74,63 @@ async function transitions(page) {
   assert.ok(Math.abs(now.main.x - 150) < 1, 'page not under the finger: ' + now.main.x);
   assert.ok(now.sidebar.width === 402 && now.sidebar.x < 0 && now.sidebar.x > -90, 'list not revealed ' + JSON.stringify(now.sidebar));
   assert.ok(Math.abs(now.scroll - 220) < 2, 'list lost its position: ' + now.scroll);
-  // Letting go early returns to the same conversation.
-  await drag(page, 'cancel');
+  // Letting go early returns to the same conversation, and the list shade smoothly follows back without jumping.
+  const cancelSamples = await page.evaluate(() => new Promise(resolve => {
+    const main = document.querySelector('.layout > .main');
+    const sidebar = document.querySelector('.layout > .sidebar');
+    const sample = () => ({ x: main.getBoundingClientRect().left, shade: parseFloat(getComputedStyle(sidebar, '::after').opacity) });
+    const samples = [sample()];
+    window.cvPhone.dragBack('cancel', window.phoneState.chatBack, 0, 0, 'fixture');
+    samples.push(sample());
+    const start = performance.now();
+    const look = () => {
+      if (!document.documentElement.dataset.cvNav || performance.now() - start > 3000) return resolve(samples);
+      samples.push(sample());
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }));
   await settled(page);
+  const cancelStartShade = (1 - 150 / 402) * 0.12;
+  assert.ok(Math.abs(cancelSamples[0].shade - cancelStartShade) < 0.005, 'drag shade mismatch: ' + JSON.stringify(cancelSamples[0]));
+  assert.ok(Math.abs(cancelSamples[1].shade - cancelSamples[0].shade) < 0.015, 'shade jumped on cancel release: ' + JSON.stringify(cancelSamples.slice(0, 3)));
+  for (const s of cancelSamples.slice(1)) {
+    if (s.x > 10 && s.x < 145) {
+      assert.ok(Math.abs(s.shade - (1 - s.x / 402) * 0.12) < 0.02, 'cancel shade out of sync: ' + JSON.stringify(s));
+    }
+  }
+  assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--cv-nav-p')), '', 'cancel leaked nav progress');
   now = await boxes(page);
   assert.ok(now.hash === chat && Math.abs(now.main.x) < 1 && now.sidebar.width === 0, 'cancelled drag left the chat');
 
   await chatReady(page);
   await drag(page, 'begin');
   await drag(page, 'move', 210);
-  await drag(page, 'commit', 210, 700);
+  const commitSamples = await page.evaluate(() => new Promise(resolve => {
+    const main = document.querySelector('.layout > .main');
+    const sidebar = document.querySelector('.layout > .sidebar');
+    const sample = () => ({ x: main.getBoundingClientRect().left, shade: parseFloat(getComputedStyle(sidebar, '::after').opacity) });
+    const samples = [sample()];
+    window.cvPhone.dragBack('commit', window.phoneState.chatBack, 210, 700, 'fixture');
+    samples.push(sample());
+    const start = performance.now();
+    const look = () => {
+      if (!document.documentElement.dataset.cvNav || performance.now() - start > 3000) return resolve(samples);
+      samples.push(sample());
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  }));
   await listReady(page);
+  const commitStartShade = (1 - 210 / 402) * 0.12;
+  assert.ok(Math.abs(commitSamples[0].shade - commitStartShade) < 0.005, 'commit start shade mismatch: ' + JSON.stringify(commitSamples[0]));
+  assert.ok(commitSamples[1].shade > commitStartShade * 0.7, 'shade snapped to 0 on commit release: ' + JSON.stringify(commitSamples.slice(0, 4)));
+  for (const s of commitSamples.slice(1)) {
+    if (s.x > 212 && s.x < 385) {
+      assert.ok(Math.abs(s.shade - (1 - s.x / 402) * 0.12) < 0.02, 'commit shade out of sync: ' + JSON.stringify(s));
+    }
+  }
+  assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--cv-nav-p')), '', 'commit leaked nav progress');
   now = await boxes(page);
   assert.ok(now.hash === '#/' && now.main.width === 0 && now.sidebar.x === 0 && now.sidebar.width === 402, 'return ' + JSON.stringify(now));
   assert.ok(Math.abs(now.scroll - 220) < 2, 'position after returning: ' + now.scroll);
@@ -101,6 +147,7 @@ async function transitions(page) {
   await drag(page, 'move', 120);
   await page.setViewportSize({ width: 390, height: 844 });
   await settled(page);
+  assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--cv-nav-p')), '', 'interrupt leaked nav progress');
   now = await boxes(page);
   assert.ok(now.hash === chat && Math.abs(now.main.x) < 1, 'rotation left a displaced page');
 }

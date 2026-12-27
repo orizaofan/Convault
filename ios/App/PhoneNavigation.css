@@ -117,13 +117,23 @@
 
 /* The page's reduced-motion rule gives every element a 0.01ms transition.
    WebKit would show each dragged position one frame late. */
-html[data-cv-nav] .layout > :is(.main, .sidebar) { transition: none !important; }
+html[data-cv-nav] .layout > :is(.main, .sidebar),
+html[data-cv-nav] .layout > .sidebar::after { transition: none !important; }
 /* While a chat arrives or is dragged away, the real list stays below it. */
 html[data-cv-nav] .layout.has-main { overflow: hidden; pointer-events: none; }
 html[data-cv-nav] .layout.has-main > .sidebar:not([data-keep-filtered-list]) {
   display: flex;
   position: absolute;
   inset: var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px) var(--safe-left, 0px);
+}
+html[data-cv-nav] .layout.has-main > .sidebar:not([data-keep-filtered-list])::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #000;
+  opacity: calc((1 - var(--cv-nav-p, 0)) * 0.12);
+  pointer-events: none;
+  z-index: 5;
 }
 html[data-cv-nav] .layout.has-main > .main {
   position: relative;

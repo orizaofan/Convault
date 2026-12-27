@@ -1,7 +1,7 @@
 // Local frontend with synthetic failures, task questions and two participants.
 import assert from 'node:assert/strict';
 import { webkit, chromium } from 'playwright';
-import { mockApi, conversation, conversationResponses, list, message, prefix } from './conversation-fixture.mjs';
+import { draftIs, mockApi, conversation, conversationResponses, list, message, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL || 'http://localhost:56123';
 const chat = base + '/#/c/' + conversation.id;
@@ -81,7 +81,10 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     assert.equal(await input.inputValue(),'');
     await button(page,'取消回复（草稿保留）').click();
     assert.equal(await input.inputValue(),'另一条普通消息');
-    await input.fill('另一条普通消息@');
+    // Append the trigger to the restored draft, as a user does after leaving reply mode.
+    await input.press('End');
+    await page.keyboard.insertText('@');
+    assert.equal(await input.inputValue(),'另一条普通消息@');
     await menu.getByRole('option').first().click();
     await page.locator('.work-strip .work-card').first().click();
     await page.locator('.reply-bar').waitFor();
@@ -101,7 +104,7 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
     await input.fill('按地区统计');
     await button(page,'发送回答').click();
     await page.locator('.composer [role=alert]').first().waitFor();
-    assert.equal(await input.inputValue(),'按地区统计');
+    await draftIs(page, '按地区统计');
     await button(page,'发送回答').click();
     await page.locator('.reply-bar').waitFor({state:'detached'});
     assert.equal(await input.inputValue(),'另一条普通消息');
