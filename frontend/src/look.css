@@ -192,6 +192,12 @@
 .msg-time { margin-top: 2px; }
 .work-tag { gap: 5px; }
 
+/* In the task panel a link starts on the same edge as the text above and below it. */
+.work-panel .link-btn { position: relative; padding-inline: 0; text-align: start; overflow-wrap: anywhere; }
+/* Short links such as "#1" keep the tap area their padding gave them. */
+.work-panel .link-btn::after { content: ""; position: absolute; inset: 0 -4px; }
+.work-panel .org-grow > .link-btn { align-self: flex-start; max-width: 100%; }
+
 /* Beside an open panel the composer lines up with the narrowed messages, and the panel takes the full
    height. Below this width the panel floats over the page and needs no room. */
 @media (width > 1180px) {
