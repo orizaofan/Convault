@@ -42,6 +42,7 @@ from .project_links import conversation_url
 from .. import clock
 from ..config import Settings
 from ..db import session_scope
+from ..events import publish_event
 from ..models import (
     ApiToken,
     ApiTokenConversation,
@@ -300,11 +301,44 @@ def bind_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: l
             raise Invalid(f"upload {uid} not found. " + NOT_SAVED)
         if s.conversation_id != conversation_id:
             raise Invalid(f"upload {uid} belongs to another conversation. " + NOT_SAVED)
+        if s.status == "attached":
+            raise Invalid(f"upload {uid} is already attached to a message in this conversation, so its file is stored. "
+                          "Do not upload it again; retry without this upload_id. " + NOT_SAVED)
         if s.status != "ready" or s.expires_at <= clock.now() or not s.attachment_id:
             raise Invalid(f"upload {uid} is {s.status}, not ready: the file was not stored. "
                           "Upload the bytes and call complete_attachment_upload first. " + NOT_SAVED)
         out.append(s.attachment_id)
     return out, [sessions[u] for u in upload_ids]
+
+
+def reclaim_posted_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: list[str],
+                           since: datetime) -> None:
+    """Agents sometimes post an output as a note before submitting it as their result. Take such files
+    back from the notes this token posted `since` its attempt began, so that the result can carry them."""
+    sessions = list(db.scalars(select(UploadSession).where(
+        UploadSession.id.in_(upload_ids), UploadSession.token_id == tok.id, UploadSession.status == "attached",
+        UploadSession.conversation_id == conversation_id, UploadSession.expires_at > clock.now(),
+        UploadSession.attachment_id.is_not(None)).with_for_update()))
+    if not sessions:
+        return
+    conv = conv_svc.get_conversation(db, conversation_id, lock=True)
+    changed: dict[str, Message] = {}
+    for s in sessions:
+        a = db.get(Attachment, s.attachment_id, with_for_update=True, populate_existing=True)
+        m = db.get(Message, a.message_id) if a is not None and a.status == "bound" and a.message_id else None
+        # Only a plain note of its own that still says something without the file.
+        if (m is None or m.created_by_token_id != tok.id or m.work or m.created_at < since
+                or not m.text.strip()):
+            continue
+        a.message_id, a.status = None, "staged"
+        s.status = "ready"
+        conv.attachment_count -= 1
+        conv.attachment_bytes -= a.size_bytes
+        changed[m.id] = m
+    db.flush()
+    for m in changed.values():
+        db.refresh(m, ["attachments"])
+        publish_event(db, "message", conversation_id, seq=m.seq, action="edited", suppress_wake=True)
 
 
 def check_message_rate(db: Session, settings: Settings, tok: ApiToken) -> None:
@@ -470,8 +504,9 @@ def complete_upload(settings: Settings, store: BlobStore, token_id: str, upload_
         p = _token_principal(db, tok)
     out = up_svc.finalize(settings, store, p, upload_id, sha256)
     out["next_step"] = ("already attached to a message" if out["attached"] else
-                        "verified and stored, but NOT yet part of the conversation: call append_message with "
-                        "attachment_upload_ids=[upload_id] (an unattached file is removed after the session expires)")
+                        "verified and stored, but NOT yet part of the conversation. Output of a claimed task: pass "
+                        "upload_ids=[upload_id] to submit_work_result and do not post it separately. Otherwise call "
+                        "append_message with attachment_upload_ids=[upload_id] (an unattached file is removed after the session expires)")
     return out
 
 

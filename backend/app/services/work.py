@@ -3229,6 +3229,7 @@ def submit(settings: Settings, p: Principal, *, run_id: str, summary_text: str, 
         if inputs_through_seq is not None:
             _check_ack(r, inputs_through_seq, NOT_SAVED)
             r.inputs_through_seq = inputs_through_seq
+        rec.reclaim_posted_uploads(db, tok, w.conversation_id, upload_ids, r.claimed_at)
         attachment_ids, sessions = rec.bind_uploads(db, tok, w.conversation_id, upload_ids)
         collection = None
         if p.space_id is None:

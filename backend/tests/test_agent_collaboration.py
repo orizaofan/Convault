@@ -9,7 +9,7 @@ from app.models import ApiToken, Job
 from app.services import webhooks
 from .conftest import login, make_token, new_conversation, provision_user
 from .test_organizations import ok
-from .test_recorder import tool
+from .test_recorder import tool, upload_file
 from .test_security import mcp_post
 from .test_webhooks import _start_receiver, _verify_standard_webhook
 
@@ -601,3 +601,37 @@ def test_personal_task_handoff_across_agent_connection_rotation_and_run_heartbea
     fake.advance(seconds=200)
     cl_b = tool(anon, tok_b, "claim_work_item", work_item_id=w_stalled, idempotency_key="rot-cl-b1", fenced=True)
     assert cl_b["claimed"] and cl_b["attempt"] == 2 and cl_b["previous_attempt"]["status"] == "interrupted"
+
+
+def test_output_already_posted_as_a_note_can_still_be_submitted(client, anon):
+    c = new_conversation(client, "Delivery")
+    token = make_token(client, "Writer", [c["id"]], permissions=[*PERMS, "upload_attachments"])
+    early, _ = upload_file(anon, token, c["id"], "early.md", b"early", "early-upload-1")
+    ok_note = tool(anon, token, "append_message", conversation_id=c["id"], text="Before the task",
+                   attachment_upload_ids=[early], idempotency_key="early-note-1")
+    assert ok_note["saved"]
+    run = claim(anon, token, task(client, c["id"], token["id"]))["run_id"]
+
+    # A file posted before this attempt stays where it is, and the refusal does not claim it was lost.
+    refused = tool(anon, token, "submit_work_result", run_id=run, summary="Done", upload_ids=[early],
+                   idempotency_key="deliver-early-1")
+    assert "already attached" in refused["error"] and "file is stored" in refused["error"]
+
+    upload, done = upload_file(anon, token, c["id"], "agenda.md", b"agenda", "agenda-upload-1")
+    assert "submit_work_result" in done["next_step"]
+    note = tool(anon, token, "append_message", conversation_id=c["id"], text="Here is the agenda",
+                attachment_upload_ids=[upload], idempotency_key="agenda-note-1")
+    delivered = tool(anon, token, "submit_work_result", run_id=run, summary="Done", upload_ids=[upload],
+                     idempotency_key="deliver-agenda-1")
+    assert delivered["saved"] and delivered["work_item"]["status"] == "completed", delivered
+    assert [f["original_name"] for f in delivered["files"]] == ["agenda.md"]
+
+    messages = {m["id"]: m for m in ok(client.get(f"/api/conversations/{c['id']}/messages"))["items"]}
+    assert messages[note["message_id"]]["text"] == "Here is the agenda"
+    assert messages[note["message_id"]]["attachments"] == []
+    assert [a["original_name"] for a in messages[delivered["result_message_id"]]["attachments"]] == ["agenda.md"]
+    assert [a["original_name"] for a in messages[ok_note["message_id"]]["attachments"]] == ["early.md"]
+    assert ok(client.get(f"/api/conversations/{c['id']}"))["attachment_count"] == 2
+    again = tool(anon, token, "submit_work_result", run_id=run, summary="Done", upload_ids=[upload],
+                 idempotency_key="deliver-agenda-1")
+    assert again["replayed"] and again["result_message_id"] == delivered["result_message_id"]
