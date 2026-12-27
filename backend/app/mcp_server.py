@@ -279,7 +279,7 @@ Work items (tasks; only if this token has manage_work or execute_work):
   assess_work_item before substantial work -> claim_work_item, or decline_work_item if it does not fit (it stays
   pending with the reason; nothing is redirected) -> read context and materials with
   read_work_attachment (get_attachment for downloads) -> report_work_progress (on starting, give a short user-facing note naming the action and object,
-  update on stage changes and omit note for a heartbeat) -> request_user_input or
+  update on stage changes and omit note for a heartbeat) -> request_user_input (offer 2-4 options and recommend one when you can) or
   submit_work_result(summary, upload_ids, details?, revisions?). summary is the short message the user reads (what is
   ready, what changed); evidence goes in details. For context.collection_guidance, follow its draft format:
   full text in summary, changes for the update preview, read_attachment_ids for files actually read.
@@ -1460,14 +1460,19 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
     @mcp.tool(structured_output=True, annotations=WRITE, title="Ask the user (needs execute_work)")
     async def request_user_input(ctx: Context, run_id: str, question: str, idempotency_key: str,
                                  lease_token: str | None = None,
-                                 expires_in_hours: int | None = None) -> dict[str, Any]:
+                                 expires_in_hours: int | None = None,
+                                 options: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Ask the user a question you cannot resolve from the stored context. Ends this attempt; the item waits
         for the user's answer (up to `expires_in_hours`, default 72 h, after which unanswered tasks auto-cancel)
-        and becomes claimable again once answered (the answer is in the context)."""
+        and becomes claimable again once answered (the answer is in the context).
+        options: whenever the likely answers are known, give 2-4 as [{label, detail?, recommended?}] so the user can
+        answer with one tap. label (up to 80 characters) is saved as their answer, so it must make sense alone.
+        detail (up to 200) says what follows from choosing it. Set recommended=true on at most one, the one you would
+        choose, and say why in the question. The user can always write something else: never add an "other" option."""
         p = _principal(ctx)
         return await _run(lambda: work_svc.ask(settings, p, run_id=run_id, question=question,
                                                idempotency_key=idempotency_key, lease_token=lease_token,
-                                               expires_in_hours=expires_in_hours))
+                                               expires_in_hours=expires_in_hours, options=options))
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Submit a result (needs execute_work)")
     async def submit_work_result(ctx: Context, run_id: str, summary: str, idempotency_key: str,

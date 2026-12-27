@@ -1,3 +1,4 @@
+import QuestionOptions from "./QuestionOptions";
 import { collectionMenu, useCollection } from "./Collection";
 import { CSSProperties, KeyboardEvent, ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ApiError, Attachment, Message, url } from "../api";
@@ -698,6 +699,8 @@ export default function MessageItem({
   onOpenBoard,
   question,
   onReplyQuestion,
+  onChooseOption,
+  chosenOption,
   onAddToWork,
   onQuote,
   onLocate,
@@ -740,6 +743,8 @@ export default function MessageItem({
   // answered, or replaced by a newer question. From the records (ConversationView), never assumed.
   question?: "open" | "answered" | "superseded" | "expired";
   onReplyQuestion?: () => void;
+  onChooseOption?: (label: string) => Promise<void>; // the open question's ready answers, sent on tap
+  chosenOption?: string; // the answer saved for this question
   onAddToWork?: (m: Message) => void; // 添加到任务 (offered while a work item is open)
   onQuote?: (m: Message, gesture?: "swipe") => void; // 引用消息进输入框（可多条引用并配合 @智能体 派单）
   onQuoteJump?: (seq: number) => void;
@@ -1333,13 +1338,17 @@ export default function MessageItem({
       {message.correction_check && (
         <CorrectionCheck check={message.correction_check} onLocate={onQuoteJump ?? onLocate} />
       )}
+      {message.work?.kind === "question" && !!message.work.options?.length && (
+        <QuestionOptions options={message.work.options} chosen={chosenOption}
+          onChoose={question === "open" && !selecting ? onChooseOption : undefined} />
+      )}
       {message.work?.kind === "question" && question && (
         <div className={`question-state ${question}`}>
           {question === "open" ? (
             <>
               {onReplyQuestion && (
                 <button className="btn small question-reply" onClick={onReplyQuestion}>
-                  <Icon name="reply" size={14} /> {tr("回复这个问题")}
+                  <Icon name="reply" size={14} /> {message.work.options?.length ? tr("自己写回答") : tr("回复这个问题")}
                 </button>
               )}
               {message.work.expires_at && (

@@ -113,3 +113,47 @@ def test_files_uploaded_with_the_answer(client, anon):
     assert note["message_id"] in {x.get("id") or x.get("message_id") for x in mats}, mats
     assert any(a["original_name"] == "报价单.csv" for i in claim["context"]["instructions"] if i["kind"] == "answer"
                for a in i.get("files", [])) or att["id"] in str(tool(anon, ex, "get_work_item", work_item_id=wid)), claim
+
+
+def test_question_offers_ready_answers(client, anon):
+    _, ex, cid, _, _ = setup(client, anon)
+    wid = task(client, cid, "选项", ex)
+    run = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key=next(KEY))["run_id"]
+
+    def request(options, key=None):
+        return tool(anon, ex, "request_user_input", run_id=run, question="用中文还是英文？",
+                    options=options, idempotency_key=key or next(KEY))
+
+    # Anything that cannot be shown as clear, distinct answers is refused and the attempt goes on.
+    for bad in ([], [{"label": "中文"}], [{"label": str(i)} for i in range(5)],
+                [{"label": "中文"}, {"label": " 中文 "}], [{"label": "中文"}, {"label": " "}],
+                [{"label": "中文"}, {"label": "x" * 81}], [{"label": "中文"}, {"label": "英文", "detail": "x" * 201}],
+                [{"label": "中文"}, {"label": "英文", "url": "https://example.com"}],
+                [{"label": "中文", "recommended": "yes"}, {"label": "英文"}],
+                [{"label": "中文", "recommended": True}, {"label": "英文", "recommended": True}]):
+        refused = request(bad)
+        assert "Nothing was saved" in refused.get("error", ""), (bad, refused)
+    assert client.get(f"/api/work-items/{wid}").json()["work_item"]["status"] == "in_progress"
+
+    options = [{"label": "中文", "detail": "  读者都在国内 ", "recommended": True}, {"label": "英文", "recommended": False}]
+    stored = [{"label": "中文", "detail": "读者都在国内", "recommended": True}, {"label": "英文"}]
+    key = next(KEY)
+    asked = request(options, key)
+    assert request(options, key)["replayed"]
+    q = client.get(f"/api/work-items/{wid}").json()["open_question"]
+    assert q["message_id"] == asked["message_id"] and q["options"] == stored
+    message = next(m for m in client.get(f"/api/conversations/{cid}/messages").json()["items"] if m["id"] == q["message_id"])
+    assert message["work"]["options"] == stored and message["text"] == "用中文还是英文？"
+
+    r = answer(client, wid, q["message_id"], "中文", client_message_id="cm-option-0001")
+    assert r.status_code == 201, r.text
+    # Whoever continues sees which answers were on offer, not only the one chosen.
+    resume = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key=next(KEY))["context"]["resume"]
+    decision = resume["decisions"][-1]
+    assert decision["text"] == "中文" and decision["answers"]["options"] == stored
+
+
+def test_question_without_options_is_unchanged(client, anon):
+    _, ex, cid, _, _ = setup(client, anon)
+    wid = task(client, cid, "无选项", ex)
+    assert "options" not in ask(anon, ex, wid, "截止日期是哪天？")

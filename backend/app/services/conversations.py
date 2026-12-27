@@ -499,6 +499,7 @@ def work_tag(m: Message) -> dict[str, Any] | None:
             **{k: w[k] for k in ("changes", "collection_warning") if w.get(k)},
             **({"answers_question_id": w["answers_question_id"]} if w.get("answers_question_id") else {}),
             **({"expires_at": w["expires_at"]} if w.get("expires_at") else {}),
+            **({"options": w["options"]} if w.get("options") else {}),
             **({"risk_signals": w["risk_signals"]} if w.get("risk_signals") else {})}
 
 

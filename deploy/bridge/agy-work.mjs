@@ -207,6 +207,11 @@ function publicTool(t) {
       properties:{upload_id:{type:'string'},revises_attachment_id:{type:'string'},change_note:{type:'string'}},
       required:['upload_id','revises_attachment_id']}};
   }
+  if (t.name==='request_user_input' && schema.properties.options) {
+    schema.properties.options={type:'array',minItems:2,maxItems:4,items:{type:'object',additionalProperties:false,
+      properties:{label:{type:'string',maxLength:80},detail:{type:'string',maxLength:200},recommended:{type:'boolean'}},
+      required:['label']}};
+  }
   if (t.name==='submit_collaboration_plan') {
     schema.properties.branches.items={type:'object',additionalProperties:false,
       properties:{executor_token_id:{type:'string'},title:{type:'string'},instructions:{type:'string'}},

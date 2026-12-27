@@ -1,5 +1,6 @@
 .collaboration-plan, .collaboration-status { min-width: 0; margin-block: 14px; }
 .work-panel label.row > input[type="checkbox"] { width: 16px; height: 16px; flex: 0 0 16px; margin: 0; padding: 0; }
+.work-panel label.row { flex-wrap: nowrap; }
 .collaboration-status { border-block: 1px solid var(--border); padding-block: 12px; }
 .collaboration-status h5 { margin: 0 0 8px; font-size: inherit; }
 .collaboration-status p { margin: 8px 0; overflow-wrap: anywhere; }

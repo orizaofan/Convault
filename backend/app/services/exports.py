@@ -247,6 +247,9 @@ def _render_transcript(snapshot: dict[str, Any], messages: list[dict[str, Any]],
         if m["text"]:
             for t in m["text"].split("\n"):
                 lines.append("    " + t)
+        for o in (m.get("work") or {}).get("options", []):
+            mark = " (建议 / recommended)" if o.get("recommended") else ""
+            lines.append(f"    - {o['label']}{mark}" + (f": {o['detail']}" if o.get("detail") else ""))
         for a in m["attachments"]:
             mime = a.get("detected_mime") or a.get("reported_mime") or "unknown type"
             lines.append(f"  [attachment] {a['path']}  ({mime}, {a['size_bytes']} bytes, sha256 {a['sha256']})")

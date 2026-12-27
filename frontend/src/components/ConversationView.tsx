@@ -2848,6 +2848,49 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
   }
 
+  /** One of the question's ready answers, sent at once. Separate from the composer: whatever is being
+   *  written there stays. The same tap retried after a lost receipt returns the answer already saved. */
+  const optionKeys = useRef(new Map<string, string>());
+  async function chooseOption(workId: string, questionId: string, label: string) {
+    const tap = `${questionId}:${label}`;
+    const key = optionKeys.current.get(tap) ?? uuid();
+    optionKeys.current.set(tap, key);
+    let res: { message?: Message };
+    try {
+      res = await api<{ message?: Message }>("POST", `/api/work-items/${workId}/inputs`,
+        { kind: "answer", text: label, question_id: questionId, client_message_id: key }, { timeoutMs: 20000 });
+      if (!res?.message) throw new ApiError(200, tr("尚未收到消息回执"));
+    } catch (e) {
+      const err = e as ApiError;
+      if (err.status === 409 && err.data?.code && mountedRef.current) {
+        loadWork();
+        onChanged();
+        throw new Error(err.data.code === "question_answered" ? tr("这个问题已经有人回答了。")
+          : tr("这个问题已经关闭，请查看任务的最新状态。"));
+      }
+      throw new Error(receiptUnknown(err) ? tr("尚未收到回答回执，再点一次不会重复提交。")
+        : tr("回答没有送达：{message}", { message: err.message }));
+    }
+    if (!mountedRef.current || res.message.conversation_id !== conversationId) return;
+    if (reply?.questionId === questionId) {
+      if (textRef.current.trim() || workAttach.length || pending.length) setReplyIssue({ code: "question_answered", current: null });
+      else {
+        ++replyRequest.current;
+        setReply(null);
+        setReplyIssue(null);
+        if (setAside !== null) {
+          setText(setAside);
+          putAside(null);
+        }
+      }
+    }
+    scrollMode.current = "bottom";
+    merge([res.message]);
+    loadWork();
+    reloadConv();
+    onChanged();
+  }
+
   // A late verification must not redirect a newer answer or resurrect a cancelled one.
   const replyRequest = useRef(0);
   async function beginReply(workId: string, questionId?: string, source: "chat" | "list" | "rebind" = "chat") {
@@ -3325,6 +3368,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   // Each loaded question: open (its task waits on it), answered (a later answer or requirement for the same
   // task), or superseded (a later question). Unknown otherwise: nothing is shown rather than a guess.
   const questionState = new Map<string, "open" | "answered" | "superseded" | "expired">();
+  const answerTexts = new Map<string, string>();
   {
     const waiting = new Set(work.filter((w) => w.status === "waiting_for_user").map((w) => w.work_item_id));
     const cancelledIds = new Set(work.filter((w) => w.status === "cancelled").map((w) => w.work_item_id));
@@ -3341,6 +3385,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
         if (st) questionState.set(m.id, st);
         later.set(w.work_item_id, "question");
       } else if (w.kind === "answer" || w.kind === "follow_up" || w.kind === "decision") {
+        if (w.answers_question_id) answerTexts.set(w.answers_question_id, m.text);
         later.set(w.work_item_id, "input");
       }
     }
@@ -3915,6 +3960,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     onOpenWork={openWork}
                     question={m.work?.kind === "question" ? questionState.get(m.id) : undefined}
                     onReplyQuestion={m.work?.kind === "question" && questionState.get(m.id) === "open" && !readOnly && !conv?.archived ? () => beginReply(m.work!.work_item_id, m.id) : undefined}
+                    chosenOption={answerTexts.get(m.id)}
+                    onChooseOption={m.work?.kind === "question" && questionState.get(m.id) === "open" && !readOnly && !conv?.archived ? label => chooseOption(m.work!.work_item_id, m.id, label) : undefined}
                     onAddToWork={!readOnly && !conv?.archived && activeOrDoneWork.length > 0 ? addToWork : undefined}
                     onQuote={readOnly || conv?.archived ? undefined : (x, gesture) => addQuote([x], gesture)}
                     onLocate={locate}
@@ -4076,6 +4123,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
             }}
             onOpenDraft={openWorkDraft}
             onReplyQuestion={(id) => beginReply(id)}
+            onChooseOption={readOnly || conv?.archived ? undefined : chooseOption}
             onChanged={() => {
               loadWork();
               onChanged();
