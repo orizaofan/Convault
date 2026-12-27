@@ -54,8 +54,8 @@
   .composer .quote-bar { padding: 3px 6px; gap: 2px; border-radius: 16px; }
   .quote-chips {
     flex-flow: column nowrap;
-    /* Two 46px chips and their gap fit above the keyboard; keep a scrollable row on short screens. */
-    max-height: clamp(48px, calc(var(--viewport-height, 100dvh) - 275px), 118px);
+    /* Reserve space for the stream and a two-line draft. At 415px both references fit. */
+    max-height: clamp(48px, calc(var(--viewport-height, 100dvh) - 310px), 118px);
     overflow: hidden auto;
     overscroll-behavior-y: contain;
     scrollbar-width: none;
