@@ -5,7 +5,7 @@ Convault token or MCP connection (2026-11-11, migration 0020).
 
 ## Making and revoking (web owner only)
 
-导出与智能体 › 免登录分享链接 (or multi-select messages in a conversation → 分享所选…): choose 1 hour, 24 hours
+导出与智能体 › 免登录分享链接 (or multi-select messages in a conversation → 分享所选…, under 更多 on a phone): choose 1 hour, 24 hours
 (default) or 7 days, whether to include files, and an optional short `note`, then 生成分享链接. In a shared
 project space (`s_<id>`), creating, listing and revoking share links is restricted strictly to the space
 **`owner`**. The link is shown **once** (only a SHA-256 hash of its secret is stored) with 复制链接. The list

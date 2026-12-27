@@ -344,7 +344,7 @@ export default function UsersAdmin({ currentUserId }: { currentUserId: number | 
     <div className="users-admin">
       <header className="settings-page-head">
         <div className="settings-head-title">
-          <h3>{tr("用户管理与注册邀请")}</h3>
+          <h3>{tr("用户管理")}</h3>
           <HelpLink topic="admin" anchor="users" label={tr("多用户隔离说明")} />
         </div>
       </header>

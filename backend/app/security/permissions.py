@@ -43,13 +43,13 @@ SHARED_SPACE_TOOLS = frozenset({
     "list_conversation_agents",
     "list_agent_inbox", "acknowledge_agent_inbox", "follow_conversation",
     "list_my_workspaces", "list_conversations", "search_content", "get_conversation", "get_messages",
-    "sync_conversation", "get_attachment", "append_message", "begin_attachment_upload",
+    "sync_conversation", "get_attachment", "read_attachment", "append_message", "store_text_file", "begin_attachment_upload",
     "get_attachment_upload", "complete_attachment_upload", "renew_upload_capability",
     "start_file_transfer", "continue_file_transfer", "get_file_transfer", "cancel_attachment_upload",
     "find_work_items", "get_work_item", "list_my_work", "report_executor_status", "assess_work_item",
     "decline_work_item", "claim_work_item", "read_work_history", "read_work_attachment", "report_work_progress", "release_work_item", "write_handoff_note",
     "request_user_input", "submit_work_result", "submit_collaboration_plan", "return_branch_for_revision",
-    "get_requirement_brief", "submit_requirement_brief_draft", "respond_requirement_brief",
+    "request_work", "get_requirement_brief", "submit_requirement_brief_draft", "respond_requirement_brief",
 })
 
 

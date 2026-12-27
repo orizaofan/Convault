@@ -13,11 +13,11 @@ import { tr } from "../i18n";
 import { canSystemShareFiles, localOfficeOpenLabel, openAttachmentViaSystemShare, useLocalAttachment } from "../localFileCache";
 import { notify } from "./Dialog";
 import ReturnRevision from "./ReturnRevision";
+import TextPreview from "./TextPreview";
 
 type Available = Extract<RevisionVersion, { available: true }>;
 
-// Loaded when a text, PDF, Office, or ZIP archive file is first opened, not with the app.
-const TextPreview = lazy(() => import("./TextPreview"));
+// Keep the heavier document readers out of the conversation bundle.
 const PdfPreview = lazy(() => import("./PdfPreview"));
 const ArchivePreview = lazy(() => import("./ArchivePreview"));
 const OfficePreview = lazy(() => import("./OfficePreview"));
@@ -246,6 +246,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
   const [failed, setFailed] = useState<ReadonlySet<string>>(new Set());
   const [sizes, setSizes] = useState<Record<string, { w: number; h: number }>>({});
   const stage = useRef<HTMLDivElement>(null);
+  const info = useRef<HTMLElement>(null);
   const box = useBox(stage);
   const narrow = usePhone();
   const openedOnPhone = useRef(narrow);
@@ -418,6 +419,11 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
     return n ? Math.min(paneW / n.w, paneH / n.h) : 1;
   }));
   const scale = zoom === "fit" ? fit : zoom;
+  // 与第 N 版对比 sits below the picture on a phone. Come back up, so the version switch is in full view.
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (compare && narrow) body.current?.scrollTo({ top: 0 });
+  }, [compare, narrow]);
   const widthOf = (v?: Available) => {
     const n = natural(v);
     return n ? Math.max(1, Math.round(n.w * scale)) : 0;
@@ -451,6 +457,28 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
     </>
   );
 
+  const textActions = narrow && fileMeta && cur?.text_preview && !cur.preview && !compare && !curLocal.officeApp;
+  const download = cur && (
+    <a
+      className={curLocal.officeApp ? "viewer-row" : "btn primary viewer-main"}
+      href={curLocal.localBlobUrl ?? url(`/api/attachments/${cur.attachment_id}/content`)}
+      download={cur.original_name}
+      onClick={(e) => {
+        if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
+          e.preventDefault();
+          void curLocal.saveToDisk().then((res) => {
+            if (res && res.boundPath) {
+              notify(tr("已写入本机文件夹：{path}", { path: res.boundPath }), "info");
+            }
+          });
+        }
+      }}
+      tabIndex={0}
+    >
+      <Icon name="download" size={17} /> {tr("下载原文件")}
+    </a>
+  );
+
   return (
     <div className="viewer" onTouchStart={edgeClose} role="dialog" aria-modal="true" onKeyDown={onTab} aria-label={cur ? tr("预览 {original_name}", { original_name: cur.original_name }) : tr("预览")}>
       <div className="viewer-bar">
@@ -479,7 +507,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
         </button>
       </div>
 
-      <div className="viewer-body">
+      <div className="viewer-body" ref={body}>
         <div className={`viewer-stage${compare && !narrow ? " two" : ""}`} ref={stage}>
           {!narrow && steps}
           {error && (
@@ -530,9 +558,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                       <ArchivePreview key={v.attachment_id} attachmentId={v.attachment_id} originalName={v.original_name} />
                     </Suspense>
                   ) : v.text_preview && !v.preview && !compare ? (
-                    <Suspense fallback={<div className="text-preview-state" role="status">{tr("正在读取文本…")}</div>}>
-                      <TextPreview key={v.attachment_id} id={v.attachment_id} name={v.original_name} size={v.size_bytes} onClose={onClose} />
-                    </Suspense>
+                    <TextPreview key={v.attachment_id} id={v.attachment_id} name={v.original_name} size={v.size_bytes} onClose={onClose} />
                   ) : !v.preview || failed.has(v.attachment_id) ? (
                     <div className="viewer-msg">
                       <FileBadge name={v.original_name} mime={v.mime} />
@@ -597,8 +623,19 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
           )}
         </div>
 
+        {textActions && (
+          <div className="viewer-text-actions">
+            <button type="button" className="btn" onClick={() => {
+              info.current?.focus({ preventScroll: true });
+              info.current?.scrollIntoView({ block: "start" });
+            }}>
+              {tr("文件信息")} <Icon name="chevronDown" size={16} />
+            </button>
+            {download}
+          </div>
+        )}
         {cur && fileMeta && (
-          <aside className="viewer-info" aria-label={tr("文件信息")}>
+          <aside ref={info} tabIndex={textActions ? 0 : undefined} className="viewer-info" aria-label={tr("文件信息")}>
             <header key={cur.attachment_id} className="viewer-head">
               <FileBadge name={cur.original_name} mime={cur.mime} className="small-badge" />
               <div>
@@ -660,24 +697,7 @@ export default function FileViewer({ target, readOnly = false, canModerate = tru
                   {localOfficeOpenLabel(curLocal.officeApp.appName)}
                 </button>
               )}
-              <a
-                className={curLocal.officeApp ? "viewer-row" : "btn primary viewer-main"}
-                href={curLocal.localBlobUrl ?? url(`/api/attachments/${cur.attachment_id}/content`)}
-                download={cur.original_name}
-                onClick={(e) => {
-                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey) {
-                    e.preventDefault();
-                    void curLocal.saveToDisk().then((res) => {
-                      if (res && res.boundPath) {
-                        notify(tr("已写入本机文件夹：{path}", { path: res.boundPath }), "info");
-                      }
-                    });
-                  }
-                }}
-                tabIndex={0}
-              >
-                <Icon name="download" size={17} /> {tr("下载原文件")}
-              </a>
+              {!textActions && download}
               {suggested && (
                 <button className="viewer-row" aria-pressed={compare}
                   onClick={() => compare ? selectFile(id) : setPair({ active: id, other: suggested.attachment_id })}>

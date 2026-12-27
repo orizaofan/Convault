@@ -238,6 +238,19 @@ export function PhaseChip({ w, readOnly = false, variant }: {
   return <WorkProgress w={w} label={label} tone={tone} variant={variant === "list" ? "mark" : variant} />;
 }
 
+/** The inspector's status, mark and words together. Both fade in when the status changes while it is open. */
+function DetailPhase({ w, readOnly }: { w: PhaseItem; readOnly?: boolean }) {
+  const [label] = phaseBadge(w, !!readOnly);
+  const opened = useRef(label);
+  const changed = useRef(false);
+  if (label !== opened.current) changed.current = true;
+  return (
+    <span key={label} className="detail-phase" data-changed={changed.current || undefined}>
+      <PhaseChip w={w} readOnly={readOnly} variant="detail" />
+    </span>
+  );
+}
+
 // A conversation with tasks shows one status in lists (2026-11-14, QA-01): the most actionable one, in the
 // words the task inspector and 继续工作 use, never a raw in_progress. A question comes first, then an
 // executor that cannot go on, then other things to act on; activity last. Delivered and cancelled tasks
@@ -1019,7 +1032,8 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
     confirmDialog({
       title: tr("取消任务「{title}」？", { title: w.title }),
       danger: true,
-      confirmLabel: tr("取消任务"),
+      cancelLabel: tr("保留任务"),
+      confirmLabel: tr("确认取消任务"),
       busyLabel: tr("取消中…"),
       body: <p>{tr("执行者正在进行的尝试将不能再写入结果。指令、资料和已有结果都会保留，之后可以「继续」。")}</p>,
       action: async () => {
@@ -1049,19 +1063,21 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
           {w.executor && <AgentAvatar seed={w.executor.token_id} size={36} state={taskMotion(w).state} live priority={8} />}
           <div className="work-heading">
             <h4 data-phone-preview="title">{w.title}</h4>
-            {w.executor && <span className="muted small">{w.executor.name ?? tr("执行者")}</span>}
+            <div className="work-subline">
+              <button type="button" className="progress-trigger" aria-expanded={progressOpen} aria-controls={progressId}
+                aria-label={tr("任务进展") + " · " + phaseBadge(planned ?? w, !!readOnly)[0]} title={nowLine}
+                onClick={() => setProgressOpen(value => !value)}
+                onKeyDown={e => {
+                  if (progressOpen && e.key === "Escape") {
+                    e.stopPropagation();
+                    setProgressOpen(false);
+                  }
+                }}>
+                <DetailPhase w={planned ?? w} readOnly={readOnly} />
+              </button>
+              {w.executor && <span className="muted small">{w.executor.name ?? tr("执行者")}</span>}
+            </div>
           </div>
-          <button type="button" className="progress-trigger" aria-expanded={progressOpen} aria-controls={progressId}
-            aria-label={tr("任务进展") + " · " + phaseBadge(planned ?? w, !!readOnly)[0]} title={nowLine}
-            onClick={() => setProgressOpen(value => !value)}
-            onKeyDown={e => {
-              if (progressOpen && e.key === "Escape") {
-                e.stopPropagation();
-                setProgressOpen(false);
-              }
-            }}>
-            <PhaseChip w={planned ?? w} readOnly={readOnly} variant="detail" />
-          </button>
           {!readOnly && open && (
             <Menu
               label={tr("任务操作")}

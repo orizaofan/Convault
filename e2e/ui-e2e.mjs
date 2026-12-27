@@ -168,7 +168,7 @@ try {
   await page.locator(".token-list [data-token-id]", { hasText: "e2e token" }).first().getByRole("button", { name: "吊销" }).click();
   await appDialog(page, "accept");
   await page.goto(`${BASE}/#/settings/im`);
-  await page.getByRole("heading", { name: "IM 平台接入" }).waitFor();
+  await page.getByRole("heading", { name: "IM 接入" }).waitFor();
   await page.getByText(/主动外发消息已(启用|关闭)。/).waitFor();
   await page.screenshot({ path: path.join(OUT, "6-settings-im.png") });
   await page.goto(`${BASE}/#/settings/status`);

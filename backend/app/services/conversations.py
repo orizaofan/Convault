@@ -842,8 +842,10 @@ def post_message(
     work: dict[str, Any] | None = None,
     max_chars: int = 100_000,
     max_attachments: int = 50,
+    mention_report: list[dict[str, Any]] | None = None,
 ) -> tuple[Message, bool]:
     """Append a message. Returns (message, created). Idempotent on client_message_id.
+    mention_report, when given, receives what happened to each named agent.
 
     The conversation row is locked FOR UPDATE while the seq is assigned, so
     message seqs within a conversation are committed in order. Export snapshots
@@ -966,7 +968,9 @@ def post_message(
     publish_event(db, "message", conv.id, seq=msg.seq, action="posted", work_item_id=work_item_id)
     if mention_token_ids:
         from .attention import mention, author_token
-        mention(db, conv.id, msg.id, mention_token_ids, author=author_token(msg))
+        report = mention(db, conv.id, msg.id, mention_token_ids, author=author_token(msg))
+        if mention_report is not None:
+            mention_report.extend(report)
     return msg, True
 
 

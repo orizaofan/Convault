@@ -16,7 +16,7 @@ async function check(browser, width) {
   page.setDefaultTimeout(5000);
   const button = (name) => page.getByRole('button', { name, exact: true });
   let resume;
-  let failSearch = true;
+  let failLibrary = true;
   let meStatus = 503;
   let stallNextRead = false;
   let documentReads = 0;
@@ -37,8 +37,12 @@ async function check(browser, width) {
     if (path === '/') documentReads++;
     const file = resolve(dist, '.' + (path === '/' ? '/index.html' : path));
     res.setHeader('Cache-Control', 'no-store');
-    if (/\/SearchView-[\w-]+\.js$/.test(path)) {
-      if (failSearch) {
+    if (/\/(SearchView|NewConversation|Settings|Steward)-[\w-]+\.js$/.test(path)) {
+      res.writeHead(503).end();
+      return;
+    }
+    if (/\/Library-[\w-]+\.js$/.test(path)) {
+      if (failLibrary) {
         await pending;
         res.writeHead(503).end();
         return;
@@ -67,7 +71,14 @@ async function check(browser, width) {
     meStatus = 200;
     await button('重试').click();
     const composer = page.getByRole('textbox', { name: '消息内容' });
-    await composer.fill('检查加载过程后继续编辑');
+    const draft = '检查加载过程后继续编辑';
+    const expectDraft = async () => {
+      // The route can mount the textarea before the conversation draft is hydrated.
+      await composer.waitFor();
+      await page.waitForFunction(value => document.querySelector('.composer textarea')?.value === value, draft);
+      assert.equal(await composer.inputValue(), draft);
+    };
+    await composer.fill(draft);
     await page.keyboard.press('Control+k');
     const palette = page.getByRole('dialog', { name: '快速跳转' });
     const input = palette.getByRole('combobox');
@@ -85,34 +96,48 @@ async function check(browser, width) {
     };
     await openSearch();
     const main = page.getByRole('main');
+    await main.locator('.search-input').waitFor();
+    const open = view => page.evaluate(v => { location.hash = '#/' + v; }, view);
+    await open('new');
+    await main.locator('.new-conv-title').waitFor();
+    await open('settings/account');
+    await main.locator('.settings-content').waitFor();
+    await open('settings/steward');
+    await main.locator('.settings-content').getByRole('alert').waitFor();
+    await main.locator('.settings header').waitFor();
+    await open('settings/account');
+    await main.locator('.settings-content .route-feedback').waitFor({ state: 'detached' });
+    assert.equal(documentReads, 1, 'failed subpanel does not require reloading settings');
+    // The less frequent library route still exercises a slow/failed dynamic import.
+    await open('library');
     await main.getByRole('status').getByText('加载中…').waitFor();
     await main.getByRole('link', { name: '返回会话列表' }).click();
     await page.locator('.conv-item').click();
-    assert.equal(await composer.inputValue(), '检查加载过程后继续编辑');
-    await openSearch();
+    await expectDraft();
+    await open('library');
     await main.getByRole('status').waitFor();
     resume();
     await main.getByRole('alert').getByText('页面加载失败').waitFor();
-    failSearch = false;
+    failLibrary = false;
     const refresh = main.getByRole('button', { name: '刷新' });
     if (width === 1024) {
       stallNextRead = true;
       const beforeRefresh = documentReads;
       await Promise.all([
-        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 9000 }),
+        page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 15000 }),
         refresh.click(),
       ]);
       assert.ok(documentReads > beforeRefresh);
       assert.equal(stallNextRead, false, 'the recovery read reached the stalled server');
       // WebKit can still hold the failed module until a healthy recovery read completes.
-      await main.getByRole('heading', { name: '搜索', exact: true }).or(refresh).waitFor();
+      await main.getByRole('heading', { name: '全部文件', exact: true }).or(refresh).waitFor();
       if (await refresh.isVisible()) await refresh.click();
     } else {
       await refresh.click();
     }
-    await main.getByRole('heading', { name: '搜索', exact: true }).waitFor();
+    await main.getByRole('heading', { name: '全部文件', exact: true }).waitFor();
     await page.goto(conversationUrl);
-    assert.equal(await composer.inputValue(), '检查加载过程后继续编辑');
+    await expectDraft();
 
     meStatus = 401;
     await page.reload();

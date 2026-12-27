@@ -108,9 +108,9 @@ try {
   await form.getByRole("button", { name: "只读 / 导出" }).click();
   assert(await form.locator("label.check", { hasText: `令牌设置甲 ${STAMP}` }).locator("input").isChecked(), "a preset change keeps the conversation choice");
   await form.locator("label.check", { hasText: `令牌设置甲 ${STAMP}` }).locator("input").uncheck();
-  assert((await form.locator(".form-sec[aria-label='会话范围'] > p").innerText()).includes("至少选择一个会话"), "empty selection explained for read-only");
+  assert((await form.locator(".settings-block[aria-label='会话范围'] #token-scope-note").innerText()).includes("至少选择一个会话"), "empty selection explained for read-only");
   await form.getByRole("button", { name: "执行端" }).click();
-  assert((await form.locator(".form-sec[aria-label='会话范围'] > p").innerText()).includes("不是全部会话"), "empty selection explained for an executor, never 'everything'");
+  assert((await form.locator(".settings-block[aria-label='会话范围'] #token-scope-note").innerText()).includes("不是全部会话"), "empty selection explained for an executor, never 'everything'");
   await form.getByRole("button", { name: "只读 / 导出" }).click();
   await form.locator("label.check", { hasText: `令牌设置甲 ${STAMP}` }).locator("input").check();
   await form.locator(".perm-details > summary").click();

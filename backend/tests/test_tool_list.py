@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.mcp_server import TOOL_PERMISSIONS
+from app.mcp_server import CORE_TOOLS, STEWARD_TOOLS, TOOL_PERMISSIONS
 
 from .conftest import make_token, new_conversation
 from .test_recorder import RECORDER, tool
@@ -25,7 +25,7 @@ def test_each_token_sees_what_it_may_use(client, anon):
     intake = make_token(client, "接收端", [], permissions=INTAKE)
     executor = make_token(client, "执行端", [], permissions=EXECUTOR)
     everything = listed(anon, make_token(client, "全部", [], permissions=[*INTAKE, "execute_work", "organize"]))
-    assert set(TOOL_PERMISSIONS) <= everything  # every name in the map is a real tool
+    assert set(TOOL_PERMISSIONS) - STEWARD_TOOLS - {"request_work"} <= everything  # every name in the map is a real tool
     attention = {"list_conversation_agents", "list_agent_inbox", "acknowledge_agent_inbox", "follow_conversation"}
     assert all(TOOL_PERMISSIONS[name] == {"read"} for name in attention)
     read_tools = (everything - set(TOOL_PERMISSIONS)) | attention
@@ -38,7 +38,8 @@ def test_each_token_sees_what_it_may_use(client, anon):
     assert not rec & {"create_work_item", "claim_work_item", "organize_conversations", "claim_steward_run"}
     assert "create_work_item" in listed(anon, intake) and "claim_work_item" not in listed(anon, intake)
     ex = listed(anon, executor)
-    assert {"claim_work_item", "submit_work_result", "append_message", "claim_steward_run"} <= ex
+    assert {"claim_work_item", "submit_work_result", "append_message"} <= ex
+    assert not ex & STEWARD_TOOLS  # until it is made the Steward's executor
     assert "create_conversation" not in ex and "create_work_item" not in ex
     # Hidden is not the only guard: a call is still refused.
     assert "permission" in tool(anon, reader, "append_message", conversation_id=cid, text="x", idempotency_key="tl-key-0001")["error"]

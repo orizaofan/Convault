@@ -83,19 +83,19 @@ export function ProfileEditor({ id, card = {}, active, busy, run }: {
       <button className="btn small" disabled={busy} onClick={() => setConfirm(undefined)}>{tr("取消")}</button>
     </div> : <>
       {card.requested && <p className="small" role="status">{tr("已允许代写一次。请告诉智能体用原连接调用 propose_agent_profile 提交介绍和标签。草稿仅你可见。")}</p>}
-      <div className="bot-actions">
-        <button className="btn small" disabled={busy} onClick={() => open(card.draft ?? card.published)}>
+      <div className="agent-links">
+        <button className="link-btn small" disabled={busy} onClick={() => open(card.draft ?? card.published)}>
           {card.draft ? tr("审核代写草稿") : tr("编辑名片")}
         </button>
-        <button className="btn small" disabled={busy || (!active && !card.draft && !card.requested)}
+        <button className="link-btn small" disabled={busy || (!active && !card.draft && !card.requested)}
           onClick={() => update(card.draft || card.requested ? "cancel" : "request")}>
           {card.draft ? tr("丢弃草稿") : card.requested ? tr("取消代写") : tr("允许智能体代写一次")}
         </button>
-        {card.requested && <button className="btn small" onClick={async () => {
+        {card.requested && <button className="link-btn small" onClick={async () => {
           try { await navigator.clipboard.writeText(prompt); setCopied(version); }
           catch { setError(prompt); }
         }}>{copied === version ? tr("已复制") : tr("复制代写指令")}</button>}
-        {card.published && <button className="btn small" disabled={busy} onClick={() => setConfirm(version)}>{tr("撤下名片")}</button>}
+        {card.published && <button className="link-btn small" disabled={busy} onClick={() => setConfirm(version)}>{tr("撤下名片")}</button>}
       </div>
     </>}
   </section>;

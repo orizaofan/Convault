@@ -24,6 +24,9 @@ const FILTERS: [FilterKey, string][] = [
   ["generated", tk("任务产出")],
 ];
 
+// On a phone the other types open with 筛选; the one in use always shows.
+const EVERYDAY = new Set<FilterKey>(["all", "image", "document", "generated"]);
+
 // 全部文件 / All files: every conversation's files in one place (GET /api/files).
 // Supports type/role filtering, newest/largest sorting, and list/gallery grid views.
 export default function Library({ readOnly = false }: { readOnly?: boolean } = {}) {
@@ -39,6 +42,7 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
   const [filter, setFilter] = useState<FilterKey>(saved?.filter ?? "all");
   const [sort, setSort] = useState<SortKey>(saved?.sort ?? "newest");
   const [viewMode, setViewMode] = useState<ViewMode>(saved?.viewMode ?? "list");
+  const [optionsOpen, setOptionsOpen] = useState(false);
   const [items, setItems] = useState<FileItem[]>([]);
   const [next, setNext] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
@@ -114,7 +118,7 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
             <HelpButton topic="files" />
           </div>
         </header>
-        <div className="library-tools">
+        <div className={`library-tools${optionsOpen ? " open" : ""}`}>
           <input
             type="search"
             value={q}
@@ -122,61 +126,67 @@ export default function Library({ readOnly = false }: { readOnly?: boolean } = {
             placeholder={tr("按文件名筛选")}
             aria-label={tr("按文件名筛选")}
           />
-          <span className="seg" role="group" aria-label={tr("排序方式")}>
-            <button
-              type="button"
-              className={sort === "newest" ? "active" : ""}
-              aria-pressed={sort === "newest"}
-              onClick={() => setSort("newest")}
-            >
-              {tr("最新")}
-            </button>
-            <button
-              type="button"
-              className={sort === "largest" ? "active" : ""}
-              aria-pressed={sort === "largest"}
-              onClick={() => setSort("largest")}
-            >
-              {tr("按大小")}
-            </button>
-          </span>
-          <span className="seg" role="group" aria-label={tr("视图模式")}>
-            <button
-              type="button"
-              className={viewMode === "list" ? "active" : ""}
-              aria-pressed={viewMode === "list"}
-              onClick={() => setViewMode("list")}
-            >
-              {tr("列表")}
-            </button>
-            <button
-              type="button"
-              className={viewMode === "grid" ? "active" : ""}
-              aria-pressed={viewMode === "grid"}
-              onClick={() => setViewMode("grid")}
-            >
-              {tr("画廊")}
-            </button>
-          </span>
-          <a className="btn small ghost" href={spaceHash("#/search?" + new URLSearchParams({ q: q.trim(), types: "content" }))}
-            onClick={() => history.replaceState({ ...history.state, cvLibrary: {
-              user: getStorageUserId(), space: getActiveSpaceId(), q, filter, sort, viewMode,
-              count: items.length, top: container.current?.scrollTop ?? 0,
-            } }, "")}>
-            {tr("搜索文件内容")}
-          </a>
-          {!getActiveSpaceId() && (
-            <a className="btn small ghost" href="#/settings/account">
-              {tr("本地缓存管理")}
+          <button type="button" className="btn library-filter-toggle" aria-expanded={optionsOpen} aria-controls="library-options"
+            onClick={() => setOptionsOpen(v => !v)}>
+            {tr("筛选")}{sort !== "newest" && <span className="filters-count">1</span>}
+          </button>
+          <div className="library-options" id="library-options">
+            <span className="seg" role="group" aria-label={tr("排序方式")}>
+              <button
+                type="button"
+                className={sort === "newest" ? "active" : ""}
+                aria-pressed={sort === "newest"}
+                onClick={() => setSort("newest")}
+              >
+                {tr("最新")}
+              </button>
+              <button
+                type="button"
+                className={sort === "largest" ? "active" : ""}
+                aria-pressed={sort === "largest"}
+                onClick={() => setSort("largest")}
+              >
+                {tr("按大小")}
+              </button>
+            </span>
+            <span className="seg" role="group" aria-label={tr("视图模式")}>
+              <button
+                type="button"
+                className={viewMode === "list" ? "active" : ""}
+                aria-pressed={viewMode === "list"}
+                onClick={() => setViewMode("list")}
+              >
+                {tr("列表")}
+              </button>
+              <button
+                type="button"
+                className={viewMode === "grid" ? "active" : ""}
+                aria-pressed={viewMode === "grid"}
+                onClick={() => setViewMode("grid")}
+              >
+                {tr("画廊")}
+              </button>
+            </span>
+            <a className="btn small ghost" href={spaceHash("#/search?" + new URLSearchParams({ q: q.trim(), types: "content" }))}
+              onClick={() => history.replaceState({ ...history.state, cvLibrary: {
+                user: getStorageUserId(), space: getActiveSpaceId(), q, filter, sort, viewMode,
+                count: items.length, top: container.current?.scrollTop ?? 0,
+              } }, "")}>
+              {tr("搜索文件内容")}
             </a>
-          )}
+            {!getActiveSpaceId() && (
+              <a className="btn small ghost" href="#/settings/account">
+                {tr("本地缓存管理")}
+              </a>
+            )}
+          </div>
         </div>
         <div className="library-chips" role="group" aria-label={tr("按文件类型筛选")}>
           {FILTERS.map(([k, label]) => (
             <button
               key={k}
               type="button"
-              className={`chip${filter === k ? " active" : ""}`}
+              className={`chip${filter === k ? " active" : ""}${EVERYDAY.has(k) ? "" : " extra"}`}
               aria-pressed={filter === k}
               onClick={() => {
                 setFilter(k);

@@ -282,8 +282,26 @@ def _message_result(settings: Settings, m: Message, *, replayed: bool,
             for a in m.attachments
         ],
         "web_url": web_url(settings, m.conversation_id),
+        **({"reply_to_message_id": m.reply_to_message_id} if m.reply_to_message_id else {}),
+        **_delivery_receipt((m.provider_metadata or {}).get("notified")),
         **({"safety_warnings": warnings} if warnings else {}),
     }
+
+
+def _delivery_receipt(notified: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Which agents were notified and whether a wake-up was queued, as decided when the note was saved."""
+    if not notified:
+        return {}
+    states = {n["wake"] for n in notified}
+    notes = []
+    if "paused" in states:
+        notes.append("Agents have exchanged several messages in a row here, so wake-ups are paused until a person "
+                     "posts. The note is in the agent's inbox. Do not resend it.")
+    if "not_configured" in states:
+        notes.append("not_configured: no wake-up is set up for that agent. It sees the note when it next checks its inbox.")
+    if "not_requested" in states:
+        notes.append("not_requested: a reply alone does not wake an agent. If you need it now, mention it in your next note.")
+    return {"notified": notified, **({"delivery_note": " ".join(notes)} if notes else {})}
 
 
 def bind_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: list[str]) -> tuple[list[str], list[UploadSession]]:
@@ -361,7 +379,9 @@ def token_sender(tok: ApiToken, label: str | None) -> dict[str, Any]:
 
 def append_message(settings: Settings, token_id: str, *, conversation_id: str, text: str,
                    upload_ids: list[str] | None, author_label: str | None, idempotency_key: str,
-                     original_source: dict[str, Any] | None = None, mention_token_ids: list[str] | None = None) -> dict[str, Any]:
+                   original_source: dict[str, Any] | None = None, mention_token_ids: list[str] | None = None,
+                   reply_to_message_id: str | None = None,
+                   reference_message_ids: list[str] | None = None) -> dict[str, Any]:
     key = _check_key(idempotency_key)
     text = (text or "").replace("\r\n", "\n")
     upload_ids = list(dict.fromkeys(upload_ids or []))
@@ -372,6 +392,10 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
         payload["original_source"] = original_source
     if mention_token_ids:
         payload["mention_token_ids"] = sorted(set(mention_token_ids))
+    if reply_to_message_id:
+        payload["reply_to_message_id"] = reply_to_message_id
+    if reference_message_ids:
+        payload["reference_message_ids"] = list(dict.fromkeys(reference_message_ids))
     digest = _digest("append_message", payload)
 
     def found(db: Session, tok: ApiToken, mid: str) -> dict[str, Any]:
@@ -408,8 +432,11 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
         if original:
             sender["original"] = original
         prov = Provenance(source_kind="agent", sender=sender, original_event_at=original_time)
+        notified: list[dict[str, Any]] = []
         m, _ = conv_svc.post_message(db, conversation_id, text, attachment_ids, provenance=prov,
-                                     mention_token_ids=mention_token_ids,
+                                     mention_token_ids=mention_token_ids, mention_report=notified,
+                                     reply_to_message_id=reply_to_message_id or None,
+                                     reference_message_ids=reference_message_ids,
                                      created_by_token_id=tok.id,
                                      max_chars=settings.recorder_max_note_chars,
                                      max_attachments=settings.max_attachments_per_message)
@@ -437,6 +464,10 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
             ),
             custom_file=settings.risk_rules_file,
         )
+        from .attention import reply_receipt
+        notified += reply_receipt(db, m, tok.id)
+        if notified:  # kept so that a retry after a lost response returns the same receipt
+            m.provider_metadata = {**(m.provider_metadata or {}), "notified": notified}
         if out_signals:
             m.provider_metadata = {**(m.provider_metadata or {}), "risk_signals": out_signals}
         _remember(db, tok, key, "append_message", digest, m.id)
@@ -495,6 +526,54 @@ def begin_upload(settings: Settings, token_id: str, *, conversation_id: str, fil
         return {**up_svc.with_capability(settings, db, s, up_svc.session_dict(settings, s)), "replayed": False}
 
     return _idempotent(write, replay)
+
+
+# Plain text an agent can write out in a tool call. Office files and PDFs need real bytes.
+TEXT_FILE_EXTENSIONS = ("md", "markdown", "txt", "csv", "tsv", "json", "html", "xml", "yaml", "yml", "srt", "vtt", "ics")
+MAX_TEXT_FILE_BYTES = 512 * 1024
+
+
+def store_text_file(settings: Settings, store: BlobStore, token_id: str, *, conversation_id: str, filename: str,
+                    text: str, idempotency_key: str) -> dict[str, Any]:
+    """A text file passed inside the call, through the ordinary upload session (same limits, checks and
+    cleanup). Every step can be repeated, so a retry with the same key continues where it stopped."""
+    name = (filename or "").strip()
+    if name.rpartition(".")[2].lower() not in TEXT_FILE_EXTENSIONS or "." not in name:
+        raise Invalid(f"filename must end in one of: {', '.join('.' + e for e in TEXT_FILE_EXTENSIONS)}. "
+                      "Text cannot become a Word, Excel or PDF file here; upload those with "
+                      "begin_attachment_upload. " + NOT_SAVED)
+    if not text.strip() or "\x00" in text:
+        raise Invalid("text is empty or contains NUL characters. " + NOT_SAVED)
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise Invalid("text is not valid Unicode. " + NOT_SAVED) from None
+    if len(raw) > MAX_TEXT_FILE_BYTES:
+        raise Invalid(f"text is {len(raw)} bytes; at most {MAX_TEXT_FILE_BYTES} fit in one call. Use "
+                      "begin_attachment_upload. " + NOT_SAVED)
+    s = begin_upload(settings, token_id, conversation_id=conversation_id, filename=name, size_bytes=len(raw),
+                     sha256=hashlib.sha256(raw).hexdigest(), mime_type=None, idempotency_key=idempotency_key)
+    with session_scope() as db:
+        p = _token_principal(db, writer_token(db, token_id, UPLOAD_ATTACHMENTS))
+    uid, offset = s["upload_id"], s["received_bytes"]
+    if s["status"] == "pending" and offset < len(raw):
+        rest = raw[offset:]
+        lease, _ = up_svc.claim_chunk(settings, p, uid, offset, len(rest))
+        try:
+            chunk = up_svc.ChunkFile(settings, uid, lease, offset, len(rest))
+        except BaseException:
+            up_svc.release_lease(uid, lease)
+            raise
+        try:
+            chunk.write(rest)
+        except BaseException:
+            chunk.close(keep=False)
+            up_svc.release_lease(uid, lease)
+            raise
+        up_svc.commit_chunk(settings, p, uid, lease, chunk, len(rest), None)
+    done = complete_upload(settings, store, token_id, uid)
+    return {**{k: done[k] for k in ("upload_id", "status", "file_stored", "attached", "conversation_id", "original_name",
+                                    "size_bytes", "sha256", "expires_at", "next_step")}, "replayed": s["replayed"]}
 
 
 def complete_upload(settings: Settings, store: BlobStore, token_id: str, upload_id: str,

@@ -1,3 +1,4 @@
+import { SettingsBlock } from "./SettingsBlock";
 import { useEffect, useState } from "react";
 import { formatDateTime } from "../format";
 import { tr } from "../i18n";
@@ -130,19 +131,17 @@ export default function WorkerHealth({ workers, observed }: { workers: Worker[];
   }, []);
   const ordered = [...workers].sort((a, b) => a.worker_id.localeCompare(b.worker_id));
   return (
-    <section className="heartbeat-panel settings-group">
-      <header>
-        <h4>{tr("后台 Worker")}</h4>
-        <div className="heartbeat-legend">
-          <span className="ok">{tr("正常")}</span>
-          <span className="down">{tr("无响应")}</span>
-          <span className="unknown">{tr("未采样")}</span>
-        </div>
-      </header>
+    <SettingsBlock className="settings-group" blockClass="heartbeat-panel" title={tr("后台 Worker")} action={
+      <div className="heartbeat-legend">
+        <span className="ok">{tr("正常")}</span>
+        <span className="down">{tr("无响应")}</span>
+        <span className="unknown">{tr("未采样")}</span>
+      </div>
+    }>
       {workers.length ? <>
         {ordered.map(w => <WorkerStrip key={w.worker_id} worker={w} observed={observed} end={Math.max(end, observed)} />)}
         <div className="heartbeat-axis"><span>{tr("近 24 分钟 · 每格 1 分钟")}</span><span>{tr("现在")}</span></div>
       </> : <p className="error-text small">{tr("没有检测到 Worker 心跳：导出生成与过期清理不会执行。")}</p>}
-    </section>
+    </SettingsBlock>
   );
 }

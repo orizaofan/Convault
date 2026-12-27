@@ -86,7 +86,9 @@ async function phoneDrawer(page) {
   const taskActions = work.getByRole('button', { name: '任务操作' });
   await taskActions.press('Enter');
   await page.getByRole('menuitem', { name: '取消任务' }).press('Enter');
-  await focused(page.getByRole('alertdialog'), { within: true });
+  const cancelDialog = page.getByRole('alertdialog');
+  await focused(cancelDialog.getByRole('button', { name: '保留任务', exact: true }));
+  await cancelDialog.getByRole('button', { name: '确认取消任务', exact: true }).waitFor();
   await page.keyboard.press('Escape');
   await focused(taskActions);
   await back.press('Enter');

@@ -33,14 +33,10 @@ export default function DraftQuoteStrip({ quotes, collapsed, assigning, userId, 
     const target = active.current;
     if (!feedback || !list || !target) return;
     const reveal = () => {
-      if (target === list.lastElementChild) {
-        list.scrollLeft = list.scrollWidth;
-        return;
-      }
       const box = target.getBoundingClientRect();
       const bounds = list.getBoundingClientRect();
-      if (box.right > bounds.right) list.scrollLeft += Math.ceil(box.right - bounds.right);
-      else if (box.left < bounds.left) list.scrollLeft -= Math.ceil(bounds.left - box.left);
+      if (box.bottom > bounds.bottom) list.scrollTop += Math.ceil(box.bottom - bounds.bottom);
+      else if (box.top < bounds.top) list.scrollTop -= Math.ceil(bounds.top - box.top);
     };
     reveal();
     // Focusing the composer can resize the strip after React commits the new row.
@@ -99,7 +95,7 @@ export default function DraftQuoteStrip({ quotes, collapsed, assigning, userId, 
                   aria-label={tr("设为主回复 #{seq}", { seq: m.seq })}
                   onClick={() => {
                     update(cur => [m, ...cur.filter(row => row.id !== m.id)]);
-                    if (strip.current) strip.current.scrollLeft = 0;
+                    if (strip.current) strip.current.scrollTop = 0;
                   }}>{tr("设为主回复")}</button>)}
             <button type="button" className="icon-btn quote-chip-rm" aria-label={tr("移除引用 #{seq}", { seq: m.seq })}
               onClick={() => remove(m.id)}>

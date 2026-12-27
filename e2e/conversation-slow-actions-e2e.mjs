@@ -1,7 +1,7 @@
 // Run against a production build. Only synthetic API data is used.
 import assert from 'node:assert/strict';
 import { chromium, webkit } from 'playwright';
-import { conversation, conversationResponses, list, mockApi, prefix } from './conversation-fixture.mjs';
+import { conversation, conversationResponses, file, list, mockApi, prefix } from './conversation-fixture.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const other = { ...conversation, id: 'conv_other', title: 'Second fixture' };
@@ -64,6 +64,9 @@ for (const engine of [chromium, webkit]) {
       blockedShells.push(route.request().url());
       return route.abort();
     });
+    // A text file no longer needs a separate reader chunk. A failed file read
+    // should remain retryable without dismissing the preview or its draft.
+    await page.route('**/api/attachments/att_mobile/text*', route => route.fulfill({ status: 503 }), { times: 1 });
     let failedReader = false;
     await page.route('**/assets/TextPreview-*.js', route => { failedReader = true; return route.abort(); });
     const files = page.locator('.header-actions').getByRole('button', { name: '文件', exact: true });
@@ -73,14 +76,37 @@ for (const engine of [chromium, webkit]) {
     const preview = drawer.getByRole('button', { name: '预览', exact: true });
     await preview.tap();
     const viewer = page.locator('.viewer');
-    await viewer.getByRole('alert').filter({ hasText: '无法生成预览' }).waitFor();
-    assert.ok(failedReader);
+    await viewer.getByRole('alert').filter({ hasText: '读取失败' }).waitFor();
+    await viewer.getByRole('button', { name: '重试', exact: true }).click();
+    await viewer.locator('.text-preview-scroll').waitFor();
+    assert.equal(failedReader, false);
+    const actions = viewer.locator('.viewer-text-actions');
+    assert.ok(await actions.evaluate(bar => [...bar.children].every(el => {
+      const r = el.getBoundingClientRect();
+      return r.bottom <= innerHeight + 1 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth;
+    })));
+    await actions.getByRole('button', { name: '文件信息' }).click();
+    await pressed(viewer.locator('.viewer-info'));
+    await page.keyboard.press('Shift+Tab');
+    await pressed(actions.getByRole('link', { name: '下载原文件' }));
+    await page.keyboard.press('Tab');
+    await pressed(viewer.locator('.viewer-info'));
+    assert.ok(await viewer.locator('.viewer-head').evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
     assert.match(await viewer.getByRole('link', { name: '下载原文件' }).first().getAttribute('href'), /\/att_mobile\/content$/);
     await page.keyboard.press('Escape');
     await viewer.waitFor({ state: 'detached' });
     await pressed(preview);
+    // A reader that is still lazy must fail inside the viewer, preserving navigation.
+    await page.route('**/api/attachments/att_mobile/revisions*', route => route.fulfill({ json: {
+      linked: false, latest_attachment_id: file.id,
+      versions: [{ ...file, preview: 'pdf', text_preview: false, attachment_id: file.id, version: 1, available: true, role: 'original', seq: 1 }],
+    } }));
+    let blockedPdf = false;
+    await page.route('**/assets/PdfPreview-*.js', route => { blockedPdf = true; return route.abort(); });
     await preview.tap();
-    await viewer.waitFor();
+    await viewer.getByRole('alert').filter({ hasText: '无法生成预览' }).waitFor();
+    assert.ok(blockedPdf);
+    assert.match(await viewer.getByRole('link', { name: '下载原文件' }).first().getAttribute('href'), /\/att_mobile\/content$/);
     await page.evaluate(() => history.back());
     await viewer.waitFor({ state: 'detached' });
     await pressed(preview);

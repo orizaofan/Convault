@@ -1507,6 +1507,11 @@ class AgentInbox(Base):
     version: Mapped[int] = mapped_column(BigInteger, default=1)
     seen_version: Mapped[int] = mapped_column(BigInteger, default=0)
     updated_at: Mapped[datetime] = mapped_column(TS, default=_now)
+    # Polling observes the wake as a unit, independently of later silent inbox changes.
+    wake_at: Mapped[datetime | None] = mapped_column(TS)
+    wake_xid: Mapped[int | None] = mapped_column(BigInteger)
+    wake_version: Mapped[int | None] = mapped_column(BigInteger)
+    wake_message_id: Mapped[str | None] = mapped_column(String(40))
 
 
 class WorkLink(Base):

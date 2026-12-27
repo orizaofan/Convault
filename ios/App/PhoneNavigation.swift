@@ -694,8 +694,8 @@ private struct AccountLabel: View {
                 }
             }.frame(width: 52, height: 52).clipShape(Circle()).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(verbatim: account?.name ?? "头像与账户").font(.headline).lineLimit(2).truncationMode(.middle)
-                Text(account == nil ? "更换头像、修改密码与登录方式" : "头像与账户")
+                Text(verbatim: account?.name ?? "账户").font(.headline).lineLimit(2).truncationMode(.middle)
+                Text(account == nil ? "更换头像、修改密码与登录方式" : "账户")
                     .font(.subheadline).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
             Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
@@ -893,11 +893,11 @@ struct PhoneDock: View {
                     if current.personal { group { profileHeader } }
                     group {
                         if current.personal {
-                            row("我的机器人", "cpu", detail: "智能体管理") {
+                            row("我的智能体", "cpu", detail: "参与空间与接单") {
                                 workspace.navigation.perform(.agents, scope: current.scope)
                             }
                             Divider().padding(.leading, 54)
-                            row("机器人接入", "key", detail: "访问令牌") {
+                            row("智能体访问令牌", "key", detail: "连接与权限") {
                                 workspace.navigation.perform(.tokens, scope: current.scope)
                             }
                         } else {

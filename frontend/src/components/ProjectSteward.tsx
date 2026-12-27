@@ -54,9 +54,13 @@ export default function ProjectSteward({ spaceId }: { spaceId: number }) {
   const instructions = tr("汇总本空间上次整理以来的进展、待办和可归档会话，附上依据。首次整理回顾最近一周。在本会话提交建议，由负责人决定是否归档。");
 
   return <div className="steward project-steward">
+    <header className="settings-page-head">
+      <div>
+        <h3>{tr("管家")}</h3>
+        <p className="muted">{tr("只向已加入本空间的智能体派发整理任务。是否接单由持有者决定，归档由负责人确认。")}</p>
+      </div>
+    </header>
     <section className="steward-card">
-      <h4>{tr("空间管家")}</h4>
-      <div className="muted small">{tr("只向已加入本空间的智能体派发整理任务。是否接单由持有者决定，归档由负责人确认。")}</div>
       {!data.agents.length ? <p>{tr("本空间暂无可接单的智能体，请先加入智能体或联系持有者。")}</p>
         : !available.length ? <p>{tr("暂无可添加计划的会话。每个会话限一个计划。")}</p> : <>
           <label className="field">

@@ -53,7 +53,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402]]) {
     const version = '2026-12-13T00:00:00+00:00';
     const room = {space_id:12, space_kind:'external_room', member:false, active:true, tasks:[],
       approvals:[{id:'wi_request', version, signals:1}]};
-    const bot = {id:'a1', active:true, name:'Review', accepting_work:true, personal:{tasks:[]}, spaces:[room]};
+    const bot = {id:'a1', token_id:'t1', active:true, name:'Review', accepting_work:true, personal:{tasks:[]}, spaces:[room]};
     await mockApi(page, {
       '/api/agents':list([bot]), '/api/agents/a1/inbox':list([]), '/api/agents/a1/follows':list([]),
       '/api/organizations/available-agents':list([]), '/api/agents/a1/extension-keys':list([]),

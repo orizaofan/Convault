@@ -43,6 +43,8 @@ async function gallery(page, width) {
   await page.locator('.library-list li').nth(1).waitFor();
   const more = page.locator('.library-view .block');
   await alignedWithList(page.locator('.library-list'), more);
+  const filters = page.locator('.library-filter-toggle');
+  if (await filters.isVisible()) await filters.click();
   await page.locator('.library-tools .seg').nth(1).getByRole('button').nth(1).click();
   const titles = page.locator('.library-card-name');
   assert.deepEqual(await titles.allTextContents(), [attachment.original_name, binary.original_name]);

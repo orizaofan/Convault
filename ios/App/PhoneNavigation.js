@@ -862,7 +862,7 @@
     };
     return {state, filter, space, account, search, back, create, clip, chats, tasks, sidebar, layout};
   }
-  // Reuse the actual permission-filtered links, maintenance toggle, forms and
+  // Reuse the actual permission-filtered links, forms and
   // back route. The directory and the detail share a single navigation row.
   let settingsUI = null, settingsVisit = null, requestedIndex = '';
   const modal = () => !!document.querySelector('[aria-modal=true],dialog[open],.menu-layer,.dialog-backdrop,.space-switcher-menu');

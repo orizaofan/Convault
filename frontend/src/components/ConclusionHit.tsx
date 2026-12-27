@@ -70,7 +70,7 @@ export default function ConclusionHit({ result, href, remember, expanded, positi
         {result.excerpt_parts.map(([text, match], i) => match ? <mark key={i}>{text}</mark> : <span key={i}>{text}</span>)}
         {result.truncated_after && "…"}
       </div>
-      <span className="muted small result-meta">{result.conversation_title}{result.conversation_archived && tr("（已归档）")} · #{result.message_seq}</span>
+      <span className="muted small result-meta">#{result.message_seq}</span>
     </a>
     <div className="conclusion-trail">
       <div className="conclusion-footer">

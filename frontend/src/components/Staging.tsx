@@ -63,12 +63,14 @@ export default function Staging() {
   return (
     <div className="settings-page staging-page">
       <header className="settings-page-head">
-        <div className="settings-head-title">
-          <h3>{tr("导出暂存")}</h3>
-          <HelpLink topic="admin" anchor="staging" label={tr("导出暂存说明")} />
+        <div>
+          <div className="settings-head-title">
+            <h3>{tr("导出暂存")}</h3>
+            <HelpLink topic="admin" anchor="staging" label={tr("导出暂存说明")} />
+          </div>
+          <p className="muted">{tr("通过限时链接下载副本。副本到期自动清理，原件保留在服务器上。")}</p>
         </div>
       </header>
-      <p className="muted">{tr("通过限时链接下载副本。副本到期自动清理，原件保留在服务器上。")}</p>
       <h4 className="settings-group-title">{tr("暂存位置")}</h4>
       <SettingsReadNotice label={tr("暂存位置")} read={providers} />
       {locations && <section className="settings-group" aria-label={tr("暂存位置")}>

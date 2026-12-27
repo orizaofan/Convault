@@ -1,3 +1,4 @@
+import { SettingsBlock } from "./SettingsBlock";
 import { AskAssistant } from "./AskAssistant";
 import Icon from "./Icon";
 import { QrScannerModal } from "./QrCode";
@@ -257,13 +258,9 @@ export default function ProjectAgents({
   }, [items, redeeming, writable]);
 
   return (
-    <section className="card org-card organizations space-bots">
-      <div className="share-actions">
-        <h4>{privateRoom ? tr("可用智能体与续期") : tr("空间中的智能体")}</h4>
-        <button className="btn small ghost" type="button" disabled={busy} onClick={() => refresh(v => v + 1)}>
-          <Icon name="refresh" size={14} />{tr("刷新")}
-        </button>
-      </div>
+    <SettingsBlock className="card org-card" blockClass="organizations space-bots"
+      title={privateRoom ? tr("可用智能体与续期") : tr("空间中的智能体")}
+      action={<button className="link-btn small" type="button" disabled={busy} onClick={() => refresh(v => v + 1)}>{tr("刷新")}</button>}>
       {!loaded && !loadError && <p role="status" className="small muted">{tr("正在加载智能体…")}</p>}
       {loadError && <p role="alert" className="error-text small">{loadError}</p>}
       {offerError && <p role="alert" className="error-text small">{offerError}</p>}
@@ -400,7 +397,7 @@ export default function ProjectAgents({
       {writable && ownError && <p role="alert" className="error-text small">{ownError}</p>}
       {loaded && writable && joinable.length > 0 && (
         <div className="bot-join">
-          <h4>{tr("加入我的智能体")}</h4>
+          <strong>{tr("加入我的智能体")}</strong>
           <form
             className="org-row"
             onSubmit={(e) => {
@@ -501,6 +498,6 @@ export default function ProjectAgents({
           <BotRiskCallout />
         </details>
       </div>}
-    </section>
+    </SettingsBlock>
   );
 }

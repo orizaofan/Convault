@@ -83,11 +83,10 @@ for (const engine of [webkit, chromium]) {
       await page.waitForFunction(() => document.querySelector('.viewer-canvas img')?.naturalWidth === 480);
       await page.locator('.viewer-bar > button:last-child').click();
       for (const seq of [1, 2]) await page.locator('#msg-' + seq + ' .quote-btn').evaluate(el => el.click());
-      await page.locator('button.quote-bar-title[aria-expanded=false]').click();
-      assert.match(await page.locator('button.quote-bar-title').innerText(), /2/);
+      assert.match(await page.locator('.quote-bar-title').innerText(), /2/);
       const row = page.locator('.quote-chips');
-      assert.ok(await row.evaluate(el => el.getBoundingClientRect().right - el.lastElementChild.getBoundingClientRect().left >= 60));
-      await row.evaluate(el => { el.scrollLeft = el.scrollWidth; });
+      assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+        el.lastElementChild.getBoundingClientRect().top >= el.firstElementChild.getBoundingClientRect().bottom), 'two quotes stack');
       await page.locator('button.primary-source').tap();
       assert.equal(await row.locator('.quote-chip').first().getAttribute('data-quote-id'), 'note_2');
       await page.locator('.composer textarea').fill('@');
@@ -105,6 +104,7 @@ for (const engine of [webkit, chromium]) {
       }
       await page.locator('.assign-close').tap();
       await page.goto(base + '/#/library');
+      await page.locator('.library-filter-toggle').click();
       await page.getByRole('button', { name: /画廊|Gallery/ }).click();
       await checkThumbs('.library-card-media img');
       await page.goto(base + '/#/settings/account');

@@ -1,8 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { ToolTraceItem } from "../api";
 import { AgentAvatar } from "./Agent";
-import Icon from "./Icon";
-import { formatDuration, formatTraceTime, SOURCE_LABEL, summaryChips, toolLabel, TraceDetailPanel } from "./TraceRow";
+import { formatDuration, TraceDetailPanel, TraceStep } from "./TraceRow";
 import { tr } from "../i18n";
 
 interface SpanRow {
@@ -23,7 +22,9 @@ interface AgentFlowNode {
   sources: Set<string>;
 }
 
-const GAP_THRESHOLD_MS = 1500;
+// Shorter pauses are only the normal rhythm between two calls. How fast an agent wakes is always worth showing.
+const PAUSE_MS = 5000;
+const WAKE_MS = 1500;
 // Compress multi-minute / multi-day idle gaps in visual bar projection so multi-round tasks
 // remain readable instead of collapsing all spans into 0% and 100%. Real gap durations are
 // always displayed verbatim on the gap divider and header.
@@ -89,9 +90,8 @@ export default function TraceWaterfall({
       if (idx > 0 && hasTime) {
         const prev = raw[idx - 1];
         gapBeforeMs = r.startMs - prev.endMs;
-        if (gapBeforeMs >= GAP_THRESHOLD_MS) {
-          gapKind = prev.item.source === "webhook" && r.item.source !== "webhook" ? "wake" : "think";
-        }
+        const woken = prev.item.source === "webhook" && r.item.source !== "webhook";
+        if (gapBeforeMs >= (woken ? WAKE_MS : PAUSE_MS)) gapKind = woken ? "wake" : "think";
         if (gapBeforeMs > MAX_VISUAL_GAP_MS) {
           savedMs += gapBeforeMs - MAX_VISUAL_GAP_MS;
           compressed = true;
@@ -142,7 +142,6 @@ export default function TraceWaterfall({
       node.sources.add(r.source);
     }
 
-    const totalErrs = sorted.filter((x) => !x.ok).length;
     const totalToolMs = raw.reduce((acc, r) => acc + r.durMs, 0);
 
     return {
@@ -151,14 +150,13 @@ export default function TraceWaterfall({
       totalMs,
       compressed,
       totalToolMs,
-      totalErrs,
       agents: [...agentMap.values()],
     };
   }, [items, compact]);
 
   if (!computed) return null;
 
-  const { spans, totalMs, compressed, totalErrs, agents } = computed;
+  const { spans, totalMs, compressed, agents } = computed;
   const ticks = compressed ? [0, 1] : [0, 0.25, 0.5, 0.75, 1];
   const multiAgent = agents.length > 1;
 
@@ -175,16 +173,15 @@ export default function TraceWaterfall({
                   <span className={`wf-agent-chip ${ag.errors > 0 ? "has-err" : ""}`}>
                     <AgentAvatar seed={ag.id} size={18} />
                     <span className="wf-agent-name">{ag.name}</span>
-                    <span className="wf-agent-count muted">{ag.calls}</span>
+
                   </span>
                 </Fragment>
               ))}
             </div>
           )}
-          <div className="wf-meta muted small">
+          <div className="wf-meta">
             <span>{tr("{n} 步", { n: spans.length })}</span>
-            {totalMs > 0 && <span>· {tr("跨度 {v}", { v: formatDuration(totalMs) })}</span>}
-            {totalErrs > 0 && <span className="tag err">{tr("{n} 失败", { n: totalErrs })}</span>}
+            {totalMs > 0 && <span>{tr("共 {v}", { v: formatDuration(totalMs) })}</span>}
           </div>
         </div>
       )}
@@ -192,12 +189,12 @@ export default function TraceWaterfall({
       {/* Time ruler (wide waterfall only; compact uses clean vertical timeline) */}
       {!compact && totalMs > 0 && (
         <div className="wf-axis-row" aria-hidden="true">
-          <div className="wf-axis-label muted small">{tr("调用步骤")}</div>
+          <div className="wf-axis-label">{tr("调用步骤")}</div>
           <div className="wf-axis">
             {ticks.map((frac, i) => (
               <span
                 key={i}
-                className={`wf-tick mono muted ${i === ticks.length - 1 ? "last" : i === 0 ? "first" : ""}`}
+                className={`wf-tick ${i === ticks.length - 1 ? "last" : i === 0 ? "first" : ""}`}
                 style={{ left: `${frac * 100}%` }}
               >
                 {frac === 0 ? "0" : `+${formatDuration(totalMs * frac)}`}
@@ -211,157 +208,45 @@ export default function TraceWaterfall({
       <div className="wf-rows">
         {spans.map((sp) => {
           const { item } = sp;
-          const chips = summaryChips(item.summary);
-          const dur = formatDuration(item.duration_ms);
-          const action = toolLabel(item.tool_name);
           const open = selectedId === item.id;
-          const tone = item.ok ? item.source : "err";
+          const toggle = () => setSelectedId(open ? null : item.id);
+          const gap = sp.gapKind && (
+            <div className="wf-gap">
+              {sp.gapKind === "wake"
+                ? tr("唤醒后 {v} 响应", { v: formatDuration(sp.gapBeforeMs) })
+                : tr("间隔 {v}", { v: formatDuration(sp.gapBeforeMs) })}
+            </div>
+          );
 
           if (compact) {
             return (
               <Fragment key={item.id}>
-                {sp.gapKind && (
-                  <div className={`wf-gap wf-gap-${sp.gapKind}`}>
-                    <span className="wf-gap-pill">
-                      {sp.gapKind === "wake"
-                        ? tr("唤醒响应 {v}", { v: formatDuration(sp.gapBeforeMs) })
-                        : tr("思考 / 等待 {v}", { v: formatDuration(sp.gapBeforeMs) })}
-                    </span>
-                  </div>
-                )}
-                <div className={`trace-row wf-row wf-step ${item.ok ? "" : "trace-err"} ${open ? "wf-open" : ""}`}>
-                  <div
-                    className="wf-step-btn"
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={open}
-                    onClick={() => setSelectedId(open ? null : item.id)}
-                    onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSelectedId(open ? null : item.id))}
-                  >
-                    <span className={`wf-dot wf-dot-${tone}`} aria-hidden="true" />
-                    <div className="wf-step-body">
-                      <div className="wf-step-top">
-                        {action ? <span className="wf-action">{action}</span> : (
-                          <code className="wf-action trace-tool" title={item.tool_name}>{item.tool_name}</code>
-                        )}
-                        <span className="wf-step-dur mono muted">{dur || formatTraceTime(item.created_at)}</span>
-                        <Icon name="chevron" size={13} className="wf-step-chev muted" />
-                      </div>
-                      <div className="wf-step-sub">
-                        <span className={`tag trace-src trace-src-${item.source}`}>
-                          {SOURCE_LABEL[item.source] ?? item.source}
-                        </span>
-                        {action && <code className="trace-tool">{item.tool_name}</code>}
-                        {!item.ok && (
-                          <span className="tag err wf-err-tag">
-                            {item.error_code ? `${tr("失败")} · ${item.error_code}` : tr("失败")}
-                          </span>
-                        )}
-                        {multiAgent && item.token_name && (
-                          <span className="wf-sub-actor muted">· {item.token_name}</span>
-                        )}
-                      </div>
-                      {sp.durMs > 0 && (
-                        <div className="wf-micro-track" aria-hidden="true">
-                          <span className={`wf-bar wf-bar-${tone}`} style={{ width: `${sp.widthPct}%` }} />
-                        </div>
-                      )}
-                      {chips.length > 0 && (
-                        <div className="trace-chips wf-chips">
-                          {chips.map((c, i) => (
-                            <span key={i} className="trace-chip">{c}</span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                  {!item.ok && item.error_message && (
-                    <div className="trace-error-msg small">{item.error_message}</div>
-                  )}
-                  {open && <TraceDetailPanel item={item} offsetMs={sp.offsetMs} />}
-                </div>
+                {gap}
+                <TraceStep item={item} className="wf-step-btn" open={open} onToggle={toggle}
+                  actor={multiAgent ? item.token_name : null}>
+                  <TraceDetailPanel item={item} offsetMs={sp.offsetMs} />
+                </TraceStep>
               </Fragment>
             );
           }
 
+          const tone = item.ok ? item.source : "err";
           return (
             <Fragment key={item.id}>
-              {sp.gapKind && (
-                <div className={`wf-gap wf-gap-${sp.gapKind}`}>
-                  <span className="wf-gap-line" aria-hidden="true" />
-                  <span className="wf-gap-text muted">
-                    {sp.gapKind === "wake"
-                      ? tr("唤醒响应 {v}", { v: formatDuration(sp.gapBeforeMs) })
-                      : tr("思考 / 等待 {v}", { v: formatDuration(sp.gapBeforeMs) })}
+              {gap}
+              <TraceStep item={item} className="wf-grid" open={open} onToggle={toggle}
+                actor={multiAgent ? item.token_name : null}
+                chart={totalMs > 0 && sp.offsetMs !== undefined && (
+                  <span className="wf-track" aria-hidden="true">
+                    {sp.durMs > 0 ? (
+                      <span className={`wf-bar wf-bar-${tone}`} style={{ left: `${sp.leftPct}%`, width: `${sp.widthPct}%` }} />
+                    ) : (
+                      <span className={`wf-instant wf-dot wf-dot-${tone}`} style={{ left: `clamp(4px, ${sp.leftPct}%, 100% - 4px)` }} />
+                    )}
                   </span>
-                  <span className="wf-gap-line" aria-hidden="true" />
-                </div>
-              )}
-              <div className={`trace-row wf-row ${item.ok ? "" : "trace-err"} ${open ? "wf-open" : ""}`}>
-                <div
-                  className="wf-grid"
-                  role="button"
-                  tabIndex={0}
-                  aria-expanded={open}
-                  onClick={() => setSelectedId(open ? null : item.id)}
-                  onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setSelectedId(open ? null : item.id))}
-                >
-                  {/* Left: actor + tool */}
-                  <div className="wf-label-col">
-                    <span className={`wf-dot wf-dot-${tone}`} aria-hidden="true" />
-                    {item.token_id && (
-                      <span className="wf-actor" title={item.token_name ?? item.token_id}>
-                        <AgentAvatar seed={item.token_id} size={18} />
-                        <span className="wf-actor-name">{item.token_name ?? item.token_id}</span>
-                      </span>
-                    )}
-                    <span className={`tag trace-src trace-src-${item.source}`}>
-                      {SOURCE_LABEL[item.source] ?? item.source}
-                    </span>
-                    <div className="wf-title-stack">
-                      {action && <span className="wf-action">{action}</span>}
-                      <code className="trace-tool" title={item.tool_name}>{item.tool_name}</code>
-                    </div>
-                    {!item.ok && (
-                      <span className="tag err wf-err-tag">
-                        {item.error_code ? `${tr("失败")} · ${item.error_code}` : tr("失败")}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Right: waterfall timeline track + bar */}
-                  <div className="wf-track-col">
-                    {totalMs > 0 && sp.offsetMs !== undefined && (
-                      <div className="wf-track" aria-hidden="true">
-                        <span className="wf-gridline" style={{ left: "25%" }} />
-                        <span className="wf-gridline" style={{ left: "50%" }} />
-                        <span className="wf-gridline" style={{ left: "75%" }} />
-                        {sp.durMs > 0 ? (
-                          <span
-                            className={`wf-bar wf-bar-${tone}`}
-                            style={{ left: `${sp.leftPct}%`, width: `${sp.widthPct}%` }}
-                            title={`${item.tool_name} (${dur})`}
-                          />
-                        ) : (
-                          <span className={`wf-instant wf-dot wf-dot-${tone}`} style={{ left: `clamp(4px, ${sp.leftPct}%, 100% - 4px)` }} />
-                        )}
-                      </div>
-                    )}
-                    <div className="trace-chips wf-chips">
-                      {chips.map((c, i) => (
-                        <span key={i} className="trace-chip">{c}</span>
-                      ))}
-                      <span className="wf-bar-dur mono muted">{dur || formatTraceTime(item.created_at)}</span>
-                    </div>
-                  </div>
-                </div>
-
-                {!item.ok && item.error_message && (
-                  <div className="trace-error-msg small">{item.error_message}</div>
-                )}
-
-                {open && <TraceDetailPanel item={item} offsetMs={sp.offsetMs} />}
-              </div>
+                )}>
+                <TraceDetailPanel item={item} offsetMs={sp.offsetMs} />
+              </TraceStep>
             </Fragment>
           );
         })}
@@ -372,7 +257,7 @@ export default function TraceWaterfall({
 
 /**
  * Clickable Agent Call Overview Strip for global Settings -> Tool Trace.
- * Shows each active agent with Avatar, call count, error count, avg latency, and source breakdown.
+ * Shows each active agent with its call count, errors and average time.
  */
 export function AgentCallStrip({
   items,
@@ -393,16 +278,13 @@ export function AgentCallStrip({
         errors: number;
         durSum: number;
         durCount: number;
-        mcp: number;
-        webhook: number;
-        agent: number;
       }
     >();
     for (const it of items) {
       if (!it.token_id) continue;
       let a = map.get(it.token_id);
       if (!a) {
-        a = { id: it.token_id, name: it.token_name ?? it.token_id, calls: 0, errors: 0, durSum: 0, durCount: 0, mcp: 0, webhook: 0, agent: 0 };
+        a = { id: it.token_id, name: it.token_name ?? it.token_id, calls: 0, errors: 0, durSum: 0, durCount: 0 };
         map.set(it.token_id, a);
       }
       a.calls += 1;
@@ -411,9 +293,6 @@ export function AgentCallStrip({
         a.durSum += it.duration_ms;
         a.durCount += 1;
       }
-      if (it.source === "mcp") a.mcp += 1;
-      else if (it.source === "webhook") a.webhook += 1;
-      else if (it.source === "agent") a.agent += 1;
     }
     return [...map.values()].sort((a, b) => b.calls - a.calls);
   }, [items]);
@@ -429,7 +308,7 @@ export function AgentCallStrip({
           <button
             key={ag.id}
             type="button"
-            className={`trace-agent-card ${active ? "active" : ""} ${ag.errors > 0 ? "has-err" : ""}`}
+            className={`trace-agent-card ${active ? "active" : ""}`}
             aria-pressed={active}
             onClick={() => onSelectToken(active ? "" : ag.id)}
           >
@@ -439,14 +318,9 @@ export function AgentCallStrip({
                 <span className="trace-agent-title">{ag.name}</span>
                 {ag.errors > 0 && <span className="tag err">{tr("{n} 失败", { n: ag.errors })}</span>}
               </div>
-              <div className="trace-agent-meta muted small">
+              <div className="trace-agent-meta">
                 <span>{tr("{n} 次调用", { n: ag.calls })}</span>
-                {avg !== null && <span>· {tr("均 {v}", { v: formatDuration(avg) })}</span>}
-              </div>
-              <div className="trace-agent-dots">
-                {ag.webhook > 0 && <span className="wf-src-pill wf-pill-webhook">Webhook {ag.webhook}</span>}
-                {ag.mcp > 0 && <span className="wf-src-pill wf-pill-mcp">MCP {ag.mcp}</span>}
-                {ag.agent > 0 && <span className="wf-src-pill wf-pill-agent">Agent {ag.agent}</span>}
+                {avg !== null && <span>{tr("均 {v}", { v: formatDuration(avg) })}</span>}
               </div>
             </div>
           </button>

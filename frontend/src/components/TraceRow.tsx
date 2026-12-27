@@ -1,8 +1,10 @@
-import { useState } from "react";
+import { ReactNode, useState } from "react";
 import { RiskSignal, spaceHash, ToolTraceItem } from "../api";
-import { AgentAvatar } from "./Agent";
+import { formatDate } from "../format";
+import Icon from "./Icon";
 import { RiskSignalList } from "./RiskSignals";
 import { tr } from "../i18n";
+import "./Traces.css";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -19,24 +21,24 @@ export function formatDuration(ms: number | null | undefined): string {
   if (ms < 1000) return `${Math.round(ms)} ms`;
   if (ms < 59_950) {
     const secs = ms / 1000;
-    return `${secs.toFixed(secs >= 10 ? 1 : 2).replace(/\.00$/, "")} s`;
+    return `${secs.toFixed(1).replace(/\.0$/, "")} s`;
   }
   const totalSec = Math.round(ms / 1000);
   if (totalSec < 3600) {
-    const m = Math.floor(totalSec / 60);
-    const s = totalSec % 60;
-    return s > 0 ? `${m}m ${s}s` : `${m}m`;
+    const a = Math.floor(totalSec / 60);
+    const b = totalSec % 60;
+    return b ? tr("{a} 分 {b} 秒", { a, b }) : tr("{a} 分钟", { a });
   }
   const totalMin = Math.round(totalSec / 60);
   if (totalMin < 1440) {
-    const h = Math.floor(totalMin / 60);
-    const m = totalMin % 60;
-    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    const a = Math.floor(totalMin / 60);
+    const b = totalMin % 60;
+    return b ? tr("{a} 小时 {b} 分", { a, b }) : tr("{a} 小时", { a });
   }
   const totalHours = Math.round(totalMin / 60);
-  const d = Math.floor(totalHours / 24);
-  const h = totalHours % 24;
-  return h > 0 ? `${d}d ${h}h` : `${d}d`;
+  const a = Math.floor(totalHours / 24);
+  const b = totalHours % 24;
+  return b ? tr("{a} 天 {b} 小时", { a, b }) : tr("{a} 天", { a });
 }
 
 export function toolLabel(toolName: string): string | null {
@@ -74,6 +76,9 @@ export function toolLabel(toolName: string): string | null {
     case "get_conversation": return tr("查看会话");
     case "create_conversation": return tr("新建会话");
     case "list_files": return tr("列出文件");
+    case "read_attachment": return tr("读取附件");
+    case "store_text_file": return tr("保存文本文件");
+    case "request_work": return tr("请求协作");
     case "get_attachment": return tr("获取附件");
     case "get_file_download_url": return tr("获取文件");
     case "prepare_conversation_export": return tr("准备导出");
@@ -104,7 +109,52 @@ export function toolLabel(toolName: string): string | null {
   }
 }
 
-export function summaryChips(s: Record<string, unknown> | null | undefined): string[] {
+/** Protocol words in the reader's language. An empty string says nothing the row does not already show. */
+function word(value: string): string {
+  switch (value) {
+    case "ok":
+    case "error":
+    case "completed":
+    case "failed":
+      return "";
+    case "pending": return tr("待领取");
+    case "running":
+    case "in_progress": return tr("进行中");
+    case "waiting_for_user": return tr("等你回答");
+    case "cancelled": return tr("已取消");
+    case "warn": return tr("需要留意");
+    case "progress": return tr("进展");
+    case "result": return tr("结果");
+    default: return value;
+  }
+}
+
+/** Why a call failed, in words, when the server could classify it. */
+function failure(item: ToolTraceItem): string {
+  if (/\bvalidation errors? for\b/i.test(item.error_message ?? "")) {
+    return /\bField required\b/i.test(item.error_message ?? "") ? tr("失败 · 缺少必填参数") : tr("失败 · 参数格式有误");
+  }
+  switch (item.error_code) {
+    case null:
+    case "error":
+    case "agent_step":
+      return tr("失败");
+    case "permission": return tr("失败 · 没有权限");
+    case "not_found": return tr("失败 · 找不到内容");
+    case "limit": return tr("失败 · 超出限制");
+    case "conflict": return tr("失败 · 内容已变化");
+    case "network": return tr("失败 · 网络不通");
+    default: return `${tr("失败")} · ${item.error_code.replace(/^http_/, "HTTP ")}`;
+  }
+}
+
+/** What an agent wrote about its own step: a sentence, so it gets its own line. */
+function stepNote(s: Record<string, unknown> | null | undefined): string | null {
+  return [s?.detail, s?.step_detail].find((v): v is string => typeof v === "string" && v !== "") ?? null;
+}
+
+/** Short facts about a call, joined into one line. */
+export function summaryFacts(s: Record<string, unknown> | null | undefined): string[] {
   if (!s) return [];
   const out: string[] = [];
   if (typeof s.status === "number" && s.status > 0) out.push(`HTTP ${s.status}`);
@@ -112,17 +162,10 @@ export function summaryChips(s: Record<string, unknown> | null | undefined): str
   if (typeof s.coalesced_count === "number" && s.coalesced_count > 1) {
     out.push(tr("合并 {n} 次", { n: s.coalesced_count }));
   }
-  if (typeof s.step_status === "string" && s.step_status) out.push(s.step_status);
-  const detail =
-    typeof s.detail === "string" && s.detail
-      ? s.detail
-      : typeof s.step_detail === "string" && s.step_detail
-        ? s.step_detail
-        : null;
-  if (detail) out.push(detail);
-  if (typeof s.kind === "string" && s.kind) out.push(s.kind);
-  if (typeof s.outcome === "string" && s.outcome) out.push(s.outcome);
-  else if (typeof s.status === "string" && s.status) out.push(s.status);
+  if (typeof s.step_status === "string" && s.step_status) out.push(word(s.step_status));
+  if (typeof s.kind === "string" && s.kind) out.push(word(s.kind));
+  if (typeof s.outcome === "string" && s.outcome) out.push(word(s.outcome));
+  else if (typeof s.status === "string" && s.status) out.push(word(s.status));
   if (typeof s.filename === "string" && s.filename) out.push(s.filename);
   const chars =
     typeof s.text_chars === "number"
@@ -156,19 +199,13 @@ export function summaryChips(s: Record<string, unknown> | null | undefined): str
   if (Array.isArray(s.risk_signals) && s.risk_signals.length > 0) {
     out.push(tr("安全提醒 {n} 项", { n: s.risk_signals.length }));
   }
-  return out;
+  return out.filter(Boolean);
 }
 
-export const SOURCE_LABEL: Record<string, string> = {
-  mcp: "MCP",
-  webhook: "Webhook",
-  agent: "Agent",
-};
-
-export function sourceDirLabel(source: string): string {
-  if (source === "webhook") return "Convault →";
-  if (source === "agent") return tr("内部步骤");
-  return "→ MCP";
+function sourceLabel(source: string): string {
+  if (source === "webhook") return tr("Convault 发出的唤醒");
+  if (source === "agent") return tr("智能体自己记录的步骤");
+  return tr("智能体的 MCP 调用");
 }
 
 function formatSummaryValue(v: unknown): string {
@@ -195,26 +232,40 @@ export function TraceDetailPanel({
     ([k, v]) => k !== "risk_signals" && v !== null && v !== undefined && v !== "",
   );
   return (
-    <dl className="trace-detail trace-detail-grid small">
+    <dl className="trace-detail">
       <div className="trace-detail-row">
         <dt>{tr("时间")}</dt>
-        <dd className="mono">
-          {formatTraceTime(item.created_at, true)}
-          {offsetMs !== undefined ? ` (+${formatDuration(offsetMs)})` : ""}
-        </dd>
-      </div>
-      <div className="trace-detail-row">
-        <dt>{tr("通道")}</dt>
         <dd>
-          {sourceDirLabel(item.source)}
-          {item.token_name ? ` · ${item.token_name}` : ""}
-          {dur ? ` · ${dur}` : ""}
+          {formatTraceTime(item.created_at, true)}
+          {" "}{!!offsetMs && <span className="muted">{tr("开始后 {v}", { v: formatDuration(offsetMs) })}</span>}
         </dd>
       </div>
+      {item.token_name && (
+        <div className="trace-detail-row">
+          <dt>{tr("智能体")}</dt>
+          <dd>{item.token_name}</dd>
+        </div>
+      )}
+      <div className="trace-detail-row">
+        <dt>{tr("来源")}</dt>
+        <dd>{sourceLabel(item.source)}</dd>
+      </div>
+      {dur && (
+        <div className="trace-detail-row">
+          <dt>{tr("耗时")}</dt>
+          <dd>{dur}</dd>
+        </div>
+      )}
       <div className="trace-detail-row">
         <dt>{tr("工具")}</dt>
         <dd className="mono">{item.tool_name}</dd>
       </div>
+      {!item.ok && item.error_message && (
+        <div className="trace-detail-row">
+          <dt>{tr("错误详情")}</dt>
+          <dd className="mono">{item.error_message}</dd>
+        </div>
+      )}
       {item.run_id && (
         <div className="trace-detail-row">
           <dt>run_id</dt>
@@ -245,86 +296,126 @@ export function TraceDetailPanel({
   );
 }
 
-export default function TraceRow({
+/** One call as two lines: what happened and how long it took, then who, which tool and the numbers. */
+export function TraceStep({
   item,
-  showContext = false,
-  maxDurationMs = 0,
+  className,
+  open,
+  onToggle,
+  time,
+  actor,
+  share = 0,
+  chart,
+  children,
 }: {
   item: ToolTraceItem;
-  showContext?: boolean;
-  maxDurationMs?: number;
+  className: string;
+  open: boolean;
+  onToggle: () => void;
+  time?: string;
+  actor?: string | null;
+  /** This call's part of the longest one, 0 to 100. */
+  share?: number;
+  /** Where the call sits on a shared time axis, beside the text. */
+  chart?: ReactNode;
+  children?: ReactNode;
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const chips = summaryChips(item.summary);
-  const dur = formatDuration(item.duration_ms);
   const label = toolLabel(item.tool_name);
-  const barPct =
-    maxDurationMs > 0 && item.duration_ms != null && item.duration_ms > 0
-      ? Math.max(4, Math.min(100, (item.duration_ms / maxDurationMs) * 100))
-      : 0;
-
+  const end = (
+    <>
+      <span className="trace-dur">{formatDuration(item.duration_ms) || (time === undefined ? formatTraceTime(item.created_at) : "")}</span>
+      <Icon name="chevron" size={13} className="trace-chev" />
+    </>
+  );
+  const note = item.ok ? stepNote(item.summary) : null;
+  const facts = [time, actor, label && <code className="trace-tool">{item.tool_name}</code>, ...summaryFacts(item.summary)].filter(Boolean);
   return (
-    <div className={`trace-row ${item.ok ? "" : "trace-err"} ${expanded ? "trace-expanded" : ""}`}>
+    <div className={`trace-row ${item.ok ? "" : "trace-err"} ${open ? "open" : ""}`}>
       <div
-        className="trace-main"
-        onClick={() => setExpanded((v) => !v)}
+        className={`trace-line ${className}`}
         role="button"
         tabIndex={0}
-        aria-expanded={expanded}
-        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), setExpanded((v) => !v))}
+        aria-expanded={open}
+        onClick={onToggle}
+        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), onToggle())}
       >
         <span className={`wf-dot wf-dot-${item.ok ? item.source : "err"}`} aria-hidden="true" />
-        <span className="trace-time mono muted">{formatTraceTime(item.created_at, showContext)}</span>
-        {showContext && item.token_id && (
-          <span className="trace-agent-pill">
-            <AgentAvatar seed={item.token_id} size={18} />
-            <span className="trace-agent-name">{item.token_name ?? item.token_id}</span>
-          </span>
-        )}
-        <span className={`tag trace-src trace-src-${item.source}`}>{SOURCE_LABEL[item.source] ?? item.source}</span>
-        {label && <span className="trace-action-label">{label}</span>}
-        <code className="trace-tool">{item.tool_name}</code>
-        {!item.ok && (
-          <span className="tag err">
-            {item.error_code ? `${tr("失败")} · ${item.error_code}` : tr("失败")}
-          </span>
-        )}
-        {dur && (
-          <span className="trace-dur-wrap">
-            {barPct > 0 && (
+        <div className="trace-body">
+          <div className="trace-top">
+            <span className="trace-name">
+              {label ? <span className="wf-action">{label}</span> : <span className="wf-action trace-tool">{item.tool_name}</span>}
+              {!item.ok && <span className="tag err">{failure(item)}</span>}
+            </span>
+            {share > 0 && (
               <span className="trace-mini-track" aria-hidden="true">
-                <span className={`trace-mini-bar wf-bar-${item.ok ? item.source : "err"}`} style={{ width: `${barPct}%` }} />
+                <span className={`trace-mini-bar wf-bar-${item.ok ? item.source : "err"}`} style={{ width: `${share}%` }} />
               </span>
             )}
-            <span className="trace-dur mono muted">{dur}</span>
-          </span>
-        )}
+            {chart === undefined && end}
+          </div>
+          {facts.length > 0 && (
+            <div className="trace-facts">
+              {facts.map((fact, i) => <span key={i} className="trace-fact">{fact}</span>)}
+            </div>
+          )}
+          {note && <div className="trace-note">{note}</div>}
+          {!item.ok && item.error_message && item.error_message.length <= 96 &&
+            !/\n|validation errors? for|Error executing tool|https?:\/\//i.test(item.error_message) &&
+            <div className="trace-error-msg">{item.error_message}</div>}
+        </div>
+        {chart !== undefined && <>{chart}<span className="trace-end">{end}</span></>}
       </div>
-      {chips.length > 0 && (
-        <div className="trace-chips">
-          {chips.map((c, i) => (
-            <span key={i} className="trace-chip">{c}</span>
-          ))}
-        </div>
-      )}
-      {!item.ok && item.error_message && (
-        <div className="trace-error-msg small">{item.error_message}</div>
-      )}
-      {showContext && (item.conversation_id || item.work_item_id) && (
-        <div className="trace-ctx muted small">
-          {item.conversation_id && (
-            <a className="link" href={spaceHash(`#/c/${item.conversation_id}`)}>
-              {item.conversation_title || item.conversation_id}
-            </a>
-          )}
-          {item.conversation_id && item.work_item_id && (
-            <a className="link" href={spaceHash(`#/c/${item.conversation_id}/w/${item.work_item_id}`)}>
-              {tr("任务：{title}", { title: item.work_title || item.work_item_id })}
-            </a>
-          )}
-        </div>
-      )}
-      {expanded && <TraceDetailPanel item={item} />}
+      {open && children}
+    </div>
+  );
+}
+
+function TraceRow({ item, maxDurationMs }: { item: ToolTraceItem; maxDurationMs: number }) {
+  const [open, setOpen] = useState(false);
+  const share = maxDurationMs > 0 && item.duration_ms ? Math.max(4, Math.min(100, (item.duration_ms / maxDurationMs) * 100)) : 0;
+  return (
+    <TraceStep item={item} className="trace-main" open={open} onToggle={() => setOpen(!open)}
+      time={formatTraceTime(item.created_at)} actor={item.token_name ?? item.token_id} share={share}>
+      <TraceDetailPanel item={item} />
+    </TraceStep>
+  );
+}
+
+/** Calls in the order they came, with the task or conversation named once above each run of calls about it. */
+export default function TraceTimeline({ items }: { items: ToolTraceItem[] }) {
+  const maxDur = items.reduce((m, x) => Math.max(m, x.duration_ms ?? 0), 0);
+  const runs: { key: string; day: string; items: ToolTraceItem[] }[] = [];
+  for (const item of items) {
+    const day = Number.isFinite(Date.parse(item.created_at)) ? formatDate(item.created_at) : "";
+    const key = `${day}|${item.work_item_id ?? item.conversation_id ?? ""}`;
+    const last = runs[runs.length - 1];
+    if (last?.key === key) last.items.push(item);
+    else runs.push({ key, day, items: [item] });
+  }
+  return (
+    <div className="trace-list traces-global">
+      {runs.map((run) => {
+        const about = run.items[0];
+        return (
+          <section key={run.items[0].id} className="trace-run">
+            <header className="trace-run-head">
+              {about.work_item_id && about.conversation_id ? (
+                <a className="link" href={spaceHash(`#/c/${about.conversation_id}/w/${about.work_item_id}`)}>
+                  {about.work_title || about.work_item_id}
+                </a>
+              ) : about.conversation_id ? (
+                <a className="link" href={spaceHash(`#/c/${about.conversation_id}`)}>
+                  {about.conversation_title || about.conversation_id}
+                </a>
+              ) : <span>{about.work_title || about.work_item_id || tr("其他调用")}</span>}
+              <span className="muted">{run.day}</span>
+            </header>
+            <div className="trace-rows">
+              {run.items.map((item) => <TraceRow key={item.id} item={item} maxDurationMs={maxDur} />)}
+            </div>
+          </section>
+        );
+      })}
     </div>
   );
 }

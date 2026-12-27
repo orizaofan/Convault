@@ -589,7 +589,7 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
           },
           {
             kind: "p",
-            text: "Open Settings → Maintenance → Tool Trace. Groups start collapsed with failure counts visible. The preview shows the latest 100 calls. Export logs downloads up to 20,000 matching records from the last 14 days as CSV for spreadsheets or JSONL for scripts. Personal exports cover only your own workspace. Shared exports require an owner or administrator. Files omit titles, message bodies, file names and error details.",
+            text: "Open Settings → Tool Trace. Groups start collapsed with failure counts visible. The preview shows the latest 100 calls. Export logs downloads up to 20,000 matching records from the last 14 days as CSV for spreadsheets or JSONL for scripts. Personal exports cover only your own workspace. Shared exports require an owner or administrator. Files omit titles, message bodies, file names and error details.",
           },
         ],
       },

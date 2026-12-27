@@ -152,6 +152,7 @@ async function preservedScreens(page, t) {
   const library = page.locator('.library-view'), libraryFilter = library.getByRole('searchbox');
   const gallery = button(library, t.help === 'Help' ? 'Gallery' : '画廊');
   await libraryFilter.fill('draft');
+  if (!await gallery.isVisible()) await library.locator('.library-filter-toggle').click();
   await gallery.click();
   await contextualHelp(page, t, button(library, t.contextual.filesTrigger), t.contextual.files, 'button');
   assert.equal(await libraryFilter.inputValue(), 'draft');
@@ -166,6 +167,10 @@ async function preservedScreens(page, t) {
 
   await page.goto(base + '/#/settings/traces');
   const toolFilter = page.locator('.settings-content input[type="text"], .settings-content input[placeholder]').first();
+  // On a phone the filters are folded behind their button.
+  const filters = page.locator('.trace-filter-toggle');
+  await filters.waitFor({ state: 'attached' });
+  if (await filters.isVisible()) await filters.click();
   await toolFilter.fill('map_tool');
   await contextualHelp(page, t, button(page.locator('.settings-content'), t.tracesHelp), t.contextual.traces, 'button');
   assert.equal(await toolFilter.inputValue(), 'map_tool');

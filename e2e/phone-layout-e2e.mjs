@@ -111,6 +111,8 @@ async function phonePages(page) {
   await account.getByRole('menuitem', { name: '全部文件' }).click();
   await page.locator('.library-row').first().waitFor();
   await onScreen(page.locator('.library-actions a[download]').first(), { scroll: true });
+  // A wide landscape phone has room for every control.
+  if (await page.locator('.library-filter-toggle').isVisible()) await page.locator('.library-filter-toggle').click();
   await page.getByRole('button', { name: '画廊' }).click();
   await page.locator('.library-card-name').first().click();
   await page.locator('.text-preview').waitFor();
@@ -227,8 +229,9 @@ async function overlayControls(page) {
   if (!await page.locator('#msg-12.actions-open').count()) await page.locator('#msg-12 .msg-text').tap();
   await more.click();
   await page.getByRole('menuitem', { name: '多选消息…' }).click();
-  const opener = page.getByRole('button', { name: '分享所选…' });
+  const opener = page.locator('.select-bar').getByRole('button', { name: '更多操作' });
   await opener.click();
+  await page.getByRole('menuitem', { name: '分享所选…' }).click();
   const dialog = page.getByRole('dialog', { name: '分享所选消息' });
   await dialog.waitFor();
   assert.ok(await dialog.evaluate(el => el.contains(document.activeElement)));
@@ -257,6 +260,8 @@ async function locateViewedFile(page) {
   } }));
   await page.route('**/api/attachments/att_next/text*', r => r.fulfill({ body: 'Second file', contentType: 'text/plain' }));
   await page.goto(base + '/#/library');
+  // A wide landscape phone has room for every control.
+  if (await page.locator('.library-filter-toggle').isVisible()) await page.locator('.library-filter-toggle').click();
   await page.getByRole('button', { name: '画廊' }).click();
   await page.locator('.library-card-name').first().click();
   await page.locator('.text-preview').waitFor();

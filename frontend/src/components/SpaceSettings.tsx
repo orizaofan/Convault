@@ -1,3 +1,4 @@
+import { SettingsBlock } from "./SettingsBlock";
 import { KeyFacts } from "./KeyFacts";
 import ProjectAgents from "./ProjectAgents";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
@@ -304,17 +305,15 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
   const Management = privateRoom ? "details" : "div";
   return (
     <div className="settings-section space-settings">
-      <div className="settings-header-row">
-        <div>
-          <h3 style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-            <span>{privateRoom ? detail.name : group ? tr("空间成员与设置") : tr("项目空间与成员")}</span>
-            {detail.kind === "external_group" && <span className="tag ok">{tr("外部协作组")}</span>}
-          </h3>
+      <div className="settings-page-head">
+        <div className="settings-head-title">
+          <h3>{privateRoom ? detail.name : tr("空间成员")}</h3>
+          {detail.kind === "external_group" && <span className="tag ok">{tr("外部协作组")}</span>}
         </div>
-        <span className="space-cap-pill">
+        {privateRoom && <span className="space-cap-pill">
           <Icon name="users" size={14} />
           {tr("{count} / {max} 人", { count: detail.member_count, max: detail.max_members })}
-        </span>
+        </span>}
       </div>
 
       {privateRoom && <div className="external-workspace">
@@ -367,8 +366,7 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
       <Management className={privateRoom ? "external-management" : undefined}>
       {privateRoom && <summary>{tr("成员与邀请")}</summary>}
       {/* Basic info */}
-      {!privateRoom && <section className="card space-card">
-        <h4>{tr("空间信息")}</h4>
+      {!privateRoom && <SettingsBlock className="card space-card" title={tr("空间信息")}>
         {canManage && !detail.archived ? (
           <form className="space-form" onSubmit={saveInfo}>
             <label className="field">
@@ -411,13 +409,10 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
             {detail.archived && <p className="muted small">{tr("项目已归档，仅可查看")}</p>}
           </div>
         )}
-      </section>}
+      </SettingsBlock>}
 
       {/* Members */}
-      <section className="card space-card">
-        <div className="space-card-head">
-          <h4>{tr("空间成员（{count}/{max}）", { count: detail.member_count, max: detail.max_members })}</h4>
-        </div>
+      <SettingsBlock className="card space-card" title={tr("空间成员（{count}/{max}）", { count: detail.member_count, max: detail.max_members })}>
         <div className="space-member-list">
           {detail.members.map((m) => {
             const isSelf = m.user_id === currentUserId;
@@ -488,13 +483,12 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
             </button>
           </form>
         )}
-      </section>
+      </SettingsBlock>
 
       {/* Invites */}
       {canManage && (
-        <section className="card space-card">
-          <h4>{external ? tr("外部成员入组码") : tr("邀请链接")}</h4>
-          {!external && <p className="muted small">{ordinary ? tr("同事可共用一个邀请链接。加入后可查看项目全部历史会话、附件与任务。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。")}</p>}
+        <SettingsBlock className="card space-card" title={external ? tr("外部成员入组码") : tr("邀请链接")}
+          note={!external && (ordinary ? tr("同事可共用一个邀请链接。加入后可查看项目全部历史会话、附件与任务。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。"))}>
           {external && <KeyFacts items={[
             [tr("发给谁"), tr("已注册的外部成员。创建者和组内成员不能用原账号领取。")],
             !detail.archived && [tr("有效期"), tr("入组码 7 天内有效。")],
@@ -599,35 +593,31 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
               ))}
             </div>
           )}
-        </section>
+        </SettingsBlock>
       )}
 
       </Management>
       {isOwner && <Management className={privateRoom ? "external-management" : undefined}>
         {privateRoom && <summary>{tr("工作区管理")}</summary>}
-        <section className="card space-card">
-          <div className="space-danger-row">
-            <p className="muted small">{detail.archived ? tr("项目已归档，仅可查看") :
-              tr("归档后成员和智能体只能查看内容。你可以随时恢复项目。")}</p>
+        <SettingsBlock className="settings-group" title={tr("归档与删除")}>
+          <div className="settings-row space-end-row">
+            <div className="settings-row-text">
+              <span className="settings-row-title">{detail.archived ? tr("已归档") : tr("归档")}</span>
+              <span className="settings-row-sub">{detail.archived ? tr("项目已归档，仅可查看") :
+                tr("归档后成员和智能体只能查看内容。你可以随时恢复项目。")}</span>
+            </div>
             <button type="button" className="btn small" disabled={savingInfo} onClick={() => void toggleArchive()}>
               {detail.archived ? tr("恢复项目") : tr("归档项目")}
             </button>
           </div>
-        </section>
-
-      {/* Danger Zone */}
-        <section className="card space-card space-danger-card">
-          <h4>{tr("危险操作")}</h4>
-          <div className="space-danger-row">
-            <div>
-              <strong>{tr("删除此项目空间")}</strong>
-              <p className="muted small">{tr("永久删除此项目空间下的全部会话、附件和智能体令牌，无法恢复。")}</p>
+          <div className="settings-row space-end-row">
+            <div className="settings-row-text">
+              <span className="settings-row-title">{tr("删除此项目空间")}</span>
+              <span className="settings-row-sub">{tr("永久删除此项目空间下的全部会话、附件和智能体令牌，无法恢复。")}</span>
             </div>
-            <button type="button" className="btn danger small" onClick={() => void deleteSpace()}>
-              <Icon name="trash" size={14} /> {tr("删除项目空间")}
-            </button>
+            <button type="button" className="btn danger small" onClick={() => void deleteSpace()}>{tr("删除")}</button>
           </div>
-        </section>
+        </SettingsBlock>
       </Management>}
     </div>
   );

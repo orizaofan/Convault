@@ -1,3 +1,4 @@
+import { AgentAvatar } from "./Agent";
 import { ProfileEditor, WorkspaceRole, type Card } from "./AgentProfile";
 import { useContext, useEffect, useState } from "react";
 import { RouteVisible } from "../layout";
@@ -250,12 +251,14 @@ function AgentCard({
     !a.spaces.some(p => p.space_id === s.id && (p.active || p.eligible)));
   const timedSpaces = a.spaces.filter(s => s.eligible && s.space_kind !== "external_room" && !s.archived && s.expires_at)
     .map(s => ({ id: s.space_id, name: s.name }));
-  return <section className="card org-card"><div className="org-item-row"><h4 className="org-grow" style={{ margin: 0 }}>{a.name}</h4>
-    <span className="muted small">{a.active ? (a.accepting_work ? tr("可接新任务") : tr("已暂停接新任务")) : tr("连接已失效")}</span>
+  return <section className="card org-card agent-card" aria-label={a.name}><div className="agent-head">
+    <AgentAvatar seed={a.token_id} size={36} />
+    <div className="agent-head-text"><h4>{a.name}</h4>
+      <span className="muted small">{a.active ? (a.accepting_work ? tr("可接新任务") : tr("已暂停接新任务")) : tr("连接已失效")}</span></div>
     <button className="btn small" disabled={busy} onClick={() => void run(() => api("PATCH", `/api/agents/${a.id}`, { accepting_work: !a.accepting_work }))}>{a.accepting_work ? tr("暂停接新任务") : tr("恢复接新任务")}</button>
   </div>
     <ProfileEditor id={a.id} card={a.card} active={a.active} busy={busy} run={run} />
-    <p className="small" style={{ margin: "8px 0 4px", fontWeight: 500 }}>{tr("我的空间")}</p>{a.personal && tasks(a.personal, null)}
+    <div className="agent-home"><strong>{tr("我的空间")}</strong>{a.personal && tasks(a.personal, null)}</div>
     {a.spaces.map(s => {
       if (s.space_kind === "external_room" && s.member === false) {
         if (!s.approvals?.length) return null;
@@ -283,7 +286,7 @@ function AgentCard({
       const canManageParticipation = s.active || (s.eligible && isExpired);
       return (
         <div className="agent-space" key={s.space_id}>
-          <div className="org-row">
+          <div className="agent-space-head">
             <span className="org-grow" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
               {s.member === false ? <span>{s.name}</span> : <a href={spaceHash("#/", s.space_id)}>{s.name}</a>}
               {isExtGroup && <span className="tag">{tr("外部协作组")}</span>}
@@ -306,13 +309,6 @@ function AgentCard({
                       ? tr("已暂停接新任务")
                       : tr("可接新任务")}
             </span>
-            <button className="btn small" disabled={busy} onClick={() => void run(() => api("PATCH", `/api/spaces/${s.space_id}/participants/${a.id}`, { accepting_work: !s.accepting_work }))}>{s.accepting_work ? tr("暂停此空间接活") : tr("恢复此空间接活")}</button>
-            <button className="btn small" disabled={busy} onClick={async () => {
-              if (isExtGroup ? await confirmStopGroup(a.name) : await confirmDialog({
-                title: tr("从空间移除「{name}」？", { name: a.name }),
-                body: <>{s.name} · {tr("智能体将失去本空间的访问权限。")}</>, confirmLabel: tr("退出空间"), danger: true,
-              })) await run(() => api("DELETE", `/api/spaces/${s.space_id}/participants/${a.id}`));
-            }}>{isExtGroup ? tr("终止本组共享") : tr("退出空间")}</button>
           </div>
           {s.active && tasks(s, s.space_id)}
           {canManageParticipation && (
@@ -395,6 +391,15 @@ function AgentCard({
           )}
             </details>
           )}
+          <div className="agent-links">
+            <button className="link-btn small" disabled={busy} onClick={() => void run(() => api("PATCH", `/api/spaces/${s.space_id}/participants/${a.id}`, { accepting_work: !s.accepting_work }))}>{s.accepting_work ? tr("暂停此空间接活") : tr("恢复此空间接活")}</button>
+          <button className="link-btn small" disabled={busy} onClick={async () => {
+            if (isExtGroup ? await confirmStopGroup(a.name) : await confirmDialog({
+              title: tr("从空间移除「{name}」？", { name: a.name }),
+              body: <>{s.name} · {tr("智能体将失去本空间的访问权限。")}</>, confirmLabel: tr("退出空间"), danger: true,
+            })) await run(() => api("DELETE", `/api/spaces/${s.space_id}/participants/${a.id}`));
+          }}>{isExtGroup ? tr("终止本组共享") : tr("退出空间")}</button>
+          </div>
         </div>
       );
     })}

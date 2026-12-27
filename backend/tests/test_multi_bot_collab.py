@@ -123,7 +123,6 @@ def test_four_bot_full_lifecycle_handoff_sync_and_revisions(client, anon):
         work_item_id=wid,
         kind="answer",
         text="需要支持 --json 参数。",
-        question_id=q_msg_id,
         idempotency_key="mb-ans-0001",
     )
     assert ans.get("saved") is True, ans

@@ -22,10 +22,12 @@ async function checkTraces(page) {
   const taskTrace = page.locator('.work-traces');
   assert.equal(await taskTrace.getAttribute('open'), null);
   await taskTrace.locator('summary').press('Enter');
-  for (const view of ['.wf-step-btn', '.wf-grid', '.trace-main']) {
-    if (view === '.wf-grid') {
+  // A phone shows the task's steps as text; the shared time axis needs a wide page.
+  const grouped = page.viewportSize().width <= 760 ? '.traces-page .wf-step-btn' : '.wf-grid';
+  for (const view of ['.work-traces .wf-step-btn', grouped, '.trace-main']) {
+    if (view === grouped) {
       await page.goto(base + '/#/settings/traces');
-      const group = page.locator('.wf-group.has-err');
+      const group = page.locator('.wf-group');
       assert.equal(await group.getAttribute('open'), null);
       await group.locator('summary').press('Enter');
     }
@@ -34,17 +36,20 @@ async function checkTraces(page) {
     await timed.press('Enter');
     const field = page.locator('.trace-detail dt').filter({ hasText: 'summary_chars' });
     assert(await field.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Field names must wrap');
+    assert.match(await timed.innerText(), /42 字/, 'The numbers read as words');
     await timed.press('Space');
     assert.equal(await page.locator('.trace-detail').count(), 0);
     const custom = page.locator(view).filter({ hasText: customTool });
     assert.equal((await custom.innerText()).split(customTool).length, 2, 'Custom tool name must occur once');
-    assert.equal(await page.locator(view + ' .wf-bar, ' + view + ' .trace-mini-bar').count(), 1,
+    assert.equal(await page.locator(view + ' .wf-bar, ' + view + ' .trace-mini-bar').count(), view.endsWith('.wf-step-btn') ? 0 : 1,
       'Only a positive duration should render a latency bar');
+    assert(await page.locator(view + ' .wf-action').evaluateAll(els => els.every(el => el.textContent.length > 20
+      || el.getBoundingClientRect().height <= parseFloat(getComputedStyle(el).lineHeight) + 1)), 'A short step name stays on one line');
     assert.match(await page.locator(view).filter({ hasText: 'get_work_item' }).innerText(), /0 ms/);
     assert.match(await page.locator(view).filter({ hasText: 'get_messages' }).innerText(), /—/);
     if (view === '.wf-grid') {
       assert.equal(await page.locator('.wf-instant').count(), 2);
-      const label = timed.locator('.wf-bar-dur');
+      const label = timed.locator('.trace-dur');
       assert.equal(await label.innerText(), '321 ms');
       assert(await label.evaluate(el => {
         const text = el.getBoundingClientRect();

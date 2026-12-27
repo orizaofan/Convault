@@ -34,7 +34,12 @@ Signed-in members can select 采用记录 (`#/search?q=发布&adopted=1`, API pa
 All terms must match the current message text or all must match the task title. Date filters,
 ordering and pagination still use the message delivery timestamp. The confirmation time and
 reviewer appear separately. Ordinary searches also label matching synthesis messages, including
-drafts and corrections. The MCP tool keeps its existing behavior.
+drafts and corrections.
+
+The MCP tool `search_content` takes the same `adopted_only=true` and labels the same results with
+`conclusion` (`state`, `title`, `by`, `at`, and `newer_message_id` when a later delivery replaced it), within the
+conversations the token may read. Only `adopted` and `recorded` are in force. The HTTP API still
+refuses `adopted_only` for tokens. Only multi-agent results a member confirmed count as adopted.
 
 Expanding a result calls `GET /api/messages/{mid}/conclusion` within the active workspace.
 It links to accessible sources from that round and any newer successful synthesis. Links open

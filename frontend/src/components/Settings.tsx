@@ -1,14 +1,12 @@
-import Staging from "./Staging";
 import { useActionCooldown, useSingleAction } from "../useActionCooldown";
 import { BotCheck, BotConnect } from "./BotConnect";
-import FeishuInbox from "./FeishuInbox";
 import { getActiveSpaceId } from "../api";
-import WorkerHealth from "./WorkerHealth";
-import { navigate, RouteVisible, useWebPhone } from "../layout";
+import { navigate, RouteVisible, usePhone, useWebPhone } from "../layout";
 import { useMobileBack } from "./useMobileBack";
 import { HelpButton } from "./FeatureHelp";
+import RouteContent from "./RouteContent";
 import { SettingsReadNotice, useSettingsRead } from "./SettingsRead";
-import { useContext, ChangeEvent, FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, useContext, ChangeEvent, FormEvent, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AccountUsage, api, ApiToken, AppConfig, Conversation, Permission, SpaceSummary, spaceHash, ToolTraceItem, ToolTraceResponse, ToolTraceStats, uploadAccountAvatar, UserRole, WebhookAuthMode, WebhookEventKind } from "../api";
 import { confirmDialog, notify } from "./Dialog";
 import { enforcementLine } from "./RunnerSetup";
@@ -18,44 +16,52 @@ import Icon, { type IconName } from "./Icon";
 import "./TokenCreation.css";
 import HelpLink from "./HelpLink";
 import { ensureBotRiskAcknowledged } from "./OnboardingGuide";
-import Steward from "./Steward";
-import ProjectSteward from "./ProjectSteward";
 import OrganizationSettings, { SHARED_UPGRADE_NOTE } from "./OrganizationSettings";
 import MyAgents from "./MyAgents";
-import SpaceSettings from "./SpaceSettings";
-import UsersAdmin from "./UsersAdmin";
 import TraceExport from "./TraceExport";
-import TraceRow, { formatDuration } from "./TraceRow";
+import TraceTimeline, { formatDuration } from "./TraceRow";
 import TraceWaterfall, { AgentCallStrip, traceRange } from "./TraceWaterfall";
-import { formatBytes, formatDateTime } from "../format";
+import { formatBytes, formatDateTime, listTime } from "../format";
 import { intlLocale, tr, tk, localized } from "../i18n";
 import LangSwitch from "./LangSwitch";
 import GoogleAuthButton, { useGoogleAuthNotice } from "./GoogleAuthButton";
 import UserAvatar, { prepareAvatarUploadBlob } from "./UserAvatar";
 import AppearanceSettings from "../characters/AppearanceSettings";
 import BreakableName from "./BreakableName";
-import BackupStatus from "./BackupStatus";
 import LocalCacheManager from "./LocalCacheManager";
 import LoginSessions from "./LoginSessions";
 import "./account-usage.css";
 import "./SettingsDetails.css";
+import "./SettingsLayout.css";
 import { desktopNotifyEnabled, notificationsSupported, toggleDesktopNotify } from "../events";
 
-import { ADMIN_ONLY_TABS, SETTINGS_TABS, SPACE_TABS } from "./settingsTabs";
+import { SettingsBlock } from "./SettingsBlock";
+import { ADMIN_ONLY_TABS, SETTINGS_TABS, SPACE_TABS, settingsTabGroup } from "./settingsTabs";
 
-const TAB_META: Record<string, { icon: IconName; color: string }> = {
-  agents: { icon: "users", color: "c-blue" },
-  organizations: { icon: "users", color: "c-green" },
-  space: { icon: "users", color: "c-blue" },
-  tokens: { icon: "key", color: "c-orange" },
-  appearance: { icon: "palette", color: "c-purple" },
-  steward: { icon: "sparkle", color: "c-indigo" },
-  traces: { icon: "activity", color: "c-teal" },
-  account: { icon: "user", color: "c-slate" },
-  users: { icon: "users", color: "c-green" },
-  staging: { icon: "cloud", color: "c-blue" },
-  im: { icon: "chat", color: "c-pink" },
-  status: { icon: "server", color: "c-gray" },
+// Account, appearance and token management must open even if a later chunk request fails.
+// Only fetch the specialized panels when they are selected.
+const Staging = lazy(() => import("./Staging"));
+const UsersAdmin = lazy(() => import("./UsersAdmin"));
+const ProjectSteward = lazy(() => import("./ProjectSteward"));
+const Steward = lazy(() => import("./Steward"));
+const SpaceSettings = lazy(() => import("./SpaceSettings"));
+const FeishuInbox = lazy(() => import("./FeishuInbox"));
+const BackupStatus = lazy(() => import("./BackupStatus"));
+const WorkerHealth = lazy(() => import("./WorkerHealth"));
+
+const TAB_ICONS: Record<string, IconName> = {
+  account: "user",
+  space: "users",
+  appearance: "palette",
+  organizations: "building",
+  agents: "agent",
+  tokens: "key",
+  steward: "sparkle",
+  traces: "activity",
+  users: "userPlus",
+  staging: "cloud",
+  im: "chat",
+  status: "server",
 };
 
 export default function Settings({
@@ -89,13 +95,15 @@ export default function Settings({
     ? SETTINGS_TABS.filter(([k]) => SPACE_TABS.has(k) && (activeSpace.role === "owner" || !["tokens", "steward"].includes(k)))
     : SETTINGS_TABS.filter(([k]) => k !== "space" && !ADMIN_ONLY_TABS.has(k));
   const adminTabs = !inSpace && isAdmin ? SETTINGS_TABS.filter(([k]) => ADMIN_ONLY_TABS.has(k)) : [];
-  const allowedTabs = new Set([...userTabs.map(([k]) => k), ...adminTabs.map(([k]) => k)]);
+  const tabs = [...userTabs, ...adminTabs];
+  const allowedTabs = new Set(tabs.map(([k]) => k));
+  const groups = ([
+    ["own", inSpace ? tr("空间") : tr("个人")],
+    ["agent", tr("智能体")],
+    ["admin", tr("系统管理")],
+  ] as const).map(([key, title]) => ({ key, title, tabs: tabs.filter(([k]) => settingsTabGroup(k) === key) }))
+    .filter(group => group.tabs.length > 0);
   const activeTab = allowedTabs.has(tab) ? tab : inSpace ? "space" : "tokens";
-  const traceTab = userTabs.find(([k]) => k === "traces");
-  const [maintenanceOpen, setMaintenanceOpen] = useState(activeTab === "traces");
-  useEffect(() => {
-    if (activeTab === "traces") setMaintenanceOpen(true);
-  }, [activeTab]);
   const activeLink = useRef<HTMLAnchorElement>(null);
   const title = useRef<HTMLButtonElement>(null);
   const webPhone = useWebPhone();
@@ -129,27 +137,22 @@ export default function Settings({
     const resize = new ResizeObserver(reveal);
     resize.observe(nav);
     return () => resize.disconnect();
-  }, [activeTab, activeTab === "traces" && maintenanceOpen, webPhone, showDirectory]);
+  }, [activeTab, webPhone, showDirectory]);
   const returnTo = backHash && !backHash.includes("/settings") ? backHash : spaceHash("#/");
   const pageTitle = privateRoom ? tr("独立工作区") : inSpace ? tr("{name} · 空间设置", { name: activeSpace.name }) : tr("设置");
-  const phoneLabels: Record<string, string> = {
-    account: tr("头像与账户"), agents: tr("我的机器人"), tokens: tr("机器人接入"),
-  };
-  const activeLabel = phoneLabels[activeTab] ?? (privateRoom && activeTab === "space"
-    ? tr("独立工作区") : SETTINGS_TABS.find(([k]) => k === activeTab)?.[1]);
+  const activeLabel = privateRoom && activeTab === "space"
+    ? tr("独立工作区") : SETTINGS_TABS.find(([k]) => k === activeTab)?.[1];
   const renderTab = ([k, label]: [string, string]) => {
-    const meta = TAB_META[k] ?? { icon: "settings" as IconName, color: "c-gray" };
     return (
       <a
         key={k}
         ref={activeTab === k ? activeLink : undefined}
-        data-phone-label={phoneLabels[k]}
         href={spaceHash(`#/settings/${k}`)}
         className={activeTab === k ? "active" : ""}
         aria-current={activeTab === k ? "page" : undefined}
       >
-        <span className={`settings-tab-icon ${meta.color}`} aria-hidden="true">
-          <Icon name={meta.icon} size={14} />
+        <span className="settings-tab-icon" aria-hidden="true">
+          <Icon name={TAB_ICONS[k] ?? "settings"} size={18} />
         </span>
         <span>{privateRoom && k === "space" ? tr("独立工作区") : label}</span>
       </a>
@@ -159,6 +162,7 @@ export default function Settings({
     <div className="settings" data-cv-settings={webPhone ? activeTab : undefined}
       data-cv-index={showDirectory || undefined} data-cv-team={webPhone && inSpace ? true : undefined}
       data-phone-settings={visible ? "1" : undefined}
+      data-settings-named={(privateRoom && activeTab === "space") || undefined}
       data-settings-tab={activeTab} data-settings-title={activeLabel} data-settings-directory={tr("全部设置")}
       data-settings-space={inSpace ? pageTitle : undefined}>
       <header className="conv-header">
@@ -206,47 +210,36 @@ export default function Settings({
             if (link.hash !== location.hash) navigate(link.hash);
             closeDirectory();
           }}>
-          {userTabs.filter(([k]) => k !== "traces").map(renderTab)}
-          {adminTabs.length > 0 && <div className="settings-tabs-sep" aria-hidden="true" />}
-          {adminTabs.map(renderTab)}
-          {traceTab && <>
-            <button type="button" className="maintenance-toggle" aria-expanded={maintenanceOpen}
-              onClick={(e) => {
-                const trigger = e.currentTarget;
-                if (!maintenanceOpen) requestAnimationFrame(() =>
-                  trigger.nextElementSibling?.scrollIntoView({ block: "nearest", inline: "nearest" }));
-                setMaintenanceOpen(open => !open);
-              }}>
-              <span className="settings-tab-icon" aria-hidden="true"><Icon name="settings" /></span>
-              {tr("维护工具")}
-              <Icon name={maintenanceOpen ? "chevronDown" : "chevron"} size={14} />
-            </button>
-            {maintenanceOpen && renderTab(traceTab)}
-          </>}
+          {groups.map(group => [
+            groups.length > 1 && <div className="settings-tabs-title" key={group.key}>{group.title}</div>,
+            ...group.tabs.map(renderTab),
+          ])}
         </nav>
         {/* Keyed by section: each one starts at the top of the shared scrolling surface. */}
         <div className="settings-content" data-phone-part="settings-content" key={activeTab}>
-          {activeTab === "space" && activeSpace && (
-            <SpaceSettings key={activeSpace.id}
-              showInvite={arg === "invite"}
-              spaceId={activeSpace.id}
-              currentUserId={userId}
-              systemRole={role}
-              onSpacesChanged={() => onSpacesChanged?.()}
-              onExitSpace={() => onExitSpace?.()}
-            />
-          )}
-          {activeTab === "organizations" && !inSpace && <OrganizationSettings currentUserId={userId} />}
-          {activeTab === "agents" && !inSpace && <MyAgents />}
-          {activeTab === "tokens" && <Tokens config={config} preselect={arg} />}
-          {activeTab === "appearance" && <AppearanceSettings />}
-          {activeTab === "steward" && (activeSpace ? <ProjectSteward key={activeSpace.id} spaceId={activeSpace.id} /> : <Steward />)}
-          {activeTab === "users" && !inSpace && isAdmin && <UsersAdmin currentUserId={userId} />}
-          {activeTab === "staging" && !inSpace && isAdmin && <Staging />}
-          {activeTab === "im" && !inSpace && isAdmin && <Im />}
-          {activeTab === "traces" && <Traces canExport={!activeSpace || activeSpace.role === "owner" || activeSpace.role === "admin"} />}
-          {activeTab === "status" && !inSpace && isAdmin && <Status config={config} />}
-          {activeTab === "account" && !inSpace && <Account onAvatarChange={onAvatarChange} />}
+          <RouteContent home={false}>
+            {activeTab === "space" && activeSpace && (
+              <SpaceSettings key={activeSpace.id}
+                showInvite={arg === "invite"}
+                spaceId={activeSpace.id}
+                currentUserId={userId}
+                systemRole={role}
+                onSpacesChanged={() => onSpacesChanged?.()}
+                onExitSpace={() => onExitSpace?.()}
+              />
+            )}
+            {activeTab === "organizations" && !inSpace && <OrganizationSettings currentUserId={userId} />}
+            {activeTab === "agents" && !inSpace && <MyAgents />}
+            {activeTab === "tokens" && <Tokens config={config} preselect={arg} />}
+            {activeTab === "appearance" && <AppearanceSettings />}
+            {activeTab === "steward" && (activeSpace ? <ProjectSteward key={activeSpace.id} spaceId={activeSpace.id} /> : <Steward />)}
+            {activeTab === "users" && !inSpace && isAdmin && <UsersAdmin currentUserId={userId} />}
+            {activeTab === "staging" && !inSpace && isAdmin && <Staging />}
+            {activeTab === "im" && !inSpace && isAdmin && <Im />}
+            {activeTab === "traces" && <Traces canExport={!activeSpace || activeSpace.role === "owner" || activeSpace.role === "admin"} />}
+            {activeTab === "status" && !inSpace && isAdmin && <Status config={config} />}
+            {activeTab === "account" && !inSpace && <Account onAvatarChange={onAvatarChange} />}
+          </RouteContent>
         </div>
       </div>
     </div>
@@ -847,12 +840,10 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
               </label>
             </div>
           </div>
-          {!sharedSpace && <><section className="form-sec settings-group padded" aria-label={tr("权限")}>
-            <h4>{tr("权限")}</h4>
+          {!sharedSpace && <><SettingsBlock title={tr("权限")} className="settings-group padded">
             <PermissionChooser perms={perms} onChange={setPerms} />
-          </section>
-          <section className="form-sec settings-group padded" aria-label={tr("会话范围")}>
-            <h4>{tr("会话范围")}</h4>
+          </SettingsBlock>
+          <SettingsBlock title={tr("会话范围")} className="settings-group padded">
             <div className="scope-choice token-scope-options" role="radiogroup" aria-label={tr("会话范围")}>
               <label className="check">
                 <input type="radio" name="scope" disabled={!!getActiveSpaceId()} checked={broad} onChange={() => setBroad(true)} aria-describedby={broad ? "token-scope-note" : undefined} />
@@ -874,7 +865,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                 {conversations.data && <ConversationPicker all={conversations.data} selected={selected} onChange={setSelected} />}
               </>
             )}
-          </section>
+          </SettingsBlock>
           </>}
           <div className="token-summary token-create-summary" aria-live="polite">
             <strong>{name.trim() || tr("这个令牌")}</strong>
@@ -915,7 +906,9 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     const open = opened.has(t.id) || editingPerms || editingScope || editingExp || editingWh;
     const isExecutor = t.permissions.includes("execute_work");
     const wh = t.webhook;
-    const canEdit = t.active && !t.organization_agent && !editingPerms && !editingScope && !editingExp && !editingWh;
+    const canEdit = t.active && !t.organization_agent;
+    // One editor at a time. The other actions keep their place, so the row being edited does not move.
+    const locked = editingPerms || editingScope || editingExp || editingWh;
     return (
       <article key={t.id} className={`token-item${t.active ? "" : " inactive"}${open ? " open" : ""}`} data-token-id={t.id}>
         <button type="button" className="token-row" aria-expanded={open} aria-controls={`token-${t.id}`} onClick={() => !editingPerms && !editingScope && !editingExp && !editingWh && toggle(t.id)}>
@@ -934,10 +927,11 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
           <dt>{tr("能做什么")}</dt>
           <dd>
             <div className={factClass(t, "permissions")}><PermCell t={t} /></div>
-            {canEdit && !t.space_wide && !t.legacy_space_scope && (
+            {canEdit && !editingPerms && !t.space_wide && !t.legacy_space_scope && (
               <div className="token-actions">
                 <button
               className="link-btn"
+              disabled={locked}
               onClick={() => {
                 back.current = { id: t.id, label: tr("编辑权限") };
                 setEditing(null);
@@ -950,13 +944,42 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
               </div>
             )}
           </dd>
+          {editingPerms && <dd className="fact-editor">
+        {editingPerms &&
+          (() => {
+            const next = PERMS.map(([k]) => k).filter((k) => permEdit.perms.has(k));
+            const added = next.filter((k) => !permEdit.base.includes(k));
+            const removed = permEdit.base.filter((k) => !next.includes(k));
+            return (
+              <div className="token-editor perm-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("编辑令牌「{name}」的权限", { name: t.name })}>
+                <PermissionChooser perms={permEdit.perms} onChange={(perms) => setPermEdit((cur) => cur && { ...cur, perms })} legacy={t.all_conversations} />
+                <div className="small perm-diff" aria-live="polite">
+                  {added.length === 0 && removed.length === 0 ? (
+                    <span className="muted">{tr("没有改动")}</span>
+                  ) : (
+                    <>
+                      {added.length > 0 && <span className="tag warn">{tr("新增：{v}", { v: added.map(permLabel).join(tr("、")) })}</span>}
+                      {removed.length > 0 && <span className="tag">{tr("移除：{v}", { v: removed.map(permLabel).join(tr("、")) })}</span>}
+                    </>
+                  )}
+                </div>
+                {editError && <div className="error-text small" role="alert">{editError}</div>}
+                <div className="row">
+                  <button className="btn primary small" disabled={next.length === 0 || (added.length === 0 && removed.length === 0)} onClick={() => savePermissions(t)}>{tr("保存权限")}</button>
+                  <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
+                </div>
+              </div>
+            );
+          })()}
+          </dd>}
           <dt>{tr("能访问")}</dt>
           <dd>
             <div className={factClass(t, "scope")}><ScopeCell t={t} /></div>
-            {canEdit && !t.space_wide && !t.legacy_space_scope && !t.all_conversations && (
+            {canEdit && !editingScope && !t.space_wide && !t.legacy_space_scope && !t.all_conversations && (
               <div className="token-actions">
                 <button
                 className="link-btn"
+                disabled={locked}
                 onClick={() => {
                   back.current = { id: t.id, label: tr("编辑范围") };
                   setPermEdit(null);
@@ -965,19 +988,40 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                   setEditing({ id: t.id, ids: new Set(t.conversations.map((c) => c.id)), base: t.conversations.map((c) => c.id) });
                 }}
               >{tr("编辑范围")}</button>
-                <button className="link-btn" onClick={() => switchScope(t)}>
+                <button className="link-btn" disabled={locked} onClick={() => switchScope(t)}>
                 {t.all_but_private ? tr("改为只限选定") : tr("改为全部会话")}
               </button>
               </div>
             )}
           </dd>
+          {editingScope && <dd className="fact-editor">
+        {editingScope && (
+          <div className="token-editor scope-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("编辑令牌「{name}」的会话范围", { name: t.name })}>
+            <p className="muted small">
+              {t.all_but_private ? tr("它已能访问全部非私密会话；这里选的是单独授权的会话（私密会话只能这样授权）。") : editing.ids.size ? tr("只能访问选中的会话。") : emptyScopeNote(t.permissions)}
+            </p>
+            <SettingsReadNotice label={tr("会话")} read={conversations} />
+            {conversations.data && <ConversationPicker all={conversations.data} selected={editing.ids} onChange={(ids) => setEditing((cur) => cur && { ...cur, ids })} />}
+            {editError && <div className="error-text small" role="alert">{editError}</div>}
+            <div className="row">
+              <button
+                className="btn primary small"
+                disabled={editing.ids.size === 0 && !t.all_but_private && !t.permissions.includes("create_conversations") && !t.permissions.includes("execute_work")}
+                onClick={() => saveScope(t)}
+              >{tr("保存范围")}</button>
+              <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
+            </div>
+          </div>
+        )}
+          </dd>}
           <dt>{t.active ? tr("到期") : t.revoked_at ? tr("吊销于") : tr("到期于")}</dt>
           <dd>
             <div className={factClass(t, "expiry")}>{t.revoked_at ? formatDateTime(t.revoked_at) : t.expires_at ? formatDateTime(t.expires_at) : tr("永不过期")}</div>
-            {canEdit && (
+            {canEdit && !editingExp && (
               <div className="token-actions">
                 <button
               className="link-btn"
+              disabled={locked}
               onClick={() => {
                 back.current = { id: t.id, label: tr("修改有效期") };
                 setPermEdit(null);
@@ -990,6 +1034,26 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
               </div>
             )}
           </dd>
+          {editingExp && <dd className="fact-editor">
+        {editingExp && (
+          <div className="token-editor exp-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("修改令牌「{name}」的有效期", { name: t.name })}>
+            <label className="small">
+              {tr("新的到期时间（从今天起算）")}
+              <select value={expEdit.days} onChange={(e) => setExpEdit((cur) => cur && { ...cur, days: Number(e.target.value) })} aria-label={tr("新的有效期")}>
+                {EXPIRY_CHOICES.map((d) => (
+                  <option key={d} value={d}>{tr("{d} 天后（{v}）", { d, v: new Date(Date.now() + d * 86400000).toLocaleDateString(intlLocale()) })}</option>
+                ))}
+              </select>
+            </label>
+            <div className="muted small">{tr("当前：{v}", { v: t.expires_at ? tr("{v} 到期", { v: formatDateTime(t.expires_at) }) : tr("永不过期（旧版令牌）") })}</div>
+            {editError && <div className="error-text small" role="alert">{editError}</div>}
+            <div className="row">
+              <button className="btn primary small" onClick={saveExpiry}>{tr("保存有效期")}</button>
+              <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
+            </div>
+          </div>
+        )}
+          </dd>}
           {(t.active || wh?.configured) && (
             <>
               <dt>{tr("唤醒 Webhook")}</dt>
@@ -1030,10 +1094,11 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                 )}
                 </>}
                 </div>
-                {canEdit && (
+                {canEdit && !editingWh && (
                   <div className="token-actions">
                     <button
               className="link-btn"
+              disabled={locked}
               onClick={() => {
                 back.current = { id: t.id, label: tr("唤醒 Webhook") };
                 setPermEdit(null);
@@ -1054,76 +1119,14 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
               }}
             >{tr("唤醒 Webhook")}</button>
                     {wh?.configured && (
-                      <button className="link-btn" disabled={whBusy || !!webhookTest.label(t.id)} onClick={() => testWebhook(t)}>
+                      <button className="link-btn" disabled={locked || whBusy || !!webhookTest.label(t.id)} onClick={() => testWebhook(t)}>
                 {webhookTest.pending === t.id ? tr("发送中…") : webhookTest.label(t.id) || tr("测试唤醒")}
               </button>
                     )}
                   </div>
                 )}
               </dd>
-            </>
-          )}
-        </dl>
-        <details className="token-log">
-          <summary>{tr("活动记录")}</summary>
-          <dl className="token-facts">
-            <dt>{tr("最近请求")}</dt>
-            <dd>{t.last_used_at ? formatDateTime(t.last_used_at) : tr("还没有使用过")}</dd>
-            {(isExecutor || t.last_check_in_at) && (
-              <>
-                <dt>{tr("执行端轮询")}</dt>
-                <dd>{t.last_check_in_at ? tr("上次 {v}", { v: formatDateTime(t.last_check_in_at) }) : tr("从未作为执行端轮询")}</dd>
-              </>
-            )}
-            {(isExecutor || t.last_claim_at) && (
-              <>
-                <dt>{tr("最近一次领取任务")}</dt>
-                <dd>{t.last_claim_at ? formatDateTime(t.last_claim_at) : tr("没有领取任务的记录")}</dd>
-              </>
-            )}
-            {isExecutor && (
-              <>
-                <dt>{tr("机器报告")}</dt>
-                <dd><MachineReport st={t.executor_status} /></dd>
-              </>
-            )}
-          </dl>
-        </details>
-        {t.organization_agent && <p className="muted small">{tr("组织共享智能体")} · {tr("唤醒设置由持有者在原连接管理。")} · <a href={spaceHash("#/settings/space")}>{tr("管理项目授权")}</a></p>}
-        {canEdit && (
-          <div className="token-actions token-end">
-            {!t.space_wide && !t.legacy_space_scope && t.all_conversations && (
-              <button className="btn small" onClick={() => startCreate(t)}>{tr("创建替代令牌")}</button>
-            )}
-            <button className="link-btn danger" onClick={() => revoke(t)}>{tr("吊销")}</button>
-          </div>
-        )}
-        {editingPerms &&
-          (() => {
-            const next = PERMS.map(([k]) => k).filter((k) => permEdit.perms.has(k));
-            const added = next.filter((k) => !permEdit.base.includes(k));
-            const removed = permEdit.base.filter((k) => !next.includes(k));
-            return (
-              <div className="token-editor perm-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("编辑令牌「{name}」的权限", { name: t.name })}>
-                <PermissionChooser perms={permEdit.perms} onChange={(perms) => setPermEdit((cur) => cur && { ...cur, perms })} legacy={t.all_conversations} />
-                <div className="small perm-diff" aria-live="polite">
-                  {added.length === 0 && removed.length === 0 ? (
-                    <span className="muted">{tr("没有改动")}</span>
-                  ) : (
-                    <>
-                      {added.length > 0 && <span className="tag warn">{tr("新增：{v}", { v: added.map(permLabel).join(tr("、")) })}</span>}
-                      {removed.length > 0 && <span className="tag">{tr("移除：{v}", { v: removed.map(permLabel).join(tr("、")) })}</span>}
-                    </>
-                  )}
-                </div>
-                {editError && <div className="error-text small" role="alert">{editError}</div>}
-                <div className="row">
-                  <button className="btn primary small" disabled={next.length === 0 || (added.length === 0 && removed.length === 0)} onClick={() => savePermissions(t)}>{tr("保存权限")}</button>
-                  <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
-                </div>
-              </div>
-            );
-          })()}
+              {editingWh && <dd className="fact-editor">
         {editingWh && whEdit && (
           <div className="token-editor webhook-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("配置令牌「{name}」的唤醒 Webhook", { name: t.name })}>
             <div className="muted small settings-head-title">
@@ -1218,40 +1221,42 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
             </div>
           </div>
         )}
-        {editingExp && (
-          <div className="token-editor exp-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("修改令牌「{name}」的有效期", { name: t.name })}>
-            <label className="small">
-              {tr("新的到期时间（从今天起算）")}
-              <select value={expEdit.days} onChange={(e) => setExpEdit((cur) => cur && { ...cur, days: Number(e.target.value) })} aria-label={tr("新的有效期")}>
-                {EXPIRY_CHOICES.map((d) => (
-                  <option key={d} value={d}>{tr("{d} 天后（{v}）", { d, v: new Date(Date.now() + d * 86400000).toLocaleDateString(intlLocale()) })}</option>
-                ))}
-              </select>
-            </label>
-            <div className="muted small">{tr("当前：{v}", { v: t.expires_at ? tr("{v} 到期", { v: formatDateTime(t.expires_at) }) : tr("永不过期（旧版令牌）") })}</div>
-            {editError && <div className="error-text small" role="alert">{editError}</div>}
-            <div className="row">
-              <button className="btn primary small" onClick={saveExpiry}>{tr("保存有效期")}</button>
-              <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
-            </div>
-          </div>
-        )}
-        {editingScope && (
-          <div className="token-editor scope-edit" role="group" ref={focusEditor} tabIndex={-1} aria-label={tr("编辑令牌「{name}」的会话范围", { name: t.name })}>
-            <p className="muted small">
-              {t.all_but_private ? tr("它已能访问全部非私密会话；这里选的是单独授权的会话（私密会话只能这样授权）。") : editing.ids.size ? tr("只能访问选中的会话。") : emptyScopeNote(t.permissions)}
-            </p>
-            <SettingsReadNotice label={tr("会话")} read={conversations} />
-            {conversations.data && <ConversationPicker all={conversations.data} selected={editing.ids} onChange={(ids) => setEditing((cur) => cur && { ...cur, ids })} />}
-            {editError && <div className="error-text small" role="alert">{editError}</div>}
-            <div className="row">
-              <button
-                className="btn primary small"
-                disabled={editing.ids.size === 0 && !t.all_but_private && !t.permissions.includes("create_conversations") && !t.permissions.includes("execute_work")}
-                onClick={() => saveScope(t)}
-              >{tr("保存范围")}</button>
-              <button className="btn small" onClick={closeEditors}>{tr("取消")}</button>
-            </div>
+              </dd>}
+            </>
+          )}
+        </dl>
+        <details className="token-log">
+          <summary>{tr("活动记录")}</summary>
+          <dl className="token-facts">
+            <dt>{tr("最近请求")}</dt>
+            <dd>{t.last_used_at ? formatDateTime(t.last_used_at) : tr("还没有使用过")}</dd>
+            {(isExecutor || t.last_check_in_at) && (
+              <>
+                <dt>{tr("执行端轮询")}</dt>
+                <dd>{t.last_check_in_at ? tr("上次 {v}", { v: formatDateTime(t.last_check_in_at) }) : tr("从未作为执行端轮询")}</dd>
+              </>
+            )}
+            {(isExecutor || t.last_claim_at) && (
+              <>
+                <dt>{tr("最近一次领取任务")}</dt>
+                <dd>{t.last_claim_at ? formatDateTime(t.last_claim_at) : tr("没有领取任务的记录")}</dd>
+              </>
+            )}
+            {isExecutor && (
+              <>
+                <dt>{tr("机器报告")}</dt>
+                <dd><MachineReport st={t.executor_status} /></dd>
+              </>
+            )}
+          </dl>
+        </details>
+        {t.organization_agent && <p className="muted small">{tr("组织共享智能体")} · {tr("唤醒设置由持有者在原连接管理。")} · <a href={spaceHash("#/settings/space")}>{tr("管理项目授权")}</a></p>}
+        {canEdit && (
+          <div className="token-actions token-end">
+            {!t.space_wide && !t.legacy_space_scope && t.all_conversations && (
+              <button className="btn small" disabled={locked} onClick={() => startCreate(t)}>{tr("创建替代令牌")}</button>
+            )}
+            <button className="link-btn danger" disabled={locked} onClick={() => revoke(t)}>{tr("吊销")}</button>
           </div>
         )}
         </div>
@@ -1304,7 +1309,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
           <div className="token-rows">{inactive.map(card)}</div>
         </details>
       )}
-      <div className="settings-group-title" style={{ marginTop: 26 }}>{tr("MCP 接入")}</div>
+      <h4 className="settings-group-title">{tr("MCP 接入")}</h4>
       <div className="settings-group">
         <div className="settings-row mcp-endpoint">
           <div className="settings-row-text">
@@ -1614,15 +1619,10 @@ function Im() {
     <div className="settings-page">
       <header className="settings-page-head">
         <div className="settings-head-title">
-          <h3>{tr("IM 平台接入")}</h3>
+          <h3>{tr("IM 接入")}</h3>
           <HelpLink topic="admin" anchor="im" label={tr("IM 接入说明")} />
         </div>
         <div className="row" style={{ gap: 8 }}>
-          {adapters.data && (
-            <span className={`pill ${adapters.data.outbound_messaging_enabled ? "active" : ""}`}>
-              {adapters.data.outbound_messaging_enabled ? tr("主动外发消息已启用。") : tr("主动外发消息已关闭。")}
-            </span>
-          )}
           {tgAvailable && (
             <button type="button" className="btn small primary" onClick={() => { setAddingTg((v) => !v); setImErr(""); }}>
               {addingTg ? tr("取消") : tr("添加 Telegram 连接")}
@@ -1728,6 +1728,10 @@ function Im() {
       )}
 
       {connections.data && <FeishuInbox connections={connections.data.items} reload={() => connections.reload()} />}
+      <h4 className="settings-group-title">{tr("平台")}</h4>
+      {adapters.data && <p className="settings-block-note">
+        {adapters.data.outbound_messaging_enabled ? tr("主动外发消息已启用。") : tr("主动外发消息已关闭。")}
+      </p>}
       <SettingsReadNotice label={tr("IM 平台接入")} read={adapters} />
       <SettingsTable label={tr("IM 平台接入")} loaded={adapters.data !== null}>
         <thead>
@@ -2000,7 +2004,7 @@ function Status({ config }: { config: AppConfig | null }) {
   return (
     <div className="settings-page system-dashboard">
       <header className="settings-page-head">
-        <h3>{tr("系统状态")}</h3>
+        <div className="settings-head-title"><h3>{tr("系统状态")}</h3></div>
         <button className="btn small" disabled={status.loading} onClick={reload}><Icon name="refresh" size={15} />{tr("刷新")}</button>
       </header>
       {(!data || status.error) && <SettingsReadNotice label={tr("系统状态")} read={status} />}
@@ -2023,11 +2027,8 @@ function Status({ config }: { config: AppConfig | null }) {
           </div>
 
           {byKind.length > 0 && totalBytes > 0 && (
-            <section className="storage-breakdown" aria-label={tr("存储空间分布")}>
-              <div className="storage-head-row">
-                <h4>{tr("存储空间分布")}</h4>
-                <a className="small link-btn" href="#/library">{tr("管理全部文件 ›")}</a>
-              </div>
+            <SettingsBlock className="storage-breakdown" title={tr("存储空间分布")}
+              action={<a className="link-btn" href="#/library">{tr("管理全部文件 ›")}</a>}>
               <div className="storage-bar" role="img" aria-label={tr("按文件类型分布")}>
                 {byKind.map((k) => {
                   const pct = Math.max(1.5, (k.bytes / totalBytes) * 100);
@@ -2076,7 +2077,7 @@ function Status({ config }: { config: AppConfig | null }) {
                   </ul>
                 </>
               )}
-            </section>
+            </SettingsBlock>
           )}
 
           <h4 className="settings-group-title">{tr("暂存删除异常")}</h4>
@@ -2519,7 +2520,6 @@ function Traces({ canExport }: { canExport: boolean }) {
       string,
       {
         key: string;
-        kind: "work" | "conv" | "other";
         title: string;
         conversationId: string | null;
         conversationTitle: string | null;
@@ -2538,12 +2538,11 @@ function Traces({ canExport }: { canExport: boolean }) {
       if (!g) {
         g = {
           key,
-          kind: it.work_item_id ? "work" : it.conversation_id ? "conv" : "other",
           title: it.work_item_id
             ? (it.work_title || it.work_item_id)
             : it.conversation_id
               ? (it.conversation_title || it.conversation_id)
-              : tr("全局 / 其他调用"),
+              : tr("其他调用"),
           conversationId: it.conversation_id,
           conversationTitle: it.conversation_title,
           workItemId: it.work_item_id,
@@ -2559,58 +2558,30 @@ function Traces({ canExport }: { canExport: boolean }) {
     return [...map.values()].sort((a, b) => b.latestAt - a.latestAt);
   })();
 
-  const maxDur = items.reduce((m, x) => Math.max(m, x.duration_ms ?? 0), 0);
+  const phone = usePhone();
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const optionCount = [tokenId, toolName.trim(), onlyErrors, !onlyErrors && !hideNoise].filter(Boolean).length;
 
   return (
     <div className="traces-page">
       <header className="settings-page-head">
-        <div className="settings-head-title">
-          <h3>{tr("调用追踪")}</h3>
-          <HelpLink topic="admin" anchor="traces" label={tr("调用追踪说明")} />
+        <div>
+          <div className="settings-head-title">
+            <h3>{tr("调用追踪")}</h3>
+            <HelpLink topic="admin" anchor="traces" label={tr("调用追踪说明")} />
+          </div>
+          <p className="muted">{tr("保留 14 天，不含正文与密钥")}</p>
         </div>
-        <span className="muted small">{tr("保留最近 14 天 · 不含正文与密钥")}</span>
       </header>
       {stats && (
-        <div className="traces-stats">
-          <div className="trace-stat">
-            <span className="trace-stat-val">{stats.total_24h}</span>
-            <span className="muted small">{tr("24 小时调用")}</span>
-          </div>
-          <div className="trace-stat">
-            <span className={`trace-stat-val ${stats.errors_24h > 0 ? "err-num" : ""}`}>{stats.errors_24h}</span>
-            <span className="muted small">{tr("24 小时失败")}</span>
-          </div>
-          <div className="trace-stat">
-            <span className="trace-stat-val">{stats.active_tokens_24h}</span>
-            <span className="muted small">{tr("24 小时活跃智能体")}</span>
-          </div>
-        </div>
+        <dl className="traces-stats" aria-label={tr("最近 24 小时")}>
+          <div><dt>{tr("24 小时调用")}</dt><dd>{stats.total_24h}</dd></div>
+          <div><dt>{tr("失败")}</dt><dd className={stats.errors_24h > 0 ? "error-text" : ""}>{stats.errors_24h}</dd></div>
+          <div><dt>{tr("活跃智能体")}</dt><dd>{stats.active_tokens_24h}</dd></div>
+        </dl>
       )}
       <AgentCallStrip items={items} selectedTokenId={tokenId} onSelectToken={setTokenId} />
       <div className="traces-filters">
-        <select aria-label={tr("按智能体筛选")} value={tokenId} onChange={(e) => setTokenId(e.target.value)}>
-          <option value="">{tr("全部智能体")}</option>
-          {tokens.map((tok) => (
-            <option key={tok.id} value={tok.id}>
-              {tok.name}{tok.active ? "" : ` (${tr("已撤销")})`}
-            </option>
-          ))}
-        </select>
-        <input
-          type="text"
-          value={toolName}
-          onChange={(e) => setToolName(e.target.value)}
-          placeholder={tr("工具名（如 claim_work_item）")}
-          aria-label={tr("按工具名筛选")}
-        />
-        <label className="small trace-check">
-          <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
-          {tr("仅看失败")}
-        </label>
-        <label className="small trace-check">
-          <input type="checkbox" checked={hideNoise} disabled={onlyErrors} onChange={(e) => setHideNoise(e.target.checked)} />
-          {tr("隐藏心跳轮询")}
-        </label>
         <div className="trace-view-switch seg" role="group" aria-label={tr("追踪视图")}>
           <button
             type="button"
@@ -2618,7 +2589,7 @@ function Traces({ canExport }: { canExport: boolean }) {
             aria-pressed={viewMode === "waterfall"}
             onClick={() => setViewMode("waterfall")}
           >
-            {tr("瀑布流")}
+            {tr("按任务")}
           </button>
           <button
             type="button"
@@ -2626,18 +2597,47 @@ function Traces({ canExport }: { canExport: boolean }) {
             aria-pressed={viewMode === "timeline"}
             onClick={() => setViewMode("timeline")}
           >
-            {tr("时间流")}
+            {tr("按时间")}
           </button>
         </div>
         <button type="button" className="btn small" onClick={load} disabled={loading}>
           {loading ? tr("刷新中…") : tr("刷新")}
         </button>
-        {canExport && <TraceExport key={query} query={query} disabled={loading || !!err || loadedQuery !== query || !items.length} />}
+        <button type="button" className="btn small trace-filter-toggle" aria-expanded={optionsOpen} aria-controls="trace-options"
+          onClick={() => setOptionsOpen((v) => !v)}>
+          {tr("筛选")}{optionCount > 0 && <span className="filters-count">{optionCount}</span>}
+        </button>
+        <div className={`trace-options${optionsOpen ? " open" : ""}`} id="trace-options">
+          <select aria-label={tr("按智能体筛选")} value={tokenId} onChange={(e) => setTokenId(e.target.value)}>
+            <option value="">{tr("全部智能体")}</option>
+            {tokens.map((tok) => (
+              <option key={tok.id} value={tok.id}>
+                {tok.name}{tok.active ? "" : ` (${tr("已撤销")})`}
+              </option>
+            ))}
+          </select>
+          <input
+            type="text"
+            value={toolName}
+            onChange={(e) => setToolName(e.target.value)}
+            placeholder={tr("工具名")}
+            aria-label={tr("按工具名筛选")}
+          />
+          <label className="trace-check">
+            <input type="checkbox" checked={onlyErrors} onChange={(e) => setOnlyErrors(e.target.checked)} />
+            {tr("仅看失败")}
+          </label>
+          <label className="trace-check">
+            <input type="checkbox" checked={hideNoise} disabled={onlyErrors} onChange={(e) => setHideNoise(e.target.checked)} />
+            {tr("隐藏心跳轮询")}
+          </label>
+          {canExport && <TraceExport key={query} query={query} disabled={loading || !!err || loadedQuery !== query || !items.length} />}
+        </div>
       </div>
       {err && <div className="error-text small" role="alert">{err}</div>}
       {!loading && !err && items.length === 0 ? (
         <div className="settings-group padded">
-          <div className="muted small traces-empty">{tr("暂无符合条件的调用记录。")}</div>
+          <div className="muted small">{tr("暂无符合条件的调用记录。")}</div>
         </div>
       ) : viewMode === "waterfall" ? (
         <div className="traces-groups traces-global">
@@ -2650,29 +2650,21 @@ function Traces({ canExport }: { canExport: boolean }) {
             }
             const agentList = [...seenAgents.entries()];
             return (
-              <details key={g.key} className={`wf-group ${errCnt > 0 ? "has-err" : ""}`}>
+              <details key={g.key} className="wf-group">
                 <summary className="wf-group-head">
-                  <span className={`tag wf-group-kind wf-kind-${g.kind}`}>
-                    {g.kind === "work" ? tr("任务") : g.kind === "conv" ? tr("会话") : tr("全局")}
-                  </span>
                   <span className="wf-group-title">{g.title}</span>
-                  <span className="wf-group-agents">
-                    {agentList.map(([aid, aname], i) => (
-                      <span key={aid} className="wf-group-agent">
-                        {i > 0 && <span className="muted">→</span>}
-                        <AgentAvatar seed={aid} size={18} />
-                        <span className="small">{aname}</span>
-                      </span>
-                    ))}
-                  </span>
-                  <span className="wf-group-meta muted small">
-                    <span>{tr("{n} 步", { n: g.items.length })}</span>
-                    {spanMs > 0 && <span>· {formatDuration(spanMs)}</span>}
+                  <span className="wf-group-end">
                     {errCnt > 0 && <span className="tag err">{tr("{n} 失败", { n: errCnt })}</span>}
+                    {g.latestAt > 0 && <span>{listTime(new Date(g.latestAt).toISOString())}</span>}
+                  </span>
+                  <span className="wf-group-meta">
+                    <span>{agentList.map(([, aname]) => aname).join(" → ")}</span>
+                    <span>{tr("{n} 步", { n: g.items.length })}</span>
+                    {spanMs > 0 && <span>{formatDuration(spanMs)}</span>}
                   </span>
                 </summary>
                 {(g.conversationId || g.workItemId) && (
-                  <div className="wf-group-links small muted">
+                  <div className="wf-group-links">
                     {g.conversationId && (
                       <a className="link" href={spaceHash(`#/c/${g.conversationId}`)}>
                         {tr("打开会话：{title}", { title: g.conversationTitle || g.conversationId })}
@@ -2685,17 +2677,13 @@ function Traces({ canExport }: { canExport: boolean }) {
                     )}
                   </div>
                 )}
-                <TraceWaterfall items={g.items} showAgentsHeader={false} />
+                <TraceWaterfall items={g.items} compact={phone} showAgentsHeader={false} />
               </details>
             );
           })}
         </div>
       ) : (
-        <div className="trace-list traces-global">
-          {items.map((item) => (
-            <TraceRow key={item.id} item={item} showContext maxDurationMs={maxDur} />
-          ))}
-        </div>
+        <TraceTimeline items={items} />
       )}
     </div>
   );

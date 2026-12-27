@@ -622,18 +622,12 @@ export async function checkNavigation([source, styles, native = true]) {
   check(!one(agents), 'tab remount unexpectedly reopened the directory');
   one('.settings .conv-header h2 a').click();
   check(one(agents) && location.hash === '#/settings/agents', 'back skipped directory');
-  const tools = one('.settings-tabs .maintenance-toggle');
-  if (tools) {
-    tools.click();
-    const trace = '.settings-tabs a[href$="/settings/traces"]';
-    await until(() => one(trace), 'expanded maintenance links');
+  const trace = '.settings-tabs a[href$="/settings/traces"]';
+  if (one(trace)) {
     one(trace).click();
     await until(() => one('.settings[data-cv-settings="traces"]:not([data-cv-index])'), 'trace detail');
     one('.settings .conv-header h2 a').click();
-    tools.click();
-    await until(() => !one(trace), 'collapsed maintenance');
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    check(one(agents), 'collapsing active maintenance link dismissed directory');
+    await until(() => one('.settings[data-cv-index]') && one(agents), 'back from trace to directory');
   }
   one('.settings .conv-header h2 a').click();
   await mode('chats');

@@ -1,3 +1,4 @@
+import { SettingsBlock } from "./SettingsBlock";
 import { useState } from "react";
 import { api } from "../api";
 import { tr } from "../i18n";
@@ -20,15 +21,14 @@ export default function RegistrationPolicy() {
       setBusy(false);
     }
   }
-  return <section className="settings-group padded">
-    <h4>{tr("新用户注册")}</h4>
+  return <SettingsBlock className="settings-group padded" title={tr("新用户注册")}>
     <SettingsReadNotice label={tr("注册方式")} read={policy} />
-    {policy.data && <label className="row">
+    {policy.data && <label className="check-row">
       <input type="checkbox" checked={policy.data.require_invite} disabled={busy}
         onChange={(e) => void change(e.target.checked)} />
       {tr("新用户必须通过邀请注册")}
     </label>}
     <p className="muted small">{tr("关闭后，任何人都可以通过 Google 或用户名密码注册。已有账号可正常登录。")}</p>
     {message && <p role="status">{message}</p>}
-  </section>;
+  </SettingsBlock>;
 }

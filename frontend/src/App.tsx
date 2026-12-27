@@ -29,11 +29,10 @@ import { AUTH_SYNC_KEY, broadcastAuthChange, clearServiceWorkerShare, clearUserB
 import { closeHelp } from "./help/bus";
 import { ownsMenuEntry } from "./components/useMobileBack";
 import { RouteVisible, useWebPhone } from "./layout";
+import SearchView from "./components/SearchView";
+import NewConversation from "./components/NewConversation";
+import Settings from "./components/Settings";
 
-// Route-level code splitting keeps the initial conversation bundle fast on mobile and slow links.
-const Settings = lazy(() => import("./components/Settings"));
-const SearchView = lazy(() => import("./components/SearchView"));
-const NewConversation = lazy(() => import("./components/NewConversation"));
 const ReturnView = lazy(() => import("./components/ReturnView"));
 const Library = lazy(() => import("./components/Library"));
 const ShareTargetView = lazy(() => import("./components/ShareTargetView"));

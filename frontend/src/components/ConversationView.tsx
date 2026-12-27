@@ -964,7 +964,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     const timer = window.setTimeout(() => setQuoteFeedback(null), 1300);
     return () => window.clearTimeout(timer);
   }, [quoteFeedback]);
-  const compactSources = phone && quoted.length > 1 && !quickAssign;
+  const compactSources = phone && quoted.length > 2 && !quickAssign;
   const sourcesCollapsed = compactSources && !showDraftSources;
   useEffect(() => {
     if (quoted.length < 2) setShowDraftSources(false);
@@ -4225,10 +4225,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
             <>
               <button
                 className="btn primary small"
+                aria-label={tr("提炼此次要求…")}
                 disabled={selecting.size === 0}
                 onClick={() => setBriefSources(messages.filter((m) => selecting.has(m.id)))}
               >
-                <Icon name="sparkle" size={13} /> {tr("提炼此次要求…")}
+                <Icon name="sparkle" size={13} /> {phone ? tr("提炼") : tr("提炼此次要求…")}
               </button>
               <button className="btn small" disabled={selecting.size === 0} onClick={() => {
                 const byId = new Map(messages.map(m => [m.id, m]));
@@ -4238,9 +4239,17 @@ export default function ConversationView({ conversationId, currentUserId = null,
               </button>
             </>
           )}
-          <button className="btn small" disabled={selecting.size === 0} onClick={() => setForwarding(true)}>{tr("转发…")}</button>
-          {!getActiveSpaceId() && <button className="btn small" disabled={!selecting.size} onClick={() => setCopying(true)}>{tr("复制到项目")}</button>}
-          {(!spaceRole || spaceRole === "owner") && <button className="btn small" disabled={selecting.size === 0} onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); setSharingSelected(true); }}>{tr("分享所选…")}</button>}
+          {phone && !readOnly && !conv?.archived ? (
+            <Menu label={tr("更多操作")} sheet={webPhone} grouped placement="above" triggerClassName="btn small" items={[
+              { label: tr("转发…"), icon: "chat", disabled: !selecting.size, onSelect: () => setForwarding(true) },
+              ...(!getActiveSpaceId() ? [{ label: tr("复制到项目"), icon: "folder" as const, disabled: !selecting.size, onSelect: () => setCopying(true) }] : []),
+              ...(!spaceRole || spaceRole === "owner" ? [{ label: tr("分享所选…"), icon: "external" as const, disabled: !selecting.size, onSelect: () => setSharingSelected(true) }] : []),
+            ]}>{tr("更多")}</Menu>
+          ) : <>
+            <button className="btn small" disabled={selecting.size === 0} onClick={() => setForwarding(true)}>{tr("转发…")}</button>
+            {!getActiveSpaceId() && <button className="btn small" disabled={!selecting.size} onClick={() => setCopying(true)}>{tr("复制到项目")}</button>}
+            {(!spaceRole || spaceRole === "owner") && <button className="btn small" disabled={selecting.size === 0} onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); setSharingSelected(true); }}>{tr("分享所选…")}</button>}
+          </>}
           <button className="btn small" onClick={() => { setSelecting(null); setSharingSelected(false); }}>{tr("取消")}</button>
         </div>
       )}
@@ -4463,7 +4472,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     <button type="button" data-phone-action="sources" className="quote-bar-title link-btn small" aria-expanded={showDraftSources}
                       onClick={() => setShowDraftSources(v => !v)}>
                       {showDraftSources ? (
-                        <>{tr("收起 {n} 条依据", { n: quoted.length })}<span aria-hidden="true">↔</span></>
+                        <>{tr("收起 {n} 条依据", { n: quoted.length })}<Icon name="chevronDown" size={14} /></>
                       ) : tr("另 {n} 条依据", { n: quoted.length - 1 })}
                     </button>
                   ) : (

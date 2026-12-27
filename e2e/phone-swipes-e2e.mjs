@@ -226,16 +226,14 @@ async function checkSwipes() {
     const row = one('.quote-chips');
     const strip = row.getBoundingClientRect();
     const latest = one('[data-quote-id=note-1]').getBoundingClientRect();
-    check(latest.left >= strip.left - 1 && latest.right <= strip.right + 1,
-      'new quote outside the strip ' + JSON.stringify({strip, latest, left: row.scrollLeft, width: row.scrollWidth}));
+    check(latest.left >= strip.left - 1 && latest.right <= strip.right + 1 && latest.top >= strip.top - 1 && latest.bottom <= strip.bottom + 1,
+      'new quote outside the list ' + JSON.stringify({strip, latest, top: row.scrollTop, height: row.scrollHeight}));
   };
   checkVisible();
-  one('button.quote-bar-title').click();
-  await frame();
-  check(chips().length === 1, 'could not collapse sources');
+  check(!one('button.quote-bar-title'), 'two quotes both stay in view');
   await swipeSecond();
   check(chips().join() === 'note-0,note-1' && one('.quote-chip[data-quote-feedback=repeat]')?.dataset.quoteId === 'note-1',
-    'repeating a hidden quote did not reveal the original');
+    'repeating a quote did not point to the original');
   checkVisible();
   one('.header-actions .work-toggle').click();
   await until(() => one('.work-panel .panel-head'), 'task list');

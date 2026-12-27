@@ -272,13 +272,15 @@ export default function Steward() {
   }
   return (
     <div className="steward">
+      <header className="settings-page-head">
+        <div className="settings-head-title">
+          <h3>{tr("管家")}</h3>
+          <HelpButton topic="steward" />
+        </div>
+      </header>
       <section className="steward-card" aria-label={tr("状态")}>
         <div className="steward-identity">
           <StewardAvatar />
-          <div className="row">
-            <span className="agent-name">{tr("管家")}</span>
-            <HelpButton topic="steward" />
-          </div>
           <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
             {s.executor ? (
               <div className="steward-holder">
@@ -741,7 +743,7 @@ function Memory({ notes, onChanged }: { notes: Note[]; onChanged: () => void }) 
         <span>{tr("管家记忆（{n}）", { n: notes.length })}</span>
         <HelpLink topic="steward" anchor="memory" label={tr("管家记忆说明")} />
       </h4>
-      {notes.length > 0 && <p className="muted small" style={{ margin: "0 6px 8px" }}>{tr("删除引用的来源会一并清除相应笔记的内容。")}</p>}
+      {notes.length > 0 && <p className="settings-block-note">{tr("删除引用的来源会一并清除相应笔记的内容。")}</p>}
       <div className="settings-group">
         {notes.length === 0 && (
           <div className="settings-row">

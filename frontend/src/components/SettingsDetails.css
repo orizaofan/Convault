@@ -3,6 +3,9 @@
 .settings-content .token-options > :is(dt, dd) { margin: 0; padding: 12px 0; border-top: 1px solid var(--separator); }
 .settings-content .token-options > dt { padding-right: 16px; line-height: 1.6; }
 .settings-content .token-options > dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; line-height: 1.6; }
+/* An editor opens under the fact it changes, across both columns. */
+.settings-content .token-options > .fact-editor { grid-column: 1 / -1; display: block; padding: 0 0 14px; border-top: 0; }
+.fact-editor > .token-editor { margin-top: 0; }
 .fact-value { flex: 1 1 220px; min-width: 0; }
 .fact-value .perm-list { gap: 0; }
 .fact-value .perm-list > span:not(:last-child)::after { content: "·"; margin: 0 6px; }

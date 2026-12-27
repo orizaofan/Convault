@@ -1,0 +1,106 @@
+/* One layout for every settings page: a page heading, then blocks. A block is a title, one line on what
+   it means, and a card. Titles never go inside the card, so they line up from page to page. */
+
+/* The menu, in named groups. A narrow window lays the same links out in one strip, without the names. */
+.settings-tabs-title { flex: none; padding: 16px 10px 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
+.settings-tabs-title:first-child { padding-top: 2px; }
+@container settings (max-width: 880px) or (max-height: 500px) {
+  .settings-tabs-title { display: none; }
+}
+
+.settings-content .settings-page-head { align-items: flex-start; }
+.settings-content .settings-page-head .settings-head-title { min-height: 32px; }
+.settings-content .settings-page-head .settings-head-title h3 { margin: 0 !important; }
+.settings-block-head { display: flex; align-items: center; gap: 12px; margin: 22px 0 9px; }
+.settings-content .settings-block-head > .settings-group-title { flex: 1; min-width: 0; margin: 0; }
+.settings-block-head > :is(a, button) { flex: none; margin-block: -10px; padding-inline: 0; font-size: 13px; }
+.settings-group-title > .help-btn { margin-block: -12px; }
+.settings-block-note { margin: -4px 0 9px; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.settings-block > :is(.card, .settings-group) { margin-block: 0 14px; }
+.settings-content .token-form { gap: 0; }
+.settings-content .token-form > .row:first-child { margin-bottom: 14px; }
+.settings-content .token-form > .notice { margin-bottom: 14px; }
+.settings-content .token-form > .token-create-summary { margin: 8px 0 16px; }
+.settings-content .steward > .settings-page-head { margin-bottom: 6px; }
+.org-card > :is(p, .org-row, .org-item-row):first-child { margin-top: 0; }
+.org-card > .org-item-row:first-child { padding-top: 0; }
+.org-card > .org-item-row:last-child { padding-bottom: 0; border-bottom: 0; margin-bottom: 0; }
+
+/* Everything that unfolds looks the same: the whole line, with a chevron at its end. */
+.settings-content :is(.org-card details, .token-inactive, .steward .panel-fold, .steward .msg-details, .perm-details, .share-more, .shared-note, .external-management, .feishu-inbox) > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: auto;
+  min-height: 44px;
+  padding: 0;
+  list-style: none;
+  cursor: pointer;
+  color: var(--text-2);
+  font-size: 14px;
+  font-weight: 450;
+}
+.settings-content :is(.org-card details, .token-inactive, .steward .panel-fold, .steward .msg-details, .perm-details, .share-more, .shared-note, .external-management, .feishu-inbox) > summary::-webkit-details-marker { display: none; }
+.settings-content :is(.org-card details, .token-inactive, .steward .panel-fold, .steward .msg-details, .perm-details, .share-more, .shared-note, .external-management, .feishu-inbox) > summary::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin-inline: auto 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+}
+.settings-content :is(.org-card details, .token-inactive, .steward .panel-fold, .steward .msg-details, .perm-details, .share-more, .shared-note, .external-management, .feishu-inbox)[open] > summary::after { transform: rotate(45deg); }
+.settings-content .org-card > details { margin: 14px 0 0; border-top: 1px solid var(--separator); }
+.settings-content .org-card > details + details { margin-top: 0; }
+.settings-content .org-card > details:last-child { margin-bottom: -10px; }
+.settings-content .org-card > details[open]:last-child { margin-bottom: 0; }
+.settings-content .org-card > details[open] > :last-child { margin-bottom: 14px; }
+.settings-content .org-card > details[open]:last-child > :last-child { margin-bottom: 0; }
+.settings-content .token-inactive > summary { padding-inline: 0 6px; }
+
+/* A companion: who it is and whether it takes work, its card, then each space it is in. */
+.agent-head { display: flex; align-items: center; gap: 12px; }
+.agent-head-text { flex: 1; min-width: 0; }
+.agent-head-text h4 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.agent-head > .btn { flex: none; }
+.settings-content .agent-card .bot-editor { margin: 14px 0 0; padding: 14px 0 0; border-block: 1px solid var(--separator); border-bottom: 0; }
+.settings-content .agent-card > :is(.agent-home, .agent-space) { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--separator); font-size: 14px; }
+.agent-card > :is(.agent-home, .agent-space) > strong { display: block; font-weight: 600; }
+.agent-space-head { display: flex; align-items: baseline; gap: 6px 12px; font-weight: 600; }
+.agent-space-head > .muted { flex: none; font-weight: 400; }
+.agent-links { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 8px; }
+.agent-links .link-btn { padding: 0; font-size: 13px; }
+.agent-card > form.org-row { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--separator); }
+.agent-card > .key-panel { margin-top: 14px; }
+.settings-content .agent-card .agent-space-settings { margin-top: 2px; }
+
+/* People: one line each, with the role and the way out beside the name. */
+.org-member { flex: 1 1 64px; min-width: 0; display: grid; line-height: 1.4; overflow-wrap: anywhere; }
+.org-member strong { font-size: 14px; font-weight: 500; }
+.org-member-actions { display: flex; flex: none; align-items: center; gap: 10px; margin-inline-start: auto; }
+.org-member-actions:empty { display: none; }
+.organizations .org-member-actions > select { width: auto; max-width: 9em; }
+.space-end-row > .btn { flex: none; }
+
+@media (pointer: coarse) {
+  .agent-links .link-btn, .settings-block-head > :is(a, button) { display: inline-flex; align-items: center; min-height: 36px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .settings-content :is(.org-card details, .token-inactive, .steward .panel-fold, .perm-details) > summary::after { transition: transform var(--motion-duration-fast) ease; }
+}
+.settings-content .feishu-inbox { padding: 2px 16px; overflow-wrap: anywhere; }
+.settings-content .feishu-inbox[open] { padding-bottom: 14px; }
+
+.space-settings .space-member-list { gap: 0; }
+.space-settings .space-member-row { padding: 10px 0; border-radius: 0; background: none; border-bottom: 1px solid var(--separator); }
+.space-settings .space-member-row:first-child { padding-top: 0; }
+.space-settings .space-member-row:last-child:not(:has(+ *)) { border-bottom: 0; }
+.space-card > :is(form, .space-form):first-child { margin-top: 0; }
+.space-settings .space-bots .bot-links { margin-bottom: -10px; padding-top: 0; }
+.bot-links > .share-more { margin-inline-start: auto; }
+.settings-content .bot-links > .share-more { border-top: 0; margin-block: 0; }
+.bot-links > .share-more[open] { flex-basis: 100%; margin-bottom: 10px; }
+.steward-identity .steward-holder { margin-left: 0; }
+.steward-identity > .row { flex: 1; min-width: 0; justify-content: space-between; }
+.settings-content .steward .msg-details > summary { padding: 0; }
+.settings-content .steward .settings-block-note { margin-top: -2px; }
+.settings-content .storage-breakdown > :first-child { margin-top: 0; }
+.settings-content .appearance { gap: 0; }
+.settings-content .heartbeat-panel .heartbeat-legend { flex: none; }
+.settings-content .steward { padding-top: 0; }
+.settings-content .steward .msg-details { margin-inline: 0; padding-inline: 0; }

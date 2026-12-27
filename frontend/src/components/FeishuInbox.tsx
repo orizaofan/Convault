@@ -16,7 +16,7 @@ export default function FeishuInbox({ connections, reload }: {connections: Conne
     catch(e) { setError(String(e)); }
     finally { setBusy(false); }
   }
-  return <details className="card" style={{padding:16,overflowWrap:"anywhere"}}>
+  return <details className="settings-group feishu-inbox">
     <summary>{tr("飞书私密收件箱")}</summary>
     <p className="muted small">{tr("绑定后只保存你私发或转发给机器人的单条文本。发送 /unbind 可停止接收。")}</p>
     {error && <p role="alert">{error}</p>}

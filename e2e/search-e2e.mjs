@@ -115,7 +115,7 @@ try {
   const types = await results().locator(".pill").allInnerTexts();
   assert(types.length === 5 && types.filter((t) => t === "附件").length === 2 && types.includes("会话说明"), `5 results: ${types}`);
   await page.getByLabel("包含已归档会话").check();
-  await page.locator(".result-conv", { hasText: "（已归档）" }).waitFor();
+  await page.locator(".result-group", { hasText: "（已归档）" }).waitFor();
   assert((await results().count()) === 6, "archived conversation included on request");
   await page.getByLabel("包含已归档会话").uncheck();
   await page.waitForFunction(() => document.querySelectorAll(".result-list > li").length === 5);

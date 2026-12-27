@@ -78,7 +78,7 @@ try {
   for (const c of [c1, c2, c3]) await cfg.locator("label.check", { hasText: c.title }).locator("input").check();
   await cfg.locator("label.check", { hasText: "为新文件建立内容索引" }).locator("input").check();
   await cfg.locator("label.check", { hasText: "直接改会话标题" }).locator("input").check();
-  await cfg.locator("label.check", { hasText: "提出关联、重复或合并建议" }).locator("input").check();
+  await cfg.getByRole("checkbox", { name: /建议关联、去重或合并/ }).check();
   await cfg.getByLabel("你的偏好（管家必须遵守）").fill("标题用中文。");
   await cfg.getByRole("button", { name: /^(保存并启用|保存)$/ }).first().click();
   await page.locator(".steward-state", { hasText: "待处理" }).waitFor();

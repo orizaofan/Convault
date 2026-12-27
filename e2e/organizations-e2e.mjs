@@ -50,7 +50,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
     });
     await page.goto(base + '/#/settings/organizations', { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.getByLabel('选择组织', { exact: true }).selectOption('1').catch(async e => { console.error(errors, (await page.locator('body').innerText()).slice(0,2000)); throw e; });
-    await page.getByText('+ 新建另一个组织', {exact:true}).click();
+    await page.getByText('新建另一个组织', {exact:true}).click();
     const nameBox = await page.getByLabel('组织名称', { exact: true }).boundingBox();
     const createBox = await page.getByRole('button', { name: '创建组织', exact: true }).boundingBox();
     if (createBox.x >= nameBox.x + nameBox.width) {

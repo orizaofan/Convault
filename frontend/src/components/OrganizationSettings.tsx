@@ -1,3 +1,4 @@
+import { SettingsBlock } from "./SettingsBlock";
 import { Profile } from "./AgentProfile";
 import { FormEvent, useEffect, useState } from "react";
 import { api, OrgInviteItem, Permission } from "../api";
@@ -113,7 +114,6 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
       <div>
         <h3>{tr("工作组织")}</h3>
         <p className="muted">{tr("组织是成员和智能体的名录。智能体加入空间不需要先加入组织。")}</p>
-        <p className="small"><a href="#/settings/agents">{tr("管理我的智能体")}</a></p>
       </div>
       <button type="button" className="btn small" onClick={() => setScanOpen(true)}>
         <Icon name="scan" size={15} /> {tr("扫码加入")}
@@ -127,9 +127,9 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
           <label className="field"><span>{tr("选择组织")}</span><select aria-label={tr("选择组织")} value={selected} onChange={e => setSelected(Number(e.target.value))}>
             {orgs.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}
           </select></label>
-          <details style={{ marginTop: 8 }}>
-            <summary className="small">{tr("+ 新建另一个组织")}</summary>
-            <form className="org-row" style={{ marginTop: 8 }} onSubmit={e => { e.preventDefault(); void run(async () => { const o = await api<OrgSummary>("POST", "/api/organizations", { name }); setSelected(o.id); setName(""); }, tr("已创建组织")); }}>
+          <details>
+            <summary>{tr("新建另一个组织")}</summary>
+            <form className="org-row" onSubmit={e => { e.preventDefault(); void run(async () => { const o = await api<OrgSummary>("POST", "/api/organizations", { name }); setSelected(o.id); setName(""); }, tr("已创建组织")); }}>
               <label className="field"><span>{tr("组织名称")}</span><input required maxLength={120} value={name} onChange={e => setName(e.target.value)} /></label>
               <button disabled={busy || !name.trim()} className="btn primary">{tr("创建组织")}</button>
             </form>
@@ -144,9 +144,10 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
       )}
     </section>
     {detail && <>
-      <section className="card org-card"><h4>{tr("组织成员")}</h4>
-        <p className="muted small">{tr("成员可共享自己的智能体。加入组织不会自动加入项目。")}</p>
-        {detail.members.map(m => <div className="org-item-row" key={m.user_id}><UserAvatar userId={m.user_id} name={m.username} avatarUrl={m.avatar_url} size={26} /><span className="org-grow">{m.username} · {m.role === "owner" ? tr("负责人") : m.role === "admin" ? tr("管理员") : tr("成员")}</span>
+      <SettingsBlock className="card org-card" title={tr("组织成员")} note={tr("成员可共享自己的智能体。加入组织不会自动加入项目。")}>
+        {detail.members.map(m => <div className="org-item-row org-member-row" key={m.user_id}><UserAvatar userId={m.user_id} name={m.username} avatarUrl={m.avatar_url} size={32} />
+          <span className="org-member"><strong>{m.username}</strong><small className="muted">{m.role === "owner" ? tr("负责人") : m.role === "admin" ? tr("管理员") : tr("成员")}</small></span>
+          <span className="org-member-actions">
           {detail.role === "owner" && m.user_id !== currentUserId && m.role !== "owner" && (
             <select
               aria-label={tr("调整 {user} 的组织角色", { user: m.username })}
@@ -163,17 +164,16 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
             if (await confirmDialog({ title: tr("移出组织"), body: tr("会同时撤销该成员的组织项目访问权，以及其共享智能体的项目授权。"), confirmLabel: tr("确认移出"), danger: true }))
               void run(async () => { await api("DELETE", `/api/organizations/${selected}/members/${m.user_id}`); if (m.user_id === currentUserId) setSelected(0); });
           }}>{m.user_id === currentUserId ? tr("退出组织") : tr("移出")}</button>}
+          </span>
         </div>)}
         {manage && <form className="org-row" onSubmit={e => { e.preventDefault(); void run(async () => { await api("POST", `/api/organizations/${selected}/members`, { username, role }); setUsername(""); }); }}>
           <label className="field"><span>{tr("用户名")}</span><input required value={username} onChange={e => setUsername(e.target.value)} /></label>
           <label className="field"><span>{tr("角色")}</span><select value={role} onChange={e => setRole(e.target.value)}><option value="member">{tr("成员")}</option>{detail.role === "owner" && <option value="admin">{tr("管理员")}</option>}</select></label>
           <button className="btn" disabled={busy}>{tr("添加成员")}</button>
         </form>}
-      </section>
+      </SettingsBlock>
       {manage && (
-        <section className="card org-card">
-          <h4>{tr("邀请链接与二维码")}</h4>
-          <p className="muted small">{tr("生成组织邀请二维码，团队成员扫码即可一键加入本工作组织。")}</p>
+        <SettingsBlock className="card org-card" title={tr("邀请链接与二维码")} note={tr("生成组织邀请二维码，团队成员扫码即可一键加入本工作组织。")}>
           <form className="org-row" onSubmit={(e) => void createOrgInvite(e)}>
             <label className="field">
               <span>{tr("角色")}</span>
@@ -256,10 +256,10 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
               ))}
             </div>
           )}
-        </section>
+        </SettingsBlock>
       )}
-      <section className="card org-card"><h4>{tr("共享的智能体")}</h4>
-        <p className="muted small">{tr(SHARED_SPACE_NOTE)}</p>
+      <SettingsBlock className="card org-card" title={tr("共享的智能体")} note={tr(SHARED_SPACE_NOTE)}
+        action={<a className="small" href="#/settings/agents">{tr("管理我的智能体")}</a>}>
         {detail.agents.length === 0 && <p className="muted small">{tr("还没有共享智能体")}</p>}
         {detail.agents.map(a => <div className="org-item-row" key={a.id}><div className="org-grow"><span>{a.name}<small className="muted"> · {a.active ? tr("可用") : tr("原令牌不可用")}</small></span><Profile bio={a.profile} /></div>
           {(a.mine || manage) && <button className="btn small" disabled={busy} onClick={async () => {
@@ -273,11 +273,10 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
           </select></label>
           <button className="btn primary" disabled={busy || !token}>{tr("共享给组织")}</button>
         </form>
-      </section>
+      </SettingsBlock>
       {detail.projects.length > 0 && (
-        <section className="card org-card">
-          <h4>{tr("关联的项目空间")}</h4>
-          <p className="muted small">{tr("仅展示你已加入的组织关联项目；仅组织管理员或负责人可将自己创建的项目关联到组织。")}</p>
+        <SettingsBlock className="card org-card" title={tr("关联的项目空间")}
+          note={tr("仅展示你已加入的组织关联项目；仅组织管理员或负责人可将自己创建的项目关联到组织。")}>
           {detail.projects.map((proj) => (
             <div className="org-item-row" key={proj.id}>
               <span className="org-grow">
@@ -309,7 +308,7 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
               )}
             </div>
           ))}
-        </section>
+        </SettingsBlock>
       )}
     </>}
   </div>;

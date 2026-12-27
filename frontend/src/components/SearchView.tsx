@@ -39,6 +39,20 @@ function contentWhere(r: SearchResult): string {
 }
 const PAGE = 20;
 
+/** Put one page's results of the same conversation together, in the order the conversations first matched.
+ *  A page that starts with the conversation the last one ended on carries on under the same name; rows
+ *  already on screen never move. */
+function groupPage(page: SearchResult[], last?: string): SearchResult[] {
+  const groups = new Map<string, SearchResult[]>();
+  if (last && page.some(r => r.conversation_id === last)) groups.set(last, []);
+  for (const r of page) {
+    const group = groups.get(r.conversation_id);
+    if (group) group.push(r);
+    else groups.set(r.conversation_id, [r]);
+  }
+  return [...groups.values()].flat();
+}
+
 interface Params {
   q: string;
   c: string; // "" = all accessible conversations
@@ -211,7 +225,7 @@ export default function SearchView({ query, conversations, readOnly = false }: {
       do {
         r = await api<SearchPage>("GET", `/api/search?${sp}`, undefined, { spaceId });
         if (!current()) return;
-        merged.push(...r.items);
+        merged.push(...groupPage(r.items, merged[merged.length - 1]?.conversation_id));
         if (!r.next_cursor || !r.items.length) break;
         sp.set("cursor", r.next_cursor);
         sp.set("limit", String(Math.max(1, Math.min(50, previousCount - merged.length))));
@@ -442,15 +456,17 @@ export default function SearchView({ query, conversations, readOnly = false }: {
           <span className="date-range">
             <label className="small">
             {tr("从")}
-            <input type="date" value={params.from} max={params.to || undefined} onChange={(e) => set({ from: e.target.value })} aria-label={tr("开始日期")} />
+            <span className="date-field"><input type="date" data-empty={params.from ? undefined : ""} value={params.from} max={params.to || undefined} onChange={(e) => set({ from: e.target.value })} aria-label={tr("开始日期")} />
+              {!params.from && <span className="date-empty" aria-hidden="true">{tr("不限日期")}</span>}</span>
             </label>
             <label className="small">
             {tr("到")}
-            <input type="date" value={params.to} min={params.from || undefined} onChange={(e) => set({ to: e.target.value })} aria-label={tr("结束日期")} />
+            <span className="date-field"><input type="date" data-empty={params.to ? undefined : ""} value={params.to} min={params.from || undefined} onChange={(e) => set({ to: e.target.value })} aria-label={tr("结束日期")} />
+              {!params.to && <span className="date-empty" aria-hidden="true">{tr("不限日期")}</span>}</span>
             </label>
           </span>
           <label className="check small" title={params.c ? tr("在单个会话中搜索时总是包含该会话") : ""}>
-            <input type="checkbox" checked={params.arch || !!params.c} disabled={!!params.c} onChange={(e) => set({ arch: e.target.checked })} />
+            <input type="checkbox" className="apple-switch" checked={params.arch || !!params.c} disabled={!!params.c} onChange={(e) => set({ arch: e.target.checked })} />
             {tr("包含已归档会话")}
           </label>
         </div>
@@ -490,8 +506,14 @@ export default function SearchView({ query, conversations, readOnly = false }: {
         )}
         {status !== "loading" && items.length > 0 && (
           <ul ref={paging.list} className="result-list" aria-label={tr("搜索结果")}>
-            {items.map((r) => (
-              <li key={resultKey(r)} className="result-item">
+            {items.map((r, i) => {
+              const first = items[i - 1]?.conversation_id !== r.conversation_id;
+              const last = items[i + 1]?.conversation_id !== r.conversation_id;
+              return <li key={resultKey(r)} className={`result-item${first ? " group-start" : ""}${last ? " group-end" : ""}`}>
+                {first && <h3 className="result-group">
+                  {r.conversation_title}
+                  {r.conversation_archived && <span className="muted">{tr("（已归档）")}</span>}
+                </h3>}
                 <CollectHit result={r} />
                 {r.conclusion ? <ConclusionHit result={r} href={resultHref(r)}
                   expanded={cache.get(cacheKeyFor(key))?.expanded === resultKey(r)}
@@ -512,10 +534,6 @@ export default function SearchView({ query, conversations, readOnly = false }: {
                 >
                   <div className="result-top">
                     <span className={`pill type-${r.type}`}>{TYPE_LABEL[r.type]}</span>
-                    <span className="result-conv" title={r.conversation_title}>
-                      {r.conversation_title}
-                      {r.conversation_archived ? tr("（已归档）") : ""}
-                    </span>
                     <span className="muted small result-time">{formatDateTime(r.timestamp)}</span>
                   </div>
                   <div className={r.type === "attachment" ? "result-body attachment-excerpt" : "result-body"}>
@@ -559,8 +577,8 @@ export default function SearchView({ query, conversations, readOnly = false }: {
                     </a>
                   </div>
                 )}
-              </li>
-            ))}
+              </li>;
+            })}
           </ul>
         )}
         {status === "done" && next && (

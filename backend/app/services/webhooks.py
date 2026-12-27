@@ -451,6 +451,14 @@ def has_connection(db, token):
     return bool(connection and connection.webhook_url)
 
 
+def can_wake(db, token, event: str) -> bool:
+    """Whether `event` would reach a webhook its owner configured. Says nothing about the agent running."""
+    connection = delivery_connection(db, token)
+    if connection is None or not connection.webhook_url:
+        return False
+    return event in (connection.webhook_events if connection.webhook_events is not None else DEFAULT_EVENTS)
+
+
 def enqueue_wake(
     db: Session,
     token_id: str | None,

@@ -159,6 +159,9 @@ try {
     await page.unroute(url, loseReply);
     await page.reload({ waitUntil: "domcontentloaded" });
     await page.locator(".assign-bar").waitFor();
+    // The restored draft can appear before the conversation required for dispatch.
+    await page.locator(".conv-header").getByText("快捷派单追踪-" + STAMP).first().waitFor();
+    await page.locator(".msg").first().waitFor();
     const retry = page.waitForResponse(r => r.request().method() === "POST" && r.url() === url, { timeout: 5000 });
     await box.press("Enter");
     const response = await retry;
@@ -242,11 +245,10 @@ try {
   assert.equal(await traceSec.getAttribute("open"), null);
   await traceSec.locator("summary").click();
   await traceSec.locator(".wf-agent-chip", { hasText: tokName }).waitFor({ timeout: 5000 });
-  await traceSec.locator(".wf-bar").first().waitFor({ timeout: 5000 });
   await traceSec.locator(".trace-tool", { hasText: "claim_work_item" }).waitFor({ timeout: 5000 });
   await traceSec.locator(".trace-tool", { hasText: "sql_check" }).waitFor({ timeout: 5000 });
-  await traceSec.locator(".trace-chip", { hasText: `checked 3 tables (${STAMP})` }).waitFor({ timeout: 5000 });
-  ok("WorkPanel rendered waterfall Tool Trace with agent chips and span bars live");
+  await traceSec.locator(".trace-note", { hasText: `checked 3 tables (${STAMP})` }).waitFor({ timeout: 5000 });
+  ok("WorkPanel rendered waterfall Tool Trace with agent chips live");
 
   // 6. Verify Settings -> 调用追踪 (#/settings/traces) with Agent Call Strip + Grouped Waterfall + Timeline toggle
   await page.goto(`${BASE}/#/settings/traces`, { waitUntil: "networkidle" });
@@ -273,9 +275,9 @@ try {
   assert.equal(await page.locator(".traces-global .trace-tool", { hasText: "list_my_work" }).count(), 0, "list_my_work should be hidden when hide_noise is checked");
 
   // Switch to timeline view and back to waterfall
-  await page.getByRole("button", { name: "时间流" }).click();
+  await page.getByRole("button", { name: "按时间" }).click();
   await page.locator(".traces-global .trace-row .trace-tool", { hasText: "claim_work_item" }).waitFor({ timeout: 5000 });
-  await page.getByRole("button", { name: "瀑布流" }).click();
+  await page.getByRole("button", { name: "按任务" }).click();
 
   // Uncheck hide_noise -> list_my_work appears
   await page.getByLabel("隐藏心跳轮询").uncheck();

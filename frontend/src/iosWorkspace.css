@@ -223,21 +223,17 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
   .settings[data-cv-settings] {
     --cv-base: #f2f2f7;
     --cv-panel: #fff;
-    --cv-ink: #9b400b;
-    --cv-tint: #f8ede5;
+    --cv-ink: var(--accent-text);
+    --cv-tint: var(--fill);
     background: var(--cv-base);
   }
   .settings[data-cv-settings]:where(.layout[data-web-phone] *) {
     --cv-base: light-dark(#f2f2f7, #000);
     --cv-panel: light-dark(#fff, #1c1c1e);
-    --cv-ink: light-dark(#9b400b, #ffb56e);
-    --cv-tint: light-dark(#f8ede5, #42291b);
   }
   .settings[data-cv-dark] {
     --cv-base: #000;
     --cv-panel: #1c1c1e;
-    --cv-ink: #ffb56e;
-    --cv-tint: #42291b;
   }
   .settings[data-cv-settings] > .conv-header {
     position: relative;
@@ -320,7 +316,7 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
     background: none;
     overflow: hidden auto;
   }
-  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle) {
+  .settings[data-cv-index] .settings-tabs a {
     min-height: 52px;
     padding: 10px 16px;
     border-radius: 0;
@@ -334,48 +330,34 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
     background: var(--cv-panel);
     flex: none;
   }
-  .settings[data-cv-index] .settings-tabs > :is(:first-child, .settings-tabs-sep + a, .maintenance-toggle) {
+  .settings[data-cv-index] .settings-tabs > :is(a:first-child, .settings-tabs-title + a) {
     border-top-left-radius: 18px;
     border-top-right-radius: 18px;
   }
-  .settings[data-cv-index] .settings-tabs > :is(:last-child, :has(+ .settings-tabs-sep), :has(+ .maintenance-toggle)) {
+  .settings[data-cv-index] .settings-tabs > a:is(:last-child, :has(+ .settings-tabs-title)) {
     border-bottom-left-radius: 18px;
     border-bottom-right-radius: 18px;
     box-shadow: none;
   }
-  .settings[data-cv-index] .settings-tabs .settings-tabs-sep { display: block; margin: 0; height: 16px; background: none; }
-  .settings[data-cv-index] .settings-tabs .maintenance-toggle { margin-top: 16px; }
-  .settings[data-cv-index] .settings-tabs .settings-tab-icon { color: var(--cv-ink); width: 22px; height: 22px; }
-  /* Match the CPU and half-filled circle in My. Keep the people glyph
-     for organizations, and use a person with a badge for administration. */
-  .settings[data-cv-index] .settings-tabs a[href$="/agents"] {
-    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='1.8'%3E%3Crect x='5' y='5' width='14' height='14' rx='3'/%3E%3Cpath d='M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3'/%3E%3C/svg%3E");
+  .settings[data-cv-index] .settings-tabs .settings-tabs-title {
+    display: block;
+    margin: 0;
+    padding: 20px 10px 7px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text-2);
   }
-  .settings[data-cv-index] .settings-tabs a[href$="/appearance"] {
-    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='black' stroke-width='1.8'/%3E%3Cpath d='M12 3a9 9 0 0 0 0 18Z'/%3E%3C/svg%3E");
-  }
-  .settings[data-cv-index] .settings-tabs a[href$="/users"] {
-    --cv-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-linecap='round' stroke-width='1.8'%3E%3Ccircle cx='10' cy='7' r='4'/%3E%3Cpath d='M2.5 21a7.5 7.5 0 0 1 12-6M19 13v7m-3.5-3.5h7'/%3E%3C/svg%3E");
-  }
-  .settings[data-cv-index] .settings-tabs a:is([href$="/agents"], [href$="/appearance"], [href$="/users"]) .settings-tab-icon {
-    background: currentColor;
-    mask: var(--cv-icon) center / 17px 17px no-repeat;
-  }
+  .settings[data-cv-index] .settings-tabs > .settings-tabs-title:first-child { padding-top: 4px; }
+  .settings[data-cv-index] .settings-tabs .settings-tab-icon { color: var(--text-2); width: 22px; height: 22px; }
   .settings[data-cv-index] .settings-tabs[data-cv-space]::before {
     content: attr(data-cv-space);
-    color: var(--text-2);
     margin: 0 10px 8px;
+    font-size: 17px;
+    font-weight: 600;
     overflow-wrap: anywhere;
   }
-  .settings[data-cv-index] .settings-tabs a[data-phone-label] > span:last-child { display: none; }
-  .settings[data-cv-index] .settings-tabs a[data-phone-label]::before {
-    content: attr(data-phone-label);
-    order: 1;
-  }
-  .settings[data-cv-index] .settings-tabs .maintenance-toggle > svg { display: none; }
-  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle)::after {
+  .settings[data-cv-index] .settings-tabs a::after {
     content: "";
-    order: 2;
     margin-left: auto;
     width: 7px;
     height: 7px;
@@ -383,10 +365,7 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
     border-width: 1.5px 1.5px 0 0;
     transform: rotate(45deg);
   }
-  .settings[data-cv-index] .settings-tabs .maintenance-toggle[aria-expanded="true"]::after {
-    transform: translateY(-2px) rotate(135deg);
-  }
-  .settings[data-cv-index] .settings-tabs :is(a, .maintenance-toggle):active { background: var(--cv-tint); }
+  .settings[data-cv-index] .settings-tabs a:active { background: var(--cv-tint); }
 
   .settings[data-cv-settings] .settings-content {
     padding: 14px 16px 32px;
@@ -395,48 +374,40 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
   .settings[data-cv-settings="account"] .settings-content {
     mask-image: linear-gradient(#000 calc(100% - 15px), transparent);
   }
-  .settings[data-cv-settings] .settings-content .settings-page-head { margin: 0 0 14px; }
-  .settings[data-cv-settings="account"] .settings-page > .settings-page-head:first-child,
-  .settings:is([data-cv-settings="agents"], [data-cv-settings="appearance"], [data-cv-settings="organizations"],
-    [data-cv-settings="status"], [data-cv-settings="staging"], [data-cv-settings="traces"])
-    .settings-content > * > .settings-page-head:first-child h3 { display: none; }
-  .settings[data-cv-settings="agents"] .settings-page-head > a.btn,
-  .settings[data-cv-settings="tokens"] .settings-page-head > button.primary {
-    min-height: 44px;
-    border: none;
-    box-shadow: none;
-    background: var(--cv-ink);
-    color: var(--cv-panel);
-  }
-  .settings[data-cv-settings="agents"] .org-card > .muted > a,
+  /* The bar already names the page. What is left of its heading is one line: what it is for, then its action. */
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head { flex-wrap: nowrap; gap: 14px; margin: 0 0 14px 10px; }
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head > :first-child { flex: 1; min-width: 0; }
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head p { font-size: 14px; line-height: 1.5; }
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head :is(.btn, .space-cap-pill) { flex: none; }
+  .settings[data-cv-settings]:not([data-settings-named]) .settings-content > * > .settings-page-head h3 { display: none; }
+  .settings[data-cv-settings="account"] .settings-page > .settings-page-head:first-child { display: none; }
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head:not(:has(p, .btn, .tag, .space-cap-pill)) { margin-block: -8px 6px; }
+  .settings[data-cv-settings]:not([data-settings-named]) .settings-content > * > .settings-page-head:not(:has(p, .btn, .tag, .space-cap-pill, .help-btn)) { display: none; }
+  .settings[data-cv-settings] .settings-content > * > .settings-page-head .btn { min-height: 44px; }
   .settings[data-cv-settings="tokens"] .mcp-endpoint .help-inline-link { color: var(--cv-ink); }
-  .settings:is([data-cv-settings="appearance"], [data-cv-settings="staging"], [data-cv-settings="traces"])
-    .settings-page-head .settings-head-title > .help-btn[aria-label] {
+  .settings[data-cv-settings] .settings-page-head .settings-head-title > .help-btn[aria-label] {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     width: auto;
     height: auto;
     min-height: 44px;
-    padding-inline: 8px;
+    padding: 0;
     border-radius: 12px;
     color: var(--cv-ink);
     font-size: 14px;
   }
-  .settings:is([data-cv-settings="appearance"], [data-cv-settings="staging"], [data-cv-settings="traces"])
-    .settings-page-head .settings-head-title > .help-btn[aria-label]::after { content: attr(aria-label); }
-  .settings[data-cv-settings="appearance"] .settings-content .settings-page-head { margin: -8px 0 6px; }
-  .settings[data-cv-settings="tokens"] .settings-page-head .settings-head-title h3 {
-    color: var(--text-2);
-    font-size: 14px;
-    font-weight: 500;
-  }
-  .settings[data-cv-settings] .settings-content :is(.settings-group, .account-usage, .local-cache-card, .org-card) {
+  .settings[data-cv-settings] .settings-page-head .settings-head-title > .help-btn[aria-label]::after { content: attr(aria-label); }
+  .settings[data-cv-settings] .settings-content :is(.settings-group, .account-usage, .local-cache-card, .org-card, .space-card, .steward-card, .steward-config, .token-rows, .token-create-summary, .space-stats-grid, .self-host-card, .storage-breakdown, .system-metrics, .table) {
     border: none;
     border-radius: 18px;
     box-shadow: none;
     background: var(--cv-panel);
   }
+  .settings[data-cv-settings] .settings-content .settings-block-head { margin: 20px 10px 7px; }
+  .settings[data-cv-settings] .settings-content .settings-block-head > .settings-group-title { margin: 0; }
+  .settings[data-cv-settings] .settings-content .settings-block-note { margin-inline: 10px; }
+  .settings[data-cv-settings] .settings-content .token-inactive > summary { padding-inline: 10px; }
   .settings[data-cv-settings] .settings-content .settings-group-title {
     margin: 20px 10px 7px;
     font-size: 13px;
@@ -472,11 +443,7 @@ html:where([data-cv-ui="1"]), :where(.layout[data-web-phone]) {
   }
   .settings[data-cv-settings] .account-avatar-actions .btn {
     min-height: 44px;
-    border: 0;
-    color: var(--cv-ink);
-    font-weight: 550;
     padding-inline: 13px;
-    background: var(--cv-tint);
   }
   .settings[data-cv-settings] .account-avatar-actions .btn.ghost { color: var(--danger); background: color-mix(in srgb, var(--danger) 7%, transparent); }
   .settings[data-cv-settings] .account-usage-heading { align-items: center; margin-top: 5px; }
@@ -621,7 +588,7 @@ html:where([data-cv-ui="1"]) {
   .settings .cv-settings-title::after { flex: none; }
   .settings[data-cv-team] .cv-settings-title { left: calc(50% - 22px); max-width: calc(100% - 164px); }
   .settings[data-cv-team] .header-actions button { color: var(--text); }
-  .settings[data-cv-settings] .settings-tabs :is(a, button) { overflow-wrap: anywhere; }
+  .settings[data-cv-settings] .settings-tabs a { overflow-wrap: anywhere; }
   .settings[data-cv-settings] .settings-tabs a::after { flex-shrink: 0; }
 
   /* Leave room for the prompt and the attachment's remove action when answering. */

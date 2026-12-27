@@ -18,7 +18,9 @@ def test_preview_names_the_verified_speaker(client, anon):
     lm = listed(client, cid)["last_message"]
     assert lm["speaker"] == "你" and lm["speaker_kind"] == "user" and lm["text"] == "第一行" and lm["file_count"] == 0
     rec = make_token(client, "记录员 A", [cid], permissions=["read", "append_messages"])
-    r = tool(anon, rec, "append_message", conversation_id=cid, text="已整理好", sender={"label": "冒充的名字"}, idempotency_key="prev-00001")
+    post = dict(conversation_id=cid, text="已整理好", idempotency_key="prev-00001")
+    assert "Nothing was done" in tool(anon, rec, "append_message", sender={"label": "冒充的名字"}, **post)["error"]
+    r = tool(anon, rec, "append_message", author_label="冒充的名字", **post)
     assert "error" not in r, r
     lm = listed(client, cid)["last_message"]
     assert lm["speaker"] == "记录员 A" and lm["speaker_kind"] == "agent" and lm["token_id"] == rec["id"] and lm["text"] == "已整理好"
