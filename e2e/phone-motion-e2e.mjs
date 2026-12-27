@@ -53,13 +53,18 @@ async function transitions(page) {
     const look = () => {
       const main = document.querySelector('.layout.has-main > .main');
       if (main) samples.push([main.getBoundingClientRect().left, document.querySelector('.sidebar').getBoundingClientRect().width]);
-      if (performance.now() - start < 1100) requestAnimationFrame(look); else resolve(samples);
+      // A busy frame can delay the start of the animation. Sample through
+      // the bridge's cleanup, then measure the final layout on a fresh frame.
+      const ready = window.phoneState?.chatBack > 0 && !document.documentElement.dataset.cvNav;
+      if (ready || performance.now() - start > 6000) resolve(samples);
+      else requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
   }));
   assert.ok(seen.some(([x, width]) => x > 1 && width > 0), 'the chat did not slide over the list');
-  assert.ok(Math.abs(seen.at(-1)[0]) < 1 && seen.at(-1)[1] === 0, 'the chat did not come to rest');
   await chatReady(page);
+  const resting = await boxes(page);
+  assert.ok(Math.abs(resting.main.x) < 1 && resting.sidebar.width === 0, 'the chat did not come to rest: ' + JSON.stringify(resting));
 
   // The page follows the finger over the list, at the position it was left.
   const chat = (await boxes(page)).hash;
