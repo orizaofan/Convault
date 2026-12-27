@@ -133,6 +133,7 @@ const subscribe = (l: () => void) => {
 export const useAppearance = () => useSyncExternalStore(subscribe, () => current);
 function syncThemeColor() {
   const meta = document.getElementById("theme-color-meta") as HTMLMetaElement | null;
+  document.getElementById("theme-color-dark")?.remove();
   if (!meta) return;
   const dark = current.theme === "dark" || (current.theme === "system" && systemDark);
   meta.content = dark ? "#141416" : "#f2f2f5";

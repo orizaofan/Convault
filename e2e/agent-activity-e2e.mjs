@@ -122,22 +122,27 @@ try {
       await btn.focus();
       await page.keyboard.press("Enter");
       assert((await btn.getAttribute("aria-expanded")) === "true", "Enter opens the row");
-      const facts = await row(f.used).locator(".token-detail > .token-facts").innerText();
-      assert(facts.includes("从未作为执行端轮询") && facts.includes("最近请求"), facts);
       assert(await btn.evaluate((b) => b === document.activeElement), "focus stays on the row");
+      await row(f.used).locator(".token-log > summary").click();
+      const facts = await row(f.used).locator(".token-log > .token-facts").innerText();
+      assert(facts.includes("从未作为执行端轮询") && facts.includes("最近请求"), facts);
+
       assert((await btn.evaluate((b) => getComputedStyle(b).outlineOffset)) === "-2px", "focus ring drawn inside the clipped list");
+      await btn.focus();
       await page.keyboard.press("Space");
       assert((await btn.getAttribute("aria-expanded")) === "false", "Space closes it");
       // A completed task without any executor status report: the claim is its own fact, nothing more.
       await row(f.claimer).locator(".token-row").click();
-      const cf = row(f.claimer).locator(".token-detail > .token-facts");
+      await row(f.claimer).locator(".token-log > summary").click();
+      const cf = row(f.claimer).locator(".token-log > .token-facts");
       const claimDd = cf.locator("dt", { hasText: "最近一次领取任务" }).locator("xpath=following-sibling::dd[1]");
       assert(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test((await claimDd.innerText()).trim()), `claim time: ${await claimDd.innerText()}`);
       const ct = await cf.innerText();
       assert(ct.includes("从未作为执行端轮询") && !/正在|在线|可用|心跳/.test(ct), `check-in stays a separate fact, nothing inferred: ${ct}`);
       const ud = row(f.used).locator(".token-row");
       await ud.click();
-      assert((await row(f.used).locator(".token-detail > .token-facts").innerText()).includes("没有领取任务的记录"), "no claim recorded, said as such");
+      await row(f.used).locator(".token-log > summary").click();
+      assert((await row(f.used).locator(".token-log > .token-facts").innerText()).includes("没有领取任务的记录"), "no claim recorded, said as such");
       await ud.click();
       await row(f.claimer).locator(".token-row").click();
       ok("a token that completed a task but never reported status: row still 从未作为执行端轮询; details show 最近一次领取任务 with its time; a token without claims says 没有领取任务的记录");

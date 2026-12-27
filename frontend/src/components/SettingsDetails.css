@@ -1,0 +1,69 @@
+/* Dense settings text: one labelled line per fact, its action beside it, the rest behind a disclosure. */
+.settings-content .token-options { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 0; margin: 0; font-size: 14px; }
+.settings-content .token-options > :is(dt, dd) { margin: 0; padding: 12px 0; border-top: 1px solid var(--separator); }
+.settings-content .token-options > dt { padding-right: 16px; line-height: 1.6; }
+.settings-content .token-options > dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 20px; line-height: 1.6; }
+.fact-value { flex: 1 1 220px; min-width: 0; }
+.fact-value .perm-list { gap: 0; }
+.fact-value .perm-list > span:not(:last-child)::after { content: "·"; margin: 0 6px; }
+.fact-note { display: block; }
+.token-options .token-actions { display: flex; flex: none; flex-wrap: wrap; gap: 4px 16px; margin: 0; }
+.token-options .token-actions .link-btn { padding: 0; font-size: 13px; }
+.token-end { display: flex; margin-top: 14px; }
+.token-end .link-btn { padding: 0; }
+
+.settings-content :is(.token-log, .bot-check) > .token-facts { display: grid; grid-template-columns: 124px minmax(0, 1fr); gap: 8px 16px; margin: 4px 0 12px; font-size: 13.5px; line-height: 1.55; }
+.settings-content :is(.token-log, .bot-check) > .token-facts dd { margin: 0; }
+.token-log { border-top: 1px solid var(--separator); }
+.token-log > summary, .bot-check > summary, .agent-space-settings > summary { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0; list-style: none; cursor: pointer; font-size: 14px; }
+.token-log > summary { color: var(--muted); }
+:is(.token-log, .bot-check, .agent-space-settings) > summary::-webkit-details-marker { display: none; }
+:is(.token-log, .bot-check, .agent-space-settings) > summary::after {
+  content: ""; flex: none; width: 6px; height: 6px; margin-inline: auto 5px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+}
+:is(.token-log, .bot-check, .agent-space-settings)[open] > summary::after { transform: rotate(45deg); }
+.settings-content .bot-check { margin: 0; border-top: 1px solid var(--separator); }
+.bot-check > summary strong { flex: none; font-weight: 500; }
+.bot-check > summary .muted { min-width: 0; font-size: 13px; }
+.bot-check-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.bot-check-dot.ok { background: var(--ok); }
+.bot-check .token-facts dd { display: flex; align-items: baseline; gap: 5px; }
+.bot-check .token-facts dd .icon { flex: none; align-self: center; color: var(--ok); }
+.bot-check-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; }
+
+.connect-steps { display: grid; gap: 20px; margin: 0; padding: 0; list-style: none; counter-reset: step; }
+.connect-steps > li { position: relative; min-width: 0; padding-left: 34px; counter-increment: step; }
+.connect-steps > li::before { content: counter(step); position: absolute; left: 0; top: 0; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--fill); font-size: 12px; font-weight: 600; }
+.connect-steps h4 { margin: 0 0 4px; font-size: 14.5px; line-height: 22px; }
+.connect-steps p { margin: 0 0 8px; }
+.connect-steps pre { max-height: 180px; overflow-y: auto; }
+
+.key-facts { display: grid; gap: 6px; margin: 10px 0; font-size: 13px; line-height: 1.55; }
+.key-facts > div { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 12px; }
+.key-facts dt { color: var(--muted); }
+.key-facts dd { margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.field-hint { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+
+.settings-content .agent-space-settings { margin: 4px 0 0; }
+.agent-space-settings > summary .muted { min-width: 0; font-weight: 400; font-size: 13px; }
+
+@media (max-width: 480px) {
+  .settings-content .token-options { grid-template-columns: 88px minmax(0, 1fr); }
+  .settings-content .token-options > dt { padding-right: 12px; }
+  .settings-content :is(.token-log, .bot-check) > .token-facts { grid-template-columns: 116px minmax(0, 1fr); gap: 8px 12px; }
+}
+@media (pointer: coarse) {
+  .token-options .token-actions .link-btn { min-height: 36px; }
+}
+
+/* Motion only where something changed: what just opened, a saved value, a first connection. */
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] :is(.token-detail, .token-editor),
+  .layout[data-motion="full"] :is(.token-log, .bot-check, .agent-space-settings)[open] > :not(summary) { animation: fact-reveal var(--motion-duration-normal) var(--motion-ease-out-expo); }
+  .layout[data-motion="full"] :is(.token-log, .bot-check, .agent-space-settings) > summary::after { transition: transform var(--motion-duration-fast) ease; }
+  .layout[data-motion="full"] .fact-saved { animation: fact-saved 1.6s ease-out; }
+  .layout[data-motion="full"] .bot-check-dot.ok { animation: fact-connected 700ms var(--motion-ease-out-expo); }
+}
+@keyframes fact-reveal { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes fact-saved { from, 35% { background: var(--accent-soft); box-shadow: 0 0 0 6px var(--accent-soft); } }
+@keyframes fact-connected { from { transform: scale(.3); } 60% { transform: scale(1.35); } }

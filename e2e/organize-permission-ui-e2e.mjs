@@ -88,7 +88,7 @@ try {
   assert(text.includes("新增：整理会话") && !text.includes("移除") && text.includes("无需更换令牌"), text);
   await shot(page, "organize-2-confirm");
   await dialog.locator(".dialog-confirm").click();
-  await row.locator(".perm-list .tag", { hasText: "整理会话" }).waitFor();
+  await row.locator(".perm-list span", { hasText: "整理会话" }).waitFor();
   const after = (await json("GET", "/api/tokens")).items.find((t) => t.id === tok.id);
   assert(after.prefix === tok.prefix && after.expires_at === tok.expires_at && after.conversations.map((c) => c.id).join() === conv.id, "identity, scope and expiry kept");
   assert([...after.permissions].sort().join() === [...INTAKE, "organize"].sort().join(), `other permissions kept: ${after.permissions}`);
@@ -107,7 +107,7 @@ try {
   await editor.getByRole("checkbox", { name: /整理会话/ }).uncheck();
   assert((await editor.locator(".perm-diff").innerText()).trim() === "移除：整理会话", "removal diff");
   await editor.getByRole("button", { name: "保存权限" }).click();
-  await row.locator(".perm-list .tag", { hasText: "整理会话" }).waitFor({ state: "detached" });
+  await row.locator(".perm-list span", { hasText: "整理会话" }).waitFor({ state: "detached" });
   const denied = await archive("archive");
   assert(denied.status === "refused" && !(await json("GET", `/api/conversations/${conv.id}`)).archived, JSON.stringify(denied));
   const back = (await json("GET", "/api/tokens")).items.find((t) => t.id === tok.id);

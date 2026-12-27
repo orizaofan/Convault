@@ -32,7 +32,7 @@ async function checkSheet(page, minItems) {
   const items = sheet.getByRole('menuitem');
   assert.ok(await items.count() >= minItems);
   assert.deepEqual(await items.evaluateAll(buttons => {
-    const menu = buttons[0].parentElement.getBoundingClientRect();
+    const menu = buttons[0].closest('[role=menu]').getBoundingClientRect();
     return buttons.filter(b => {
       const r = b.getBoundingClientRect();
       return r.height < 44 || r.top < menu.top - 1 || r.bottom > menu.bottom + 1 ||
@@ -68,6 +68,16 @@ async function run(browser, width, height) {
     if (phone) {
       await page.getByRole('button', {name: /账户：|Account:/}).tap();
       await checkSheet(page, 8);
+      // A reduced visual viewport must scroll the menu instead of clipping individual groups.
+      const menu = page.locator('.menu-sheet .menu-grouped');
+      assert.ok(await menu.evaluate(el => {
+        el.style.setProperty('height', '120px', 'important');
+        const groups = [...el.querySelectorAll('.menu-group')];
+        const ok = el.scrollHeight > el.clientHeight && groups.length > 0 &&
+          groups.every(g => g.scrollHeight <= g.clientHeight + 1);
+        el.style.removeProperty('height');
+        return ok;
+      }), 'short menus scroll as a whole');
       await page.locator('.menu-cancel').tap();
       await page.waitForFunction(() => !history.state?.cvLayer);
     }

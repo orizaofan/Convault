@@ -16,7 +16,8 @@ import Icon from "./Icon";
 import { workspaceEntryLink } from "../qr";
 import { QrCodeCard, QrScannerModal } from "./QrCode";
 import { HelpButton, openFeatureHelp } from "./FeatureHelp";
-import Menu from "./Menu";
+import ListMotion from "./ListMotion";
+import Menu, { menuBlock, type MenuItem } from "./Menu";
 import UserAvatar from "./UserAvatar";
 import { ACTION_LABEL, conversationStatus, PhaseChip, phaseBadge, progressLine, needsMyApproval } from "./WorkPanel";
 import { AgentAvatar, ConversationAvatar } from "./Agent";
@@ -481,35 +482,42 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
   const preview = useMotionPreview();
   const { canInstall, promptInstall } = useInstallPrompt();
 
-  const accountMenuItems = [
-    ...(phone && stewardNeeds > 0
-      ? [{ label: tr("管家有 {n} 件事需要你决定", { n: stewardNeeds }), onSelect: () => navigate("#/settings/steward") }]
-      : []),
-    ...(phone && backupDue
-      ? [{ label: backupReminderText(backupDue), onSelect: () => navigate("#/settings/status") }]
-      : []),
-    { label: tr("全部文件"), separatorBefore: phone && (stewardNeeds > 0 || !!backupDue), onSelect: () => navigate("#/library") },
-    {
-      label: showArchived
-        ? tr("‹ 返回会话")
-        : archivedCount > 0
-          ? tr("已归档的会话（{n}）", { n: archivedCount })
-          : tr("已归档的会话"),
-      onSelect: () => setShowArchived(!showArchived),
-    },
-    ...(canInstall ? [{ label: tr("安装应用到设备"), separatorBefore: true, onSelect: () => { void promptInstall(); } }] : []),
-    ...(activeSpace ? [{ label: activeSpace.kind === "external_room" ? tr("可用智能体与续期") : tr("空间成员与设置"), separatorBefore: !canInstall, onSelect: () => navigate("#/settings/space") }] : []),
-    { label: tr("外观与角色"), separatorBefore: !canInstall && !activeSpace, onSelect: () => navigate("#/settings/appearance") },
-    ...(!activeSpace || (activeSpace.role === "owner" && activeSpace.kind !== "external_room") ? [{ label: tr("设置与智能体接入"), onSelect: () => navigate("#/settings/tokens") }] : []),
-    ...(!activeSpace ? [{ label: tr("账户与密码"), onSelect: () => navigate("#/settings/account") }] : []),
-    ...(phone ? [{ label: tr("使用帮助"), icon: "help" as const, onSelect: () => openFeatureHelp("index") }] : []),
-    // The other language, named in itself, so it can be found whichever language is shown.
-    locale() === "zh"
-      ? { label: "English", ariaLabel: "English – 切换为英文界面", onSelect: () => setLocale("en") } // i18n-ignore
-      : { label: "简体中文", ariaLabel: "简体中文 – switch the interface to Chinese", onSelect: () => setLocale("zh") }, // i18n-ignore
-    DESIGN_PREVIEW
-      ? { label: tr("返回正式版"), separatorBefore: true, onSelect: () => (window.location.href = "/") }
-      : { label: tr("退出登录"), separatorBefore: true, onSelect: onLogout },
+  const accountMenuItems: MenuItem[] = [
+    ...menuBlock([
+      ...(phone && stewardNeeds > 0
+        ? [{ label: tr("管家有 {n} 件事需要你决定", { n: stewardNeeds }), icon: "alert" as const, onSelect: () => navigate("#/settings/steward") }]
+        : []),
+      ...(phone && backupDue
+        ? [{ label: backupReminderText(backupDue), icon: "cloud" as const, onSelect: () => navigate("#/settings/status") }]
+        : []),
+    ]),
+    ...menuBlock([
+      { label: tr("全部文件"), icon: "folder", onSelect: () => navigate("#/library") },
+      {
+        label: showArchived
+          ? tr("‹ 返回会话")
+          : archivedCount > 0
+            ? tr("已归档的会话（{n}）", { n: archivedCount })
+            : tr("已归档的会话"),
+        icon: showArchived ? "chat" : "archive",
+        onSelect: () => setShowArchived(!showArchived),
+      },
+    ]),
+    ...menuBlock([
+      ...(activeSpace ? [{ label: activeSpace.kind === "external_room" ? tr("可用智能体与续期") : tr("空间成员与设置"), icon: "users" as const, onSelect: () => navigate("#/settings/space") }] : []),
+      ...(!activeSpace || (activeSpace.role === "owner" && activeSpace.kind !== "external_room") ? [{ label: tr("设置与智能体接入"), icon: "settings" as const, onSelect: () => navigate("#/settings/tokens") }] : []),
+      ...(!activeSpace ? [{ label: tr("账户与密码"), icon: "key" as const, onSelect: () => navigate("#/settings/account") }] : []),
+      { label: tr("外观与角色"), icon: "palette", onSelect: () => navigate("#/settings/appearance") },
+      // The other language, named in itself, so it can be found whichever language is shown.
+      locale() === "zh"
+        ? { label: "English", icon: "globe", ariaLabel: "English – 切换为英文界面", onSelect: () => setLocale("en") } // i18n-ignore
+        : { label: "简体中文", icon: "globe", ariaLabel: "简体中文 – switch the interface to Chinese", onSelect: () => setLocale("zh") }, // i18n-ignore
+      ...(canInstall ? [{ label: tr("安装应用到设备"), icon: "install" as const, onSelect: () => { void promptInstall(); } }] : []),
+      ...(phone ? [{ label: tr("使用帮助"), icon: "help" as const, onSelect: () => openFeatureHelp("index") }] : []),
+    ]),
+    ...menuBlock([DESIGN_PREVIEW
+      ? { label: tr("返回正式版"), icon: "back", onSelect: () => { window.location.href = "/"; } }
+      : { label: tr("退出登录"), icon: "logout", onSelect: onLogout }]),
   ];
 
   const ownedRooms = spaces.filter(s => s.kind === "external_room" && s.role === "owner" && !s.archived);
@@ -738,6 +746,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
               align="start"
               placement="below"
               triggerClassName="mobile-account-btn"
+              grouped
               items={accountMenuItems}
             >
               <UserAvatar userId={userId} name={username} avatarUrl={avatarUrl} size={30} className="account-avatar" />
@@ -909,8 +918,8 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
             <>
               {!listError && !sections && <div className="list-empty" role="status">{tr("加载中…")}</div>}
               {!listError && sections && sections.every((x) => x.items.length === 0) && <div className="list-empty">{tr("暂无任务")}</div>}
-              {sections
-                ?.filter((x) => x.items.length > 0)
+              {sections && <ListMotion container={taskPosition.ref} signature={taskSignature(sections, currentTask)} scope={activeSpace?.id.toString()}>
+                {sections.filter((x) => x.items.length > 0)
                 .map((x) => (
                   <TaskSection key={x.key} section={x} place="sidebar" label={SECTION_LABEL[x.key]} heading="h4">
                     {x.items.map((w) => (
@@ -918,7 +927,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
                     ))}
                     <TaskPages section={x} />
                   </TaskSection>
-                ))}
+                ))}</ListMotion>}
             </>
           )}
         </nav>
@@ -1045,6 +1054,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
               align="start"
               placement="above"
               triggerClassName="account-row"
+              grouped
               items={accountMenuItems}
             >
               <UserAvatar userId={userId} name={username} avatarUrl={avatarUrl} size={32} className="account-avatar" />
@@ -1083,6 +1093,10 @@ function TaskTitle({ title }: { title: string }) {
   ) : <span className="conv-title" data-phone-preview="title" title={title}>{title}</span>;
 }
 
+/** What the task list shows and in which order; ListMotion moves rows when it changes. */
+export const taskSignature = (sections: ContinueSection[], current: (w: WorkSummary) => WorkSummary = w => w) =>
+  sections.map(x => x.key + ":" + x.items.map(w => w.work_item_id + phaseBadge(current(w), false)[0]).join()).join("|");
+
 /** A task as one compact row: title, status, the record that matters, and the next step. */
 export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active: boolean; recent?: boolean }) {
   const { answer, refresh } = useContinueTasks();
@@ -1097,7 +1111,7 @@ export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active:
     !answer || w.action === "approve_execution" ? (w.action === "open_result" ? "open_result" : "follow") : w.action;
   const compact = recent && ex?.kind === "result" && w.phase?.code === "delivered" && !w.phase.new_result && !w.outstanding_inputs;
   const details = (
-    <a data-task-id={w.work_item_id} title={line ?? undefined} href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
+    <a data-task-id={w.work_item_id} title={line ?? undefined} href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} data-motion-id={w.work_item_id} data-motion-state={phaseBadge(w, !answer)[0]} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
       {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
       <div className="conv-meta">
         <div className="conv-top">

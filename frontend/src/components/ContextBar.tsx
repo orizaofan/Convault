@@ -103,7 +103,7 @@ export default function ContextBar({ conversation: c, pins, flash, readOnly, edi
   return (
     <section
       ref={box}
-      className={`context-bar open${flash ? " flash" : ""}`}
+      className={`context-bar open${flash ? " flash" : ""}${editing && !readOnly ? " editing" : ""}`}
       aria-label={tr("会话说明")}
       onKeyDown={(e) => {
         if (e.key === "Escape" && !editing && !e.nativeEvent.isComposing) {
@@ -136,7 +136,7 @@ export default function ContextBar({ conversation: c, pins, flash, readOnly, edi
               aria-label={tr("会话说明")}
               autoFocus
             />
-            <div className="row">
+            <div className="row context-save">
               <button className="btn primary small" onClick={save} disabled={saving}>
                 {saving ? tr("保存中…") : tr("保存")}
               </button>

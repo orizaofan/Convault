@@ -12,6 +12,7 @@ import {
   SpaceSummary,
 } from "../api";
 import { formatDateTime } from "../format";
+import { KeyFacts } from "./KeyFacts";
 import { confirmStopGroup, SharingControls, useShareRefresh } from "./SharingControls";
 import { confirmDialog, notify } from "./Dialog";
 import ExtensionKeyPanel, {
@@ -22,6 +23,7 @@ import { ensureBotRiskAcknowledged } from "./OnboardingGuide";
 import {
   DISPATCH_MODE_LABEL,
   DISPATCH_MODE_OPTIONS,
+  DISPATCH_MODE_SHORT,
   highestRiskSeverity,
   RiskSignalList,
   riskSignalSummary,
@@ -148,7 +150,7 @@ export default function MyAgents() {
     <div className="settings-page-head">
       <div>
         <h3>{tr("我的智能体")}</h3>
-        <p className="muted">{tr("在这里决定哪些智能体参与哪些空间、接单模式与安全提醒规则。默认自由接单且不削弱本地执行端能力。")}</p>
+        <p className="muted">{tr("决定每个智能体参与哪些空间、怎样接单。")}</p>
       </div>
       <a className="btn small" href="#/settings/tokens">{tr("管理连接")}</a>
     </div>
@@ -282,7 +284,7 @@ function AgentCard({
       return (
         <div className="agent-space" key={s.space_id}>
           <div className="org-row">
-            <span className="org-grow" style={{ display: "inline-flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            <span className="org-grow" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
               {s.member === false ? <span>{s.name}</span> : <a href={spaceHash("#/", s.space_id)}>{s.name}</a>}
               {isExtGroup && <span className="tag">{tr("外部协作组")}</span>}
               {s.expires_at && (
@@ -312,6 +314,13 @@ function AgentCard({
               })) await run(() => api("DELETE", `/api/spaces/${s.space_id}/participants/${a.id}`));
             }}>{isExtGroup ? tr("终止本组共享") : tr("退出空间")}</button>
           </div>
+          {s.active && tasks(s, s.space_id)}
+          {canManageParticipation && (
+            <details className="agent-space-settings">
+              <summary>
+                {tr("参与设置")}
+                <span className="muted">{DISPATCH_MODE_SHORT[mode]}{s.expires_at ? "" : ` · ${tr("长期有效")}`}</span>
+              </summary>
           {canManageParticipation && !s.archived && (
             <div className="share-actions">
               {!s.expires_at && <span className="muted small">{tr("长期有效")}</span>}
@@ -346,7 +355,6 @@ function AgentCard({
           )}
           {canManageParticipation && <WorkspaceRole spaceId={s.space_id} agentId={a.id}
             role={s.policy?.workspace_role} busy={busy} run={run} />}
-          {s.active && tasks(s, s.space_id)}
           {canManageParticipation && riskRules.length > 0 && (
             <details style={{ marginBlock: 8 }}>
               <summary>
@@ -355,7 +363,7 @@ function AgentCard({
                   : tr("此空间安全提醒规则")}
               </summary>
               <p className="muted small" style={{ margin: "6px 0 8px" }}>
-                {tr("提醒规则只标记风险信号，不拦截或削弱本地 Bot 的工具与脚本能力；可按空间单独开关（支持后端自定义扩展规则）。")}
+                {tr("只标记风险，不会拦截智能体。每个空间可单独开关。")}
               </p>
               <div className="org-permissions" style={{ margin: "6px 0" }}>
                 {riskRules.map(r => {
@@ -383,6 +391,8 @@ function AgentCard({
                   );
                 })}
               </div>
+            </details>
+          )}
             </details>
           )}
         </div>
@@ -456,7 +466,10 @@ function AgentCard({
       )}
       <button className="btn" disabled={busy || !joinId || !a.active}>{tr("加入空间")}</button>
     </form>}
-    {joinable.length > 0 && joinId && <p className="muted small" role="status" style={{ marginTop: 6, marginBottom: 0 }}>{tr("加入后可读取本空间现有和新增的全部会话及附件，包括原私密会话，可发送消息和文件、按所选模式接收任务。")}</p>}
+    {joinable.length > 0 && joinId && <div role="status"><KeyFacts items={[
+              [tr("能读取"), tr("本空间现有和新增的全部会话及附件，包括原私密会话。")],
+              [tr("能操作"), tr("发送消息和文件，按所选模式接收任务。")],
+            ]} /></div>}
     {a.active && (
       <ExtensionKeyPanel
         agentId={a.id}
@@ -470,7 +483,7 @@ function AgentCard({
       <details open={alerts.some(al => highestRiskSeverity(al.risk_signals) === "high")}>
         <summary>{tr("最近安全提醒记录（{n}）", { n: alerts.length })}</summary>
         <p className="muted small" style={{ margin: "6px 0 8px" }}>
-          {tr("汇总此智能体在个人与共享空间触发的入站任务和出站回传提醒（敏感凭证已脱敏，未阻断本地执行）。")}
+          {tr("来自个人与共享空间。敏感凭证已脱敏，执行没有被拦截。")}
         </p>
         {alerts.map(al => (
           <div className="org-item-row" key={`${al.space_id ?? "p"}:${al.trace_id}`} style={{ alignItems: "flex-start" }}>

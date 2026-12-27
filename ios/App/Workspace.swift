@@ -24,6 +24,10 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
     #if os(iOS)
     // Only cover the empty web view on first launch, never an open document or a draft.
     @Published private(set) var awaitingFirstDocument = true
+    /// Covers the first launch on iPhone until the page and native controls agree on a layout.
+    @Published private(set) var opening = UIDevice.current.userInterfaceIdiom == .phone
+    private var openingLimit: Task<Void, Never>?
+    private var openingSettles = false
     @Published private(set) var recentPage: RecentPage?
     @Published private(set) var queuedTasks = false
     @Published private(set) var taskSession = 0
@@ -48,7 +52,13 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
     private(set) lazy var navigation = PhoneNavigation(self)
     #endif
     @Published var loading = true
-    @Published var failure = ""
+    @Published var failure = "" {
+        didSet {
+            #if os(iOS)
+            if !failure.isEmpty { finishOpening() }
+            #endif
+        }
+    }
     @Published var sharingError = ""
     @Published var external: URL?
     @Published var loggedIn = false
@@ -96,6 +106,7 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
             refreshLogin()
             #if os(iOS)
             if UIDevice.current.userInterfaceIdiom == .phone {
+                limitOpening()
                 // Let the parallel cookie/list read choose the policy. Never hold up
                 // a first install or a slow cookie store for more than this budget.
                 preparingEntry = true
@@ -248,7 +259,11 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
             loggedIn = login?.valid == true
             #if os(iOS)
             if loggedIn { self.navigation.attach() }
-            else { self.navigation.reset() }
+            else {
+                self.navigation.reset()
+                // The sign-in page never gets native controls.
+                if !loading { finishOpening() }
+            }
             #endif
             do {
                 if try CaptureAccess.read() != login || login == nil {
@@ -514,6 +529,39 @@ final class Workspace: NSObject, ObservableObject, WKNavigationDelegate, WKHTTPC
 
 #if os(iOS)
 extension Workspace {
+    // A slow start must not hide the saved list, the retry button or an older server's page.
+    private func limitOpening() {
+        guard opening, openingLimit == nil else { return }
+        openingLimit = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            if self.recentPage != nil { self.finishOpening(); return }
+            do { try await Task.sleep(for: .seconds(2.5)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self.finishOpening()
+        }
+    }
+
+    /// Called whenever the page reports its layout or the saved list gives way to the live one.
+    func reviewOpening() {
+        guard opening, !openingSettles, !startup, phone.mode != .legacy else { return }
+        openingSettles = true
+        openingLimit?.cancel()
+        // The bar and dock change the web view's size. Let that layout land under the cover.
+        openingLimit = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.finishOpening()
+        }
+    }
+
+    private func finishOpening() {
+        guard opening else { return }
+        openingLimit?.cancel()
+        openingLimit = nil
+        opening = false
+    }
+
     private func retryCacheMiss(_ navigation: WKNavigation) {
         guard cacheOnlyEntry === navigation, observing, startup, awaitingFirstDocument else { return }
         #if DEBUG
@@ -713,6 +761,7 @@ extension Workspace {
         webFallback = nil
         if recentPage != nil { recentPage = nil }
         if selectedRecent != nil { selectedRecent = nil }
+        reviewOpening()
     }
 
     func clearRecents() {

@@ -18,6 +18,7 @@ import QuestionOptions from "./QuestionOptions";
 import { HelpButton } from "./FeatureHelp";
 import Icon from "./Icon";
 import ConversationPanel from "./ConversationPanel";
+import ListMotion from "./ListMotion";
 import Menu from "./Menu";
 import Clamp from "./Clamp";
 import { RunnerSetup } from "./RunnerSetup";
@@ -214,6 +215,17 @@ export function phaseBadge(w: PhaseItem, readOnly: boolean): [string, WorkStatus
   if (ph.code === "running" && ph.claimed_at) return [tr("已领取 · 进行中"), "in_progress"];
   if (ph.code === "waiting_capacity") return [tr("名额已满 · 排队中"), "pending"];
   return PHASE[ph.code];
+}
+
+// The panel sorts a conversation's tasks the way 继续工作 does: what needs the reader first.
+type TaskGroup = "attention" | "active" | "done";
+const TASK_GROUPS = Object.entries(localized({
+  attention: tk("需要处理"), active: tk("进行中与等待"), done: tk("已完成的任务"),
+})) as [TaskGroup, string][];
+function taskGroup(w: WorkSummary, readOnly: boolean): TaskGroup {
+  const [, tone] = phaseBadge(w, readOnly);
+  if (tone === "waiting_for_user" || tone === "failed" || w.phase?.code === "result_new" || w.outstanding_inputs) return "attention";
+  return w.status === "completed" ? "done" : "active";
 }
 
 export function PhaseChip({ w, readOnly = false, variant }: {
@@ -1558,34 +1570,47 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
               <div className="muted small work-empty">{tr("这个会话还没有任务。")}</div>
             )}
             {items.length > 0 && (() => {
+              const viewOnly = !!readOnly;
               const visibleItems = items.filter((w) => w.status !== "cancelled");
               const cancelledItems = items.filter((w) => w.status === "cancelled");
-              const renderRow = (w: WorkSummary) => (
-                <button key={w.work_item_id} className="work-row" data-work-id={w.work_item_id} onClick={() => onSelect(w.work_item_id)}>
-                  {w.executor && <AgentAvatar seed={w.executor.token_id} size={25} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
-                  <span className="work-row-main">
-                    <span className="work-row-label">
-                      <span className="work-row-title">{w.title}</span>
-                      <PhaseChip w={w} readOnly={readOnly} variant="list" />
+              const renderRow = (w: WorkSummary) => {
+                const [state, tone] = phaseBadge(w, viewOnly);
+                const progress = liveProgress(w);
+                return (
+                  <button key={w.work_item_id} className="work-row" data-work-id={w.work_item_id} data-motion-id={w.work_item_id} data-motion-state={state} onClick={() => onSelect(w.work_item_id)}>
+                    <PhaseChip w={w} readOnly={readOnly} variant="list" />
+                    <span className="work-row-title">{w.title}</span>
+                    <time className="work-row-time" dateTime={w.updated_at} title={formatDateTime(w.updated_at)}>{listTime(w.updated_at)}</time>
+                    {progress && <span className="work-row-progress">{progress}</span>}
+                    <span className="work-row-sub">
+                      {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
+                      <span className="muted">
+                        {/* The mark already names the state for screen readers. */}
+                        {taskGroup(w, viewOnly) !== "done" && !progress && <><span className={`work-row-state ${tone}`} aria-hidden="true">{state}</span> · </>}
+                        {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")}
+                      </span>
+                      {w.risk_signals && w.risk_signals.length > 0 && (
+                        <span className={severityTagClass(highestRiskSeverity(w.risk_signals) ?? "info")}>
+                          {tr("提醒 {n}", { n: w.risk_signals.length })}
+                        </span>
+                      )}
                     </span>
-                    <span className="muted small">
-                      {w.parallel_group_id && <>{tr("并行指派")} · </>}{w.executor?.name ?? tr("未指定执行者")} · {liveProgress(w) || <time dateTime={w.updated_at} title={formatDateTime(w.updated_at)}>{listTime(w.updated_at)}</time>}
-                    </span>
-                  </span>
-                  {w.risk_signals && w.risk_signals.length > 0 && (
-                    <span className={severityTagClass(highestRiskSeverity(w.risk_signals) ?? "info")}>
-                      {tr("提醒 {n}", { n: w.risk_signals.length })}
-                    </span>
-                  )}
-                  <Icon name="chevron" size={14} className="muted work-row-chev" />
-                </button>
-              );
+                  </button>
+                );
+              };
+              const groups = TASK_GROUPS.map(([key, label]) => ({ key, label, items: visibleItems.filter(w => taskGroup(w, viewOnly) === key) }))
+                .filter(g => g.items.length > 0);
               return (
                 <>
                   {visibleItems.length > 0 ? (
-                    <div className="work-list-group">
-                      {visibleItems.map(renderRow)}
-                    </div>
+                    <ListMotion container={body} scope={conversationId} signature={groups.map(g => g.key + ":" + g.items.map(w => w.work_item_id + phaseBadge(w, viewOnly)[0]).join()).join("|")}>
+                      {groups.map(g => (
+                        <section key={g.key} className="work-group" data-section={g.key} aria-label={g.label}>
+                          <h3 className="work-group-head">{g.label}<span className="task-section-count"> · {g.items.length}</span></h3>
+                          {g.items.map(renderRow)}
+                        </section>
+                      ))}
+                    </ListMotion>
                   ) : (
                     listState === "ready" && (
                       <div className="muted small work-empty">{tr("当前没有进行中或已完成的任务。")}</div>
@@ -1594,9 +1619,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
                   {cancelledItems.length > 0 && (
                     <details className="panel-fold">
                       <summary>{tr("已取消的任务（{n}）", { n: cancelledItems.length })}</summary>
-                      <div className="work-list-group">
-                        {cancelledItems.map(renderRow)}
-                      </div>
+                      {cancelledItems.map(renderRow)}
                     </details>
                   )}
                 </>

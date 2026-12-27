@@ -42,9 +42,9 @@ export function collectionMenu(c: Actions | null, message: Message) {
   const pick = { message_id: message.id };
   const remove = c.has(pick);
   return [
-    { phoneAction: remove ? "remove" : "collect", label: remove ? tr("移出材料") : tr("加入材料"), onSelect: () => c.toggle(pick) },
+    { phoneAction: remove ? "remove" : "collect", icon: remove ? "close" as const : "folder" as const, label: remove ? tr("移出材料") : tr("加入材料"), onSelect: () => c.toggle(pick) },
     ...(!remove && (message.work?.kind === "result" || message.source.kind === "agent")
-      ? [{ phoneAction: "reuse", label: tr("基于此稿继续整理"), onSelect: () => c.toggle(pick, true) }] : []),
+      ? [{ phoneAction: "reuse", icon: "refresh" as const, label: tr("基于此稿继续整理"), onSelect: () => c.toggle(pick, true) }] : []),
   ];
 }
 

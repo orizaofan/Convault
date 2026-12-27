@@ -598,7 +598,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
     return { min: 320, max: Math.max(320, Math.min(420, window.innerWidth - side - 520)), def: 360 };
   });
   const openViewer = useCallback(
-    (a: Attachment | string, nav?: string[], play?: boolean) => setLightbox({ id: typeof a === "string" ? a : a.id, nav, play }),
+    (a: Attachment | string, nav?: string[], play?: boolean, album?: boolean) => setLightbox({ id: typeof a === "string" ? a : a.id, nav, play, album }),
     [],
   );
   const [renaming, setRenaming] = useState(false);
@@ -3707,68 +3707,70 @@ export default function ConversationView({ conversationId, currentUserId = null,
             sheet={phone}
             triggerRef={actionsBtn}
             className="tool"
+            grouped
             items={[
-              { label: tr("新建会话"), disabled: readOnly, onSelect: () => navigate("#/new") },
+              { label: tr("新建会话"), tile: tr("新建"), icon: "compose", disabled: readOnly, onSelect: () => navigate("#/new") },
               {
-                label: tr("在此会话中搜索"),
+                label: tr("在此会话中搜索"), tile: tr("搜索"), icon: "search",
                 onSelect: () => navigate(`#/search?c=${encodeURIComponent(conversationId)}`),
               },
               {
-                label: tr("会话二维码…"),
+                label: tr("会话二维码…"), tile: tr("二维码"), icon: "qr",
                 disabled: !conv,
                 onSelect: () => setQrOpen(true),
               },
               {
-                label: tr("重命名"), disabled: readOnly,
-                separatorBefore: !phone,
-                onSelect: () => {
-                  setTitleDraft(conv?.title ?? "");
-                  setRenaming(true);
-                },
+                label: boardMode ? tr("返回对话") : tr("白板"), tile: boardMode ? tr("返回对话") : tr("白板"),
+                icon: boardMode ? "chat" : "board",
+                onSelect: () => switchView(boardMode ? "chat" : "boards"),
               },
               {
                 label: conv?.description || pins.length ? tr("会话说明与置顶") : tr("添加会话说明"),
+                icon: "info", separatorBefore: true,
                 onSelect: () => (conv?.description || pins.length ? context.setOpen(true) : openContextEditor()),
                 disabled: !conv || (readOnly && !conv.description && !pins.length),
               },
-              { label: openWorkItems.length ? tr("任务（{n} 项进行中）", { n: openWorkItems.length }) : tr("任务"), onSelect: () => {
+              { label: openWorkItems.length ? tr("任务（{n} 项进行中）", { n: openWorkItems.length }) : tr("任务"), icon: "task", onSelect: () => {
                   setWorkSel(!creatingWork && openWorkItems.length === 1 ? openWorkItems[0].work_item_id : null);
                   openPanel("work");
                 },
               },
-              {
-                label: boardMode ? tr("返回对话") : tr("白板"),
-                onSelect: () => switchView(boardMode ? "chat" : "boards"),
-              },
               ...(!chatHidden && !readOnly && !conv?.archived ? [{
-                label: tr("剪藏网页链接"),
+                label: tr("剪藏网页链接"), icon: "globe" as const,
                 onSelect: () => setClipping("form"),
               }] : []),
               ...(hasTopologyEntry ? [{
-                label: dagMode ? tr("返回对话") : tr("机器与任务拓扑图"),
+                label: dagMode ? tr("返回对话") : tr("机器与任务拓扑图"), icon: dagMode ? "chat" as const : "flow" as const,
                 onSelect: () => switchView(dagMode ? "chat" : "dag"),
               }] : []),
-              ...((!spaceRole || spaceRole === "owner") && conv ? [{
-                label: tr("征询帖"), onSelect: () => setConsult({ cid: conversationId, source: null }),
-              }] : []),
               {
-                label: tr("导出 / 智能体"),
+                label: tr("导出 / 智能体"), icon: "agent", separatorBefore: true,
                 onSelect: () => openPanel("export"),
                 disabled: !conv,
               },
               ...((!spaceRole || spaceRole === "owner") ? [{
-                label: tr("邀请智能体…"),
+                label: tr("邀请智能体…"), icon: "users" as const,
                 onSelect: () => {
                   requestInviteFocus();
                   openPanel("export");
                 },
                 disabled: readOnly || !conv,
               }] : []),
-              { label: tr("复制会话 ID"), onSelect: copyConversationId },
+              ...((!spaceRole || spaceRole === "owner") && conv ? [{
+                label: tr("征询帖"), icon: "chat" as const, onSelect: () => setConsult({ cid: conversationId, source: null }),
+              }] : []),
+              { label: tr("复制会话 ID"), icon: "copy", onSelect: copyConversationId },
+              {
+                label: tr("重命名"), icon: "edit", disabled: readOnly, separatorBefore: true,
+                onSelect: () => {
+                  setTitleDraft(conv?.title ?? "");
+                  setRenaming(true);
+                },
+              },
+              ...(!spaceRole ? [{ label: conv?.private ? tr("取消私密") : tr("设为私密"), icon: "lock" as const, onSelect: togglePrivate, disabled: readOnly || !conv }] : []),
+              { label: conv?.archived ? tr("取消归档") : tr("归档"), icon: "archive", onSelect: toggleArchive, disabled: readOnly || !conv },
               { label: tr("使用帮助"), icon: "help", onSelect: () => openFeatureHelp("conversations") },
-              ...(!spaceRole ? [{ label: conv?.private ? tr("取消私密") : tr("设为私密"), onSelect: togglePrivate, disabled: readOnly || !conv }] : []),
-              { label: conv?.archived ? tr("取消归档") : tr("归档"), onSelect: toggleArchive, disabled: readOnly || !conv },
-              ...(canManageSpace ? [{ label: deletingConv ? tr("删除中…") : tr("删除会话"), danger: true, onSelect: deleteConversation, disabled: readOnly || !conv || deletingConv }] : []),
+              ...(canManageSpace ? [{ label: deletingConv ? tr("删除中…") : tr("删除会话"), icon: "trash" as const, danger: true, onSelect: deleteConversation, disabled: readOnly || !conv || deletingConv }] : []),
             ]}
           >
             <Icon name="more" size={19} />
@@ -4441,6 +4443,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                     setText(setAside ?? "");
                     putAside(null);
                   }
+                  plainFor.current.add(reply.questionId); // turned down: the restored draft stays an ordinary message
                   ++replyRequest.current;
                   setReply(null);
                   setReplyIssue(null);

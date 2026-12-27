@@ -14,8 +14,13 @@ export interface MenuItem {
   danger?: boolean; // shown last, after a divider, in the danger colour
   disabled?: boolean;
   separatorBefore?: boolean; // a divider above this item (e.g. 退出登录 after the links)
+  tile?: string; // grouped menus: a shortcut on the sheet's top row, under this shorter label
   ariaLabel?: string; // when the visible label alone is not enough (e.g. a language named in itself)
 }
+
+/** Items that belong together in a grouped menu. A block left empty by permissions leaves no gap. */
+export const menuBlock = (items: MenuItem[]): MenuItem[] =>
+  items.map((it, i) => (i ? it : { ...it, separatorBefore: true }));
 
 /** A button that opens a small menu of secondary actions. Arrow keys move between items, Escape
  *  (or Tab) closes it and focus returns to the button; a click elsewhere closes it too. */
@@ -30,6 +35,7 @@ export default function Menu({
   triggerRef,
   phoneMenu,
   sheet = false,
+  grouped = false,
 }: {
   label: string; // the button's accessible name, e.g. "会话操作"
   items: MenuItem[];
@@ -41,6 +47,7 @@ export default function Menu({
   triggerRef?: RefObject<HTMLButtonElement>;
   phoneMenu?: "message" | "account";
   sheet?: boolean;
+  grouped?: boolean; // leading icons, one block per separatorBefore, danger in its own block
 }) {
   const menuId = useId();
   const [open, setOpen] = useState(false);
@@ -158,22 +165,33 @@ export default function Menu({
 
   const safe = items.filter((it) => !it.danger);
   const danger = items.filter((it) => it.danger);
+  const groups: MenuItem[][] = [];
+  if (grouped) {
+    for (const it of safe) {
+      if (!groups.length || it.separatorBefore) groups.push([]);
+      groups[groups.length - 1].push(it);
+    }
+    if (danger.length) groups.push(danger);
+  }
   const render = (it: MenuItem) => [
-    it.separatorBefore && <div key={`sep-${it.label}`} className="menu-sep" role="separator" />,
+    !grouped && it.separatorBefore && <div key={`sep-${it.label}`} className="menu-sep" role="separator" />,
     <button
       key={it.label}
       role="menuitem"
       data-phone-action={it.phoneAction}
       data-danger={it.danger || undefined}
       className={it.danger ? "danger" : ""}
-      aria-label={it.ariaLabel}
+      aria-label={it.ariaLabel ?? (sheet && it.tile ? it.label : undefined)}
       disabled={it.disabled}
       onClick={() => {
         dismiss(); // the action may move focus on (an editor, a dialog)
         it.onSelect();
       }}
     >
-      {it.label}{it.icon && <Icon name={it.icon} size={16} className="menu-item-icon" />}
+      {grouped ? <>
+        {it.icon && <Icon name={it.icon} size={sheet ? 18 : 16} className="menu-item-icon" />}
+        <span>{(sheet && it.tile) || it.label}</span>
+      </> : <>{it.label}{it.icon && <Icon name={it.icon} size={16} className="menu-item-icon" />}</>}
     </button>,
   ];
   return (
@@ -206,11 +224,17 @@ export default function Menu({
               dismiss();
             }
           }}>
-          <div key={sheet ? "sheet" : "popup"} className="menu" role="menu" id={menuId} data-phone-menu={phoneMenu === "message" ? "1" : undefined} aria-label={label} ref={menu}>
+          <div key={sheet ? "sheet" : "popup"} className={grouped ? "menu menu-grouped" : "menu"} role="menu" id={menuId} data-phone-menu={phoneMenu === "message" ? "1" : undefined} aria-label={label} ref={menu}>
             {sheet && <span className="menu-grip" aria-hidden />}
-            {safe.map(render)}
-            {safe.length > 0 && danger.length > 0 && <div className="menu-sep" role="separator" />}
-            {danger.map(render)}
+            {grouped ? groups.map(group => (
+              <div key={group[0].label} role="group" className={`menu-group${group.every(it => it.tile) ? " menu-tiles" : ""}`}>
+                {group.map(render)}
+              </div>
+            )) : <>
+              {safe.map(render)}
+              {safe.length > 0 && danger.length > 0 && <div className="menu-sep" role="separator" />}
+              {danger.map(render)}
+            </>}
           </div>
           {sheet && <button type="button" className="menu-cancel" data-phone-action="cancel" onClick={dismiss}>{tr("取消")}</button>}
         </div>,

@@ -219,6 +219,56 @@
   .answer-task > .conv-item.work-item-row { padding-bottom: 16px; }
   .task-section-head > button { min-height: 40px; }
 }
+/* The task panel of a conversation follows the same drawing: ring, title, latest line, who has it. */
+.work-group + .work-group { margin-top: 18px; }
+.work-group-head { margin: 14px 0 2px; color: var(--text-2); font-size: 13px; font-weight: 600; }
+.work-group[data-section="attention"] > .work-group-head { color: var(--ember-text); }
+.work-panel .work-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  gap: 0;
+  align-items: start;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 12px;
+}
+.work-panel .work-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; box-shadow: none; }
+.work-panel .work-row > .task-progress {
+  grid-area: 1 / 1;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.75px currentColor;
+}
+.work-panel .work-row > .task-progress.waiting_for_user { color: var(--ember-text); }
+.work-row > .task-progress > .task-orbit { width: 12px; height: 12px; }
+.work-row > .task-progress[data-symbol="hollow"] > .task-orbit { visibility: hidden; }
+.work-panel .work-row-title { grid-area: 1 / 2; margin-inline-start: 12px; font-weight: 600; line-height: 20px; }
+.work-row-time { grid-area: 1 / 3; margin-inline-start: 10px; color: var(--muted); font-size: var(--t-fact); line-height: 20px; font-variant-numeric: tabular-nums; }
+.work-row-progress { grid-area: 2 / 2 / auto / 4; margin: 3px 0 0 12px; overflow: hidden; color: var(--text-2); font-size: 13px; line-height: 1.6; text-overflow: ellipsis; white-space: nowrap; }
+.work-row-sub { grid-area: 3 / 2 / auto / 4; display: flex; align-items: center; gap: 7px; min-width: 0; margin: 5px 0 0 12px; font-size: 13px; line-height: 20px; }
+.work-row-sub > .muted { min-width: 0; overflow-wrap: anywhere; }
+.work-row-state.waiting_for_user { color: var(--ember-text); font-weight: 600; }
+.work-row-state.failed { color: var(--danger); font-weight: 600; }
+.work-panel .work-row:has(> .task-progress)::before {
+  content: "";
+  grid-area: 1 / 1 / 4 / 2;
+  align-self: stretch;
+  justify-self: end;
+  width: 11px;
+  margin: 26px -8px 9px 0;
+  border: solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-end-start-radius: 8px;
+}
+/* The colour that marks a task once when its state changes (ListMotion). */
+:is(.work-item-row, .work-row) { --row-mark: color-mix(in srgb, var(--accent) 11%, var(--canvas)); }
+:is(.work-item-row, .work-row):has(> .task-progress.waiting_for_user, .conv-top > .task-progress.waiting_for_user) { --row-mark: color-mix(in srgb, var(--ember) 11%, var(--canvas)); }
+:is(.work-item-row, .work-row):has(> .task-progress.failed, .conv-top > .task-progress.failed) { --row-mark: color-mix(in srgb, var(--danger) 11%, var(--canvas)); }
+
 .return-list .grouped-deliveries details { margin-inline-start: 32px; }
 
 .help-nav-toggle { display: none; }
@@ -375,3 +425,16 @@
   .conversation .composer-box,
   .conversation .msg.from-agent:has(> .question-state.open) > .bubble { border: 1px solid CanvasText; }
 }
+
+/* Motion marks what changed: the viewer arrives, another version or file replaces the facts beside it, a copy
+   lands on this device. Opacity only on the viewer itself, because the edge swipe owns its position. */
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .viewer { animation: viewer-in 180ms ease-out; }
+  .layout[data-motion="full"] .viewer-info > :is(.viewer-head, .viewer-note) { animation: viewer-info-in 240ms var(--motion-ease-out-expo); }
+  .layout[data-motion="full"] .viewer-tech summary .icon { transition: rotate 180ms ease-out; }
+  .layout[data-motion="full"] .viewer-tech[open] > :not(summary) { animation: viewer-info-in 200ms ease-out; }
+  .layout[data-motion="full"] .viewer-done { animation: viewer-done 320ms var(--spring); }
+}
+@keyframes viewer-in { from { opacity: 0; } }
+@keyframes viewer-info-in { from { opacity: 0; transform: translateY(6px); } }
+@keyframes viewer-done { from { opacity: 0; transform: scale(0.4); } }

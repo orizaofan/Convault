@@ -1,9 +1,11 @@
+import { useRef } from "react";
 import { TaskPages, useContinueTasks } from "./ContinueTasks";
 import { FirstSteps } from "./FirstSteps";
 import { getActiveSpaceId, spaceHash } from "../api";
 import { WelcomeAvatar } from "./Agent";
 import Icon from "./Icon";
-import { SECTION_LABEL, TaskRow } from "./Sidebar";
+import ListMotion from "./ListMotion";
+import { SECTION_LABEL, TaskRow, taskSignature } from "./Sidebar";
 import TaskSection from "./TaskSection";
 import { tr } from "../i18n";
 
@@ -31,6 +33,7 @@ function ShortcutHint() {
  *  进行中与等待), the same groups as the sidebar's 任务 tab. With nothing open, the welcome page. */
 export default function ReturnView({ readOnly, onClip }: { readOnly?: boolean; onClip: () => void }) {
   const { sections, failed, refresh } = useContinueTasks();
+  const list = useRef<HTMLDivElement>(null);
   const open = sections?.filter((x) => x.key !== "recent" && x.items.length > 0) ?? [];
   const warning = failed && <p role="alert" className="small">
     {tr("暂时无法更新任务列表。")}{" "}
@@ -39,7 +42,7 @@ export default function ReturnView({ readOnly, onClip }: { readOnly?: boolean; o
   if (sections === null && !failed) return <div className="empty-main" role="status" aria-busy="true">{tr("加载中…")}</div>;
   if (open.length === 0) return <Welcome readOnly={readOnly} onClip={onClip} warning={warning} />;
   return (
-    <div className="return-view">
+    <div className="return-view" ref={list}>
       <header className="return-head">
         <h2>{tr("继续工作")}</h2>
         {!readOnly && (
@@ -54,14 +57,14 @@ export default function ReturnView({ readOnly, onClip }: { readOnly?: boolean; o
         )}
       </header>
       {warning}
-      {open.map((x) => (
+      <ListMotion container={list} signature={taskSignature(open)}>{open.map((x) => (
         <TaskSection key={x.key} section={x} place="home" label={SECTION_LABEL[x.key]} heading="h3">
           {x.items.map((w) => (
             <TaskRow key={w.work_item_id} w={w} active={false} />
           ))}
           <TaskPages section={x} />
         </TaskSection>
-      ))}
+      ))}</ListMotion>
       <ShortcutHint />
     </div>
   );

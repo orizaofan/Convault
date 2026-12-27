@@ -8,6 +8,7 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import { AgentDispatchMode, AgentParticipationPolicy, api, ApiError, SpaceKind } from "../api";
 import { formatDateTime, uuid } from "../format";
 import { tr } from "../i18n";
+import { KeyFacts } from "./KeyFacts";
 import { SHARED_UPGRADE_NOTE } from "./OrganizationSettings";
 import type { OwnedAgent } from "./MyAgents";
 import { confirmDialog, notify } from "./Dialog";
@@ -484,7 +485,10 @@ export default function ProjectAgents({
             </button>
           </form>
           {agent && <>
-            <p className="muted small">{tr("加入后可读取本空间现有和新增的全部会话及附件，包括原私密会话，可发送消息和文件、按所选模式接收任务。")}</p>
+            <KeyFacts items={[
+              [tr("能读取"), tr("本空间现有和新增的全部会话及附件，包括原私密会话。")],
+              [tr("能操作"), tr("发送消息和文件，按所选模式接收任务。")],
+            ]} />
             <BotRiskCallout />
           </>}
         </div>

@@ -1,0 +1,149 @@
+/* Pictures sent together: one block in the conversation, one strip to swipe through in the viewer. */
+
+/* ---------------------------------------------------------------- in the conversation */
+.thumbs.album { --album-w: 348px; display: flex; flex-direction: column; width: var(--album-w); max-width: 100%; }
+.msg.outgoing .thumbs.album { align-items: flex-end; }
+.album-tiles {
+  display: grid;
+  /* An explicit width: inside a shrink-to-fit message a percentage resolves to 0 until images load. */
+  width: 348px;
+  max-width: 100%;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 3px;
+  --group-r: var(--r-lg);
+}
+.album[data-open] .album-tiles:is([data-count="2"], [data-count="4"]) { width: 268px; }
+.album[data-open] .album-tiles .thumb-wrap { grid-column: span 2; border-radius: 4px; }
+/* Half-width tiles are as tall as the square ones, so 5, 7 and 8 pictures still end in a full row. */
+.album[data-open] .album-tiles:is([data-count="2"], [data-count="4"]) .thumb-wrap { grid-column: span 3; }
+.album[data-open] .album-tiles[data-lead="2"] .thumb-wrap:nth-child(-n + 2),
+.album[data-open] .album-tiles[data-lead="4"] .thumb-wrap:nth-child(-n + 4) { grid-column: span 3; aspect-ratio: 3 / 2; }
+.album[data-open] .album-tiles[data-count="3"] .thumb-wrap:first-child { grid-column: span 4; grid-row: span 2; }
+
+/* Only the outer corners of the block are round. */
+.album[data-open] .album-tiles .thumb-wrap:first-child { border-top-left-radius: var(--group-r); }
+.album[data-open] .album-tiles .thumb-wrap:last-child { border-bottom-right-radius: var(--group-r); }
+.album[data-open] .album-tiles:is([data-count="2"], [data-count="3"], [data-count="4"], [data-lead="2"], [data-lead="4"]) .thumb-wrap:nth-child(2),
+.album[data-open] .album-tiles[data-lead="0"]:not([data-count="2"], [data-count="3"], [data-count="4"]) .thumb-wrap:nth-child(3) { border-top-right-radius: var(--group-r); }
+.album[data-open] .album-tiles:is([data-count="2"], [data-count="3"]) .thumb-wrap:first-child,
+.album[data-open] .album-tiles[data-count="4"] .thumb-wrap:nth-child(3),
+.album[data-open] .album-tiles:not([data-count="2"], [data-count="3"], [data-count="4"]) .thumb-wrap:nth-last-child(3) { border-bottom-left-radius: var(--group-r); }
+
+/* The block reads as one picture wall on phones too. The viewer shows each picture whole. */
+.album-tiles .thumb img { object-fit: cover; padding: 0; }
+.album .thumb-wrap.att-highlight { box-shadow: none !important; }
+.album .thumb-wrap.att-highlight::after { box-shadow: inset 0 0 0 3px var(--accent); }
+
+.thumb-more {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgb(0 0 0 / 48%);
+  color: #fff;
+  font-size: 22px;
+  font-weight: 600;
+}
+.thumb-more ~ :is(.play-mark, .thumb-badges) { display: none; }
+.thumb-fallback {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 100%;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.thumb-fallback > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------------------------------------------------------------- folded: cards in a frosted pocket */
+.album:not([data-open]) { --stack-w: 272px; --card-w: 164px; --fan: 46px; position: relative; width: var(--stack-w); }
+.album:not([data-open]) .album-tiles { display: block; position: relative; width: 100%; height: calc(var(--card-w) * 0.75 + 62px); }
+.album:not([data-open]) .thumb-wrap {
+  position: absolute;
+  top: 18px;
+  left: calc(50% - var(--card-w) / 2);
+  width: var(--card-w);
+  aspect-ratio: 4 / 3;
+  border: 4px solid var(--surface-raised);
+  border-radius: 14px;
+  background: var(--surface-raised);
+  box-shadow: var(--raised);
+  /* --i runs from -1 (left) to 1 (right). */
+  translate: calc(var(--i) * var(--fan)) calc(var(--i) * var(--i) * 10px);
+  rotate: calc(var(--i) * 8deg);
+}
+.album:not([data-open]) .thumb-wrap:nth-child(n + 4) { --i: 0; visibility: hidden; opacity: 0; pointer-events: none; z-index: -1; }
+.album:not([data-open]) .thumb-wrap:nth-child(1) { --i: -1; }
+.album:not([data-open]) .thumb-wrap:nth-child(2) { --i: 0; }
+.album:not([data-open]) .thumb-wrap:nth-child(3) { --i: 1; }
+.album:not([data-open]) .album-tiles[data-count="2"] .thumb-wrap:nth-child(1) { --i: -0.6; }
+.album:not([data-open]) .album-tiles[data-count="2"] .thumb-wrap:nth-child(2) { --i: 0.6; }
+.album:not([data-open]) .thumb-wrap::after, .album:not([data-open]) :is(.thumb-del, .thumb-badges) { display: none; }
+.album:not([data-open]) .thumb { border-radius: 10px; overflow: hidden; }
+.album { isolation: isolate; }
+
+.album-pocket {
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.album-pocket .icon { color: var(--muted); rotate: 90deg; transition: rotate 220ms ease; }
+.album:not([data-open]) .album-pocket {
+  position: absolute;
+  inset: auto 0 0;
+  justify-content: space-between;
+  height: 62px;
+  padding: 0 14px 0 16px;
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--surface-raised) 68%, transparent);
+  -webkit-backdrop-filter: blur(16px) saturate(1.4);
+  backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: var(--raised), inset 0 1px 0 rgb(255 255 255 / 35%);
+}
+.album[data-open] .album-pocket { min-height: 32px; margin-top: 4px; padding: 0 8px; background: none; color: var(--muted); font-size: 13px; font-weight: 500; }
+.album[data-open] .album-pocket .icon { rotate: -90deg; }
+
+@media (hover: hover) and (pointer: fine) {
+  /* Pointing at the pocket fans the cards out; the card under the pointer comes to the front. */
+  .album:not([data-open]):hover { --fan: 66px; }
+  .album:not([data-open]):hover .thumb-wrap:nth-child(-n + 3) { top: 8px; rotate: calc(var(--i) * 12deg); }
+  .album:not([data-open]) .album-tiles .thumb-wrap:is(:hover, :focus-within) { z-index: 1; translate: calc(var(--i) * var(--fan)) -14px; rotate: 0deg; scale: 1.04; }
+}
+.album:not([data-open]) .thumb-wrap:active { z-index: 1; translate: calc(var(--i) * var(--fan)) -10px; rotate: 0deg; }
+.layout[data-motion="full"] .album:not([data-open]) .thumb-wrap {
+  transition: translate 320ms cubic-bezier(.3, 1.45, .5, 1), rotate 320ms cubic-bezier(.3, 1.45, .5, 1), scale 220ms ease, top 220ms ease;
+}
+
+/* ---------------------------------------------------------------- in the viewer */
+.viewer-count { flex: none; color: inherit; opacity: 0.7; font-size: 13px; font-variant-numeric: tabular-nums; }
+.viewer-step[aria-disabled="true"] { opacity: 0.3; cursor: default; }
+.viewer-stage:has(> .viewer-pane.strip) { overflow: hidden; }
+/* The pane spans the stage, so a swipe can start beside a narrow picture. */
+.viewer-pane.strip { position: relative; flex: 1; align-self: stretch; justify-content: center; touch-action: pan-y pinch-zoom; }
+.viewer-peek { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
+/* 24px is PEEK_GAP in FileViewer.tsx. */
+.viewer-peek.prev { translate: calc(-100% - 24px) 0; }
+.viewer-peek.next { translate: calc(100% + 24px) 0; }
+.viewer-peek img { display: block; max-width: 100%; max-height: 100%; background: #fff; border-radius: 6px; }
+
+@media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
+  .thumbs.album { --album-w: 300px; }
+  .album[data-open] .album-tiles:is([data-count="2"], [data-count="4"]) { width: 244px; }
+  .album:not([data-open]) { --stack-w: 240px; --card-w: 146px; --fan: 40px; }
+  /* The whole strip follows the finger, so the picture must not move a second time on its own. */
+  .viewer-pane.strip[data-swipe-image][data-drag] img { translate: none; }
+  .viewer-pane.strip[data-drag] { translate: var(--drag) 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .layout[data-motion="full"] .viewer-pane.strip:not([data-drag]) { transition: translate 220ms cubic-bezier(.22, 1, .36, 1); }
+}

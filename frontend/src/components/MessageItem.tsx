@@ -7,7 +7,7 @@ import { confirmDialog, notify } from "./Dialog";
 import FileBadge from "./FileBadge";
 import Icon from "./Icon";
 import { usePhoneSwipe } from "../usePhoneSwipe";
-import Menu from "./Menu";
+import Menu, { menuBlock } from "./Menu";
 import { ForwardCardView } from "./Forward";
 import { RequirementBriefCard } from "./RequirementBrief";
 import { RiskSignalCallout } from "./RiskSignals";
@@ -23,6 +23,8 @@ import { chatFormat, renderMarkdown } from "../markdown";
 import { useAppearance } from "../characters/Character";
 import { boardMessage, WhiteboardCard } from "./Whiteboard";
 import "./ChatReading.css";
+import ImageAlbum from "./ImageAlbum";
+import "./ImageGroup.css";
 import CorrectionCheck from "./CorrectionCheck";
 
 interface DeleteProps {
@@ -117,9 +119,13 @@ function VideoCard({ a, onOpen, onDelete, deleting, canDelete = true, hl, messag
   );
 }
 
-function ImageThumb({ a, single, onOpen, onDelete, deleting, canDelete = true, hl, messageSeq, conversationTitle }: { a: Attachment; single: boolean; onOpen: () => void } & DeleteProps) {
+const GROUP_TILES = 9;
+/** Half-width tiles before the rows of three, so that no row is left with a gap. */
+const leadTiles = (n: number) => (n < 5 ? 0 : (3 - (n % 3)) % 3 * 2);
+
+function ImageThumb({ a, single, more = 0, onOpen, onDelete, deleting, canDelete = true, hl, messageSeq, conversationTitle }: { a: Attachment; single: boolean; more?: number; onOpen: () => void } & DeleteProps) {
   const [failed, setFailed] = useState(false);
-  if (failed) return <FileCard a={a} onDelete={onDelete} deleting={deleting} canDelete={canDelete} hl={hl} onOpen={onOpen} messageSeq={messageSeq} conversationTitle={conversationTitle} />;
+  if (failed && single) return <FileCard a={a} onDelete={onDelete} deleting={deleting} canDelete={canDelete} hl={hl} onOpen={onOpen} messageSeq={messageSeq} conversationTitle={conversationTitle} />;
   const busy = deleting.has(a.id);
   // A lone image keeps (roughly) its shape: landscape up to 300px wide, portrait up to 260px tall.
   // The width is explicit: inside a shrink-to-fit message a percentage would resolve to 0 until
@@ -135,7 +141,15 @@ function ImageThumb({ a, single, onOpen, onDelete, deleting, canDelete = true, h
         title={`${a.original_name} · ${formatBytes(a.size_bytes)}`}
         aria-label={a.preview === "gif" ? tr("播放动图 {original_name}", { original_name: a.original_name }) : undefined}
       >
-        <img src={url(`/api/attachments/${a.id}/thumbnail`)} alt={a.original_name} loading="lazy" onError={() => setFailed(true)} />
+        {failed ? (
+          <span className="thumb-fallback">
+            <FileBadge name={a.original_name} mime={a.detected_mime ?? a.reported_mime} />
+            <span>{a.original_name}</span>
+          </span>
+        ) : (
+          <img src={url(`/api/attachments/${a.id}/thumbnail`)} alt={a.original_name} loading="lazy" onError={() => setFailed(true)} />
+        )}
+        {more > 0 && <span className="thumb-more">+{more}</span>}
         {a.preview === "gif" && (
           <span className="play-mark" aria-hidden>
             <Icon name="play" size={20} />
@@ -723,7 +737,7 @@ export default function MessageItem({
 }: {
   message: Message;
   conversationTitle?: string | null;
-  onOpenImage: (a: Attachment, nav?: string[], play?: boolean) => void;
+  onOpenImage: (a: Attachment, nav?: string[], play?: boolean, album?: boolean) => void;
   onDeleteAttachment: (a: Attachment) => void;
   deleting: ReadonlySet<string>;
   onTogglePin: (m: Message) => void;
@@ -878,7 +892,27 @@ export default function MessageItem({
   const audios = message.attachments.filter((a) => a.preview === "audio");
   const files = message.attachments.filter((a) => !a.previewable_image && a.preview !== "video" && a.preview !== "audio");
   // ‹ › in the viewer steps through everything previewable in this message (one round's deliverables).
+  // Pictures sent together are their own group: swiping never lands on a document in between.
   const viewable = message.attachments.filter((a) => a.previewable_image || a.preview === "video" || a.preview === "audio" || a.preview === "pdf" || a.preview === "archive" || a.preview === "office" || a.text_preview).map((x) => x.id);
+  const album = images.length > 1 ? images.map((a) => a.id) : null;
+  // The last tile counts the rest. A search hit or link to a folded picture unfolds the group.
+  const folded = images.length > GROUP_TILES && !images.slice(GROUP_TILES).some((a) => a.id === highlightAttachment);
+  const tiles = folded ? images.slice(0, GROUP_TILES) : images;
+  const pictures = tiles.map((a, i) => (
+    <ImageThumb
+      key={a.id}
+      a={a}
+      single={!album}
+      more={folded && i === tiles.length - 1 ? images.length - tiles.length : 0}
+      onOpen={() => onOpenImage(a, album ?? viewable, a.preview === "gif", !!album)}
+      onDelete={onDeleteAttachment}
+      deleting={deleting}
+      canDelete={canModifyMessage}
+      hl={a.id === highlightAttachment}
+      messageSeq={message.seq}
+      conversationTitle={conversationTitle}
+    />
+  ));
   const removed = message.deleted_attachment_count ?? 0;
   const empty = !message.text && message.attachments.length === 0;
   const sender = message.source.sender?.display_name || message.source.sender?.username || message.source.sender?.external_id;
@@ -1366,24 +1400,15 @@ export default function MessageItem({
           )}
         </div>
       )}
-      {images.length > 0 && (
-        <div data-phone-part={editing || selecting ? undefined : "thumbnails"} className={`thumbs n${Math.min(images.length, 3)}`}>
-          {images.map((a) => (
-            <ImageThumb
-              key={a.id}
-              a={a}
-              single={images.length === 1}
-              onOpen={() => onOpenImage(a, viewable, a.preview === "gif")}
-              onDelete={onDeleteAttachment}
-              deleting={deleting}
-              canDelete={canModifyMessage}
-              hl={a.id === highlightAttachment}
-              messageSeq={message.seq}
-              conversationTitle={conversationTitle}
-            />
-          ))}
-        </div>
-      )}
+      {images.length > 0 && (album ? (
+        <ImageAlbum count={images.length} tiles={tiles.length} lead={leadTiles(tiles.length)}
+          phonePart={editing || selecting ? undefined : "thumbnails"}
+          reveal={images.some((a) => a.id === highlightAttachment) ? highlightAttachment : null}>
+          {pictures}
+        </ImageAlbum>
+      ) : (
+        <div data-phone-part={editing || selecting ? undefined : "thumbnails"} className="thumbs n1">{pictures}</div>
+      ))}
       {message.board_snapshot && images.length > 0 && onOpenBoard && !selecting && (
         <div className="board-snapshot">
           <span><Icon name="board" size={15} />{tr("白板快照")} · v{message.board_snapshot.version}</span>
@@ -1485,37 +1510,40 @@ export default function MessageItem({
           phoneMenu="message"
           sheet={phone}
           align={fromIm ? "end" : "start"}
+          grouped
           items={[
-            ...(toggle ? [toggle] : []),
-            ...(!message.forward && !reqBrief && canModifyMessage ? [{ phoneAction: "edit", label: tr("编辑文字"), onSelect: startEdit }] : []),
-            ...(message.text
-              ? selText
+            ...(onQuote ? [{ phoneAction: "quote", icon: "reply" as const, label: tr("引用此消息"), tile: tr("引用此条"), onSelect: () => onQuote(message) }] : []),
+            ...(message.text ? [selText
+              ? { phoneAction: "copySelection", icon: "copy" as const, label: tr("复制选中文字"), tile: tr("复制"), onSelect: () => copyText(true, false) }
+              : { phoneAction: "copy", icon: "copy" as const, label: tr("复制文字"), tile: tr("复制"), onSelect: () => copyText(true, true) }] : []),
+            { disabled: readOnly, phoneAction: message.pinned ? "unpin" : "pin", icon: "pin", label: message.pinned ? tr("取消置顶") : tr("置顶"), tile: message.pinned ? tr("取消置顶") : tr("置顶"), onSelect: () => onTogglePin(message) },
+            ...(onStartSelect ? [{ phoneAction: "multi", icon: "check" as const, label: tr("多选消息…"), tile: tr("多选"), onSelect: () => onStartSelect(message) }] : []),
+            ...menuBlock([
+              ...(!message.forward && !reqBrief && canModifyMessage ? [{ phoneAction: "edit", icon: "edit" as const, label: tr("编辑文字"), onSelect: startEdit }] : []),
+              ...(message.text && selText ? [{ phoneAction: "copyFull", icon: "copy" as const, label: tr("复制全文"), onSelect: () => copyText(true, true) }] : []),
+              ...(toggle ? [{ ...toggle, icon: "book" as const }] : []),
+              ...(!message.forward && !reqBrief && message.text.trim()
                 ? [
-                    { phoneAction: "copySelection", label: tr("复制选中文字"), onSelect: () => copyText(true, false) },
-                    { phoneAction: "copyFull", label: tr("复制全文"), onSelect: () => copyText(true, true) },
+                    ...(onRequestSummary
+                      ? [{ phoneAction: message.summary ? "resummarize" : "summary", icon: "sparkle" as const, label: message.summary ? tr("重新让管家总结") : tr("让管家总结"), onSelect: () => onRequestSummary(message) }]
+                      : []),
+                    ...(onClearSummary && (message.summary || message.summary_requested_at)
+                      ? [{ phoneAction: message.summary ? "clear" : "cancelSummary", icon: "close" as const, label: message.summary ? tr("清除管家摘要") : tr("取消管家总结请求"), onSelect: () => onClearSummary(message) }]
+                      : []),
                   ]
-                : [{ phoneAction: "copy", label: tr("复制文字"), onSelect: () => copyText(true, true) }]
-              : []),
-            ...(!message.forward && !reqBrief && message.text.trim()
-              ? [
-                  ...(onRequestSummary
-                    ? [{ phoneAction: message.summary ? "resummarize" : "summary", label: message.summary ? tr("重新让管家总结") : tr("让管家总结"), onSelect: () => onRequestSummary(message) }]
-                    : []),
-                  ...(onClearSummary && (message.summary || message.summary_requested_at)
-                    ? [{ phoneAction: message.summary ? "clear" : "cancelSummary", label: message.summary ? tr("清除管家摘要") : tr("取消管家总结请求"), onSelect: () => onClearSummary(message) }]
-                    : []),
-                ]
-              : []),
-            { disabled: readOnly, phoneAction: message.pinned ? "unpin" : "pin", label: message.pinned ? tr("取消置顶") : tr("置顶"), onSelect: () => onTogglePin(message) },
-            ...(onQuote ? [{ phoneAction: "quote", label: tr("引用此消息"), onSelect: () => onQuote(message) }] : []),
-            ...collectionMenu(collection, message),
-            ...(onStartBrief && !reqBrief ? [{ phoneAction: "brief", label: tr("提炼此次要求…"), onSelect: () => onStartBrief(message) }] : []),
-            ...(onConsult ? [{ phoneAction: "consult", label: tr("征询意见…"), onSelect: () => onConsult(message) }] : []),
-            ...(onCreateWork ? [{ phoneAction: "task", label: tr("以此创建任务…"), onSelect: () => onCreateWork(message) }] : []),
-            ...(onAddToWork ? [{ phoneAction: "addTask", label: tr("添加到任务…"), onSelect: () => onAddToWork(message) }] : []),
-            ...(onCopyProject ? [{ phoneAction: "project", label: tr("复制到项目"), onSelect: () => onCopyProject(message) }] : []),
-            ...(onStartSelect ? [{ phoneAction: "multi", label: tr("多选消息…"), onSelect: () => onStartSelect(message) }] : []),
-            ...(canModifyMessage ? [{ phoneAction: "delete", label: tr("删除整条消息"), danger: true, onSelect: askDelete }] : []),
+                : []),
+            ]),
+            ...menuBlock([
+              ...(onCreateWork ? [{ phoneAction: "task", icon: "plus" as const, label: tr("以此创建任务…"), onSelect: () => onCreateWork(message) }] : []),
+              ...(onAddToWork ? [{ phoneAction: "addTask", icon: "task" as const, label: tr("添加到任务…"), onSelect: () => onAddToWork(message) }] : []),
+              ...(onStartBrief && !reqBrief ? [{ phoneAction: "brief", icon: "compose" as const, label: tr("提炼此次要求…"), onSelect: () => onStartBrief(message) }] : []),
+              ...(onConsult ? [{ phoneAction: "consult", icon: "chat" as const, label: tr("征询意见…"), onSelect: () => onConsult(message) }] : []),
+            ]),
+            ...menuBlock([
+              ...collectionMenu(collection, message),
+              ...(onCopyProject ? [{ phoneAction: "project", icon: "external" as const, label: tr("复制到项目"), onSelect: () => onCopyProject(message) }] : []),
+            ]),
+            ...(canModifyMessage ? [{ phoneAction: "delete", icon: "trash" as const, label: tr("删除整条消息"), danger: true, onSelect: askDelete }] : []),
           ]}
         >
           <Icon name="more" size={15} />

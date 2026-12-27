@@ -23,7 +23,7 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         '/api/conversations':list([origin,other]), '/api/attachments/att_scope':attachment,
         '/api/config':{max_message_chars:50000,max_attachments_per_message:32,max_upload_bytes:1000000,upload_chunk_bytes:3},
       });
-      let holdChunk;
+      let holdChunk, received = 0;
       const requests = [];
       const session = {upload_id:'upl_scope',status:'pending',received_bytes:0};
       await page.route('**/api/**', async r => {
@@ -32,7 +32,9 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
         requests.push([u.pathname,u.searchParams.get('space_id'),r.request().headers()['x-convault-space'] ?? null]);
         if (u.pathname.endsWith('/upload-sessions')) return r.fulfill({json:session});
         if (u.pathname.endsWith('/chunks/0')) {holdChunk = r; return;}
-        if (u.pathname.endsWith('/chunks/3')) return r.fulfill({json:{...session,received_bytes:5}});
+        if (u.pathname.endsWith('/chunks/3')) {received = 5; return r.fulfill({json:{...session,received_bytes:5}});}
+        // If the browser loses a chunk's reply, the client asks the server how far it got.
+        if (u.pathname.endsWith('/upl_scope') && r.request().method() === 'GET') return r.fulfill({json:{...session,received_bytes:received}});
         if (u.pathname.endsWith('/complete')) return r.fulfill(fail
           ? {status:400,json:{detail:'Synthetic upload failure'}}
           : {json:{...session,status:'complete',received_bytes:5,attachment}});
@@ -47,13 +49,18 @@ for (const [engineName, engine] of [['chromium', chromium], ['webkit', webkit]])
       assert.ok(holdChunk,'first chunk is in flight');
       await page.evaluate(hash => {location.hash=hash},otherHash);
       await page.locator('.conv-header h2',{hasText:other.title}).waitFor();
+      received = 3;
       await holdChunk.fulfill({json:{...session,received_bytes:3}});
       const draftKey = `convault.draft.u1.${originSpace ? 's7.' : ''}uploads:${origin.id}`;
       await page.waitForFunction(({key,fail}) => {
         const v=JSON.parse(localStorage.getItem(key) ?? 'null')?.v?.[0];
         return fail ? v?.error?.includes('Synthetic upload failure') : v?.attachment?.id==='att_scope';
       },{key:draftKey,fail});
-      assert.equal(requests.length,4);
+      const paths = requests.map(([path]) => path), upload = '/api/upload-sessions/upl_scope';
+      assert.deepEqual([...new Set(paths.filter(path => path !== upload))], [
+        `/api/conversations/${origin.id}/upload-sessions`, upload + '/chunks/0', upload + '/chunks/3', upload + '/complete']);
+      // Without a lost reply there is no recovery, and no request is sent twice.
+      if (!paths.includes(upload)) assert.equal(requests.length,4);
       for (const [path,query,header] of requests) {
         assert.equal(query,originSpace ? '7' : null,path);
         assert.equal(header,originSpace ? '7' : null,path);

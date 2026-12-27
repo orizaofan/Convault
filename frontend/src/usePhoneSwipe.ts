@@ -4,10 +4,10 @@ import { isPhone, viewportZoomed } from "./layout";
 type Swipe = {
   direction: "left" | "right" | "down" | "horizontal";
   threshold: number;
-  travel: number;
+  travel: number | ((signed: number) => number); // how far the surface follows the finger
   edge?: "left";
   accept?: (origin: Element, x: number) => boolean;
-  commit: (sign: number) => void;
+  commit: (sign: number, dragged: number) => void;
 };
 
 const EDGE_ZONE = 28;
@@ -96,7 +96,8 @@ export function usePhoneSwipe(key: string, options: Swipe | null) {
       if (!locked) return;
       if (e.cancelable) e.preventDefault();
       const distance = Math.abs(signed);
-      const pixels = Math.min(swipe.travel, distance);
+      const travel = typeof swipe.travel === "number" ? swipe.travel : swipe.travel(signed);
+      const pixels = Math.min(travel, distance);
       root.style.setProperty("--drag", Math.round(Math.sign(signed) * pixels) + "px");
       root.dataset.drag = distance >= swipe.threshold ? "ready" : "tracking";
     }
@@ -105,7 +106,7 @@ export function usePhoneSwipe(key: string, options: Swipe | null) {
         track(e.changedTouches[0], e.timeStamp) && Math.abs(signed) >= swipe.threshold;
       if (locked && e.cancelable) e.preventDefault(); // no synthetic tap after dragging
       stop();
-      if (fire) swipe.commit(Math.sign(signed));
+      if (fire) swipe.commit(Math.sign(signed), signed);
     }
     cancel.current = stop;
     root.addEventListener("touchmove", move, { passive: false });

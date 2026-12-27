@@ -632,7 +632,8 @@ export default function App() {
   }, [route, authed]);
 
   if (authed === null) {
-    if (!sessionCheckFailed) return <div className="splash" role="status">{tr("加载中…")}</div>;
+    // Installed iPhone bridges recognize .splash[role=status] while the account is pending.
+    if (!sessionCheckFailed) return <div className="splash boot-wait" role="status">{tr("加载中…")}</div>;
     return (
       <div className="splash">
         <div className="route-feedback">

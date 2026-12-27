@@ -41,6 +41,11 @@ for (const [engine,width] of [[webkit,320],[webkit,402],[chromium,1280]]) {
       await button(page.locator('main'),'重试').click();
       await page.locator('main [role=alert]').waitFor({state:'detached'});
     }
+    // Slower task data: a cancelled reply must not claim the restored draft when the open question loads late.
+    if (width>500) await page.route(/\/api\/.*(work-items|executors)/, async r=>{
+      await new Promise(done=>setTimeout(done,150));
+      return r.fallback();
+    });
     let failed = true;
     await page.route('**'+prefix+'/executors', r=>r.fulfill(failed
       ? {status:503,json:{detail:'unavailable'}} : {json:{executors:agents}}));

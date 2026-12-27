@@ -1,3 +1,4 @@
+import { KeyFacts } from "./KeyFacts";
 import ProjectAgents from "./ProjectAgents";
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, spaceHash, SpaceDetail, SpaceInviteItem, SpaceKind, SpaceMemberItem, SpaceRole, UserRole } from "../api";
@@ -493,7 +494,13 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
       {canManage && (
         <section className="card space-card">
           <h4>{external ? tr("外部成员入组码") : tr("邀请链接")}</h4>
-          <p className="muted small">{ordinary ? tr("同事可共用一个邀请链接。加入后可查看项目全部历史会话、附件与任务。") : external ? tr("请将入组码发给已注册的外部成员。创建者和组内成员不能用原账号领取独立工作区。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。")}</p>
+          {!external && <p className="muted small">{ordinary ? tr("同事可共用一个邀请链接。加入后可查看项目全部历史会话、附件与任务。") : tr("将邀请链接发给已注册的团队成员，对方打开即可一键加入（超过成员上限时会自动拦截）。")}</p>}
+          {external && <KeyFacts items={[
+            [tr("发给谁"), tr("已注册的外部成员。创建者和组内成员不能用原账号领取。")],
+            !detail.archived && [tr("有效期"), tr("入组码 7 天内有效。")],
+            !detail.archived && [tr("谁能看到"), tr("每人独立使用。组管理员和其他成员默认看不到会话与文件。")],
+            !detail.archived && [tr("智能体"), tr("只含你在本组共享且可用的，首次接入可用 7 天。补邀保留原工作区和有效期，延长请发通用续期 Key。")],
+          ]} />}
           {!detail.archived && (
             <form ref={invitationForm} className="space-invite-form" onSubmit={e => { e.preventDefault(); if (!external) void createInvite(false); }}>
               <select
@@ -542,10 +549,8 @@ export default function SpaceSettings({ spaceId, systemRole, showInvite, current
             </form>
           )}
 
-          {external && !detail.archived && <p className="muted small">{tr("仅提供你在本组共享且可用的智能体。每个智能体在同一工作区首次接入可用 7 天。补邀保留原工作区和有效期，延长使用时间请发通用续期 Key。")}</p>}
-          {!detail.archived && (group || privateRoom) && <p className="muted small">
-            {external ? tr("入组码 7 天有效。每人独立使用，组管理员和其他成员默认无法查看会话与文件。")
-              : tr("接受邀请的人可查看此空间全部历史会话和文件。请私下发送邀请。")}
+          {!external && !detail.archived && (group || privateRoom) && <p className="muted small">
+            {tr("接受邀请的人可查看此空间全部历史会话和文件。请私下发送邀请。")}
           </p>}
           {latest && (
             <div className="space-invite-banner">

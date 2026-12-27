@@ -386,6 +386,7 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         if state.mode == .chats && state.personal { workspace.openQueuedTasks() }
         workspace.threadRouteChanged(state)
         if mode != .legacy && (mode != .chats || !state.personal) { workspace.finishRecents() }
+        workspace.reviewOpening()
     }
 
     func openRecent(_ target: String) {

@@ -601,7 +601,7 @@ html:where([data-cv-ui="1"]) {
   .sidebar .search .input-icon input { border-radius: 22px; }
   .list-tabs button { min-height: 44px; font-size: 15px; }
   .list-tabs button.active { color: var(--accent-text); }
-  .attention-row, .work-list-group { border-radius: 16px; }
+  .attention-row { border-radius: 16px; }
   .conv-list .conv-item { padding-block: 10px; }
   .library-view { background: var(--sidebar); }
   .library-head { min-height: 44px; }

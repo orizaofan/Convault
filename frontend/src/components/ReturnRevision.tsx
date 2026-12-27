@@ -6,6 +6,7 @@ import { officeCopyKey } from "../localFileCache";
 import { revisionRecovery } from "../revisionRecovery";
 import { getStorageUserId } from "../storageScope";
 import { confirmDialog, notify } from "./Dialog";
+import Icon from "./Icon";
 
 interface Props {
   conversationId: string;
@@ -100,12 +101,12 @@ export default function ReturnRevision({ conversationId, title, base, name, vers
         input.value = "";
         if (file) void submit(file);
       }} />
-    <button className="btn small" type="button" onClick={() => {
+    <button className="viewer-row" type="button" onClick={() => {
       const input = picker.current;
       if (!input) return;
       input.dataset.cvReturn = officeCopyKey(base);
       input.oncancel = () => { delete input.dataset.cvReturn; };
       input.click();
-    }}>{tr("交回修订版")}</button>
+    }}><Icon name="reply" size={17} /> {tr("交回修订版")}</button>
   </>;
 }

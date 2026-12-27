@@ -320,6 +320,9 @@ struct WorkspaceView: View {
         }
         .tint(.vaultAccent)
         .disabled(disconnecting)
+        #if os(iOS)
+        .modifier(OpeningCover(shown: workspace.opening))
+        #endif
         .onAppear { workspace.start() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { workspace.refreshLogin() }
@@ -387,6 +390,41 @@ struct WorkspaceView: View {
 }
 
 #if os(iOS)
+/// The same mark, size and position as #boot in frontend/index.html, so the two read as one screen.
+private struct OpeningCover: ViewModifier {
+    let shown: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ViewState private var waiting = false
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHidden(shown)
+            .overlay {
+                ZStack {
+                    if shown { mark.transition(.opacity) }
+                }
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: shown)
+            }
+    }
+
+    private var mark: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+            Image("Brand").resizable().frame(width: 58, height: 58)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .accessibilityHidden(true)
+            // A quick start shows only the logo.
+            ProgressView().opacity(waiting ? 1 : 0).offset(y: 63)
+                .accessibilityLabel("正在打开 Convault")
+        }
+        .ignoresSafeArea()
+        .task {
+            do { try await Task.sleep(for: .seconds(0.6)) } catch { return }
+            withAnimation(.easeOut(duration: 0.25)) { waiting = true }
+        }
+    }
+}
+
 private struct WorkspaceConnection: View {
     let signedIn: Bool
     let retry: () -> Void

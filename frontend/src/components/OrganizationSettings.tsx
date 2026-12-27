@@ -112,7 +112,7 @@ export default function OrganizationSettings({ currentUserId }: { currentUserId:
     <div className="settings-page-head">
       <div>
         <h3>{tr("工作组织")}</h3>
-        <p className="muted">{tr("组织用于协作成员和智能体名录。持有者可在「我的智能体」直接选择参与空间，无需先加入组织。")}</p>
+        <p className="muted">{tr("组织是成员和智能体的名录。智能体加入空间不需要先加入组织。")}</p>
         <p className="small"><a href="#/settings/agents">{tr("管理我的智能体")}</a></p>
       </div>
       <button type="button" className="btn small" onClick={() => setScanOpen(true)}>

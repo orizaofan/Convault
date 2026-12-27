@@ -66,6 +66,12 @@ reuse them rather than add styles.
   on the right a toolbar of icon buttons: 搜索, 会话说明 (ⓘ, with a dot when there is a description
   and the number of pinned messages), 文件, 导出 / 智能体, and ⋯ (重命名, 会话说明, 归档, 删除会话 —
   destructive last, red).
+- **⋯ menu** (`Menu` with `grouped`): every action has a leading icon and sits in a block with related ones;
+  删除会话 stands alone. On a phone it is a bottom sheet with 新建, 搜索, 二维码 and 白板 as shortcuts on top.
+  Every action stays visible without scrolling down to 320×568 and 568×320.
+  Message and account menus use the same blocks; a message's shortcuts are 引用, 复制, 置顶 and 多选.
+- **Task motion** (`ListMotion`): when a task's state changes, its row glides to the new group, is tinted once and rests.
+  Opening, searching or switching space never animates. Off with reduced motion or when motion is not full.
 - **会话说明** takes no space until opened (the header capsule pill, ⓘ, the ⋯ menu, or the intro);
   then it is a card under the header with the counts, description, 编辑/添加说明 and the pinned
   messages.
@@ -84,7 +90,11 @@ reuse them rather than add styles.
   beside/above the active bubble on hover, keyboard focus, text selection, or tap on touch screens; runs from one sender within five minutes share one
   sender line, one avatar and one time.
 - **Attachments**: lone images keep roughly their shape (sized from the stored dimensions, so the
-  stream never moves while they load); several form a grid of square tiles. File cards sit on white
+  stream never moves while they load). Multiple photos in one message form a stack. Tap the count
+  to expand or collapse it. At fit-to-screen zoom, swipe across the photo to move through the group.
+  The viewer shows the current position and follows the finger, with a small bounce at either end.
+  A swipe from the left edge closes the viewer without changing the photo.
+  File cards sit on white
   card surfaces with the file icon, the name on up to two lines, size and kind, and a round
   download button that is always visible; delete appears on hover or focus (touch screens use the
   image viewer or the drawer).
@@ -100,7 +110,8 @@ reuse them rather than add styles.
 - **Strip**: open items as small capsules under the header (the executor's character, title, status
   chip, executor, and 回答 → / 查看结果 → when that is the next step), at most two plus 另有 n 项 (on phones
   one that fits the width, so nothing slides or is cut off); nothing when no work is open. Clicking opens the item.
-- **Panel** (`components/WorkPanel.tsx`, a side panel like 文件): list → detail → back. The detail
+- **Panel** (`components/WorkPanel.tsx`, a side panel like 文件): list → detail → back. The list groups tasks
+  as 需要处理, 进行中与等待 and 已完成的任务, and says each open state in words. The detail
   answers three questions in order:
   1. **What is happening:** the title, one status chip and the executor on a secondary line (no
      availability there), then one sentence. Availability is said only in that sentence

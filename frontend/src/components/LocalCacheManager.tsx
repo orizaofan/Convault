@@ -263,7 +263,7 @@ export default function LocalCacheManager() {
 
         <div className="local-cache-actions">
           <span className="muted small">
-            {tr("缓存后的语音、视频、图片和文档直接从本机读取，避免重复网络加载卡顿；清理本地缓存不会删除服务器原文件。")}
+            {tr("缓存的文件从本机读取，打开更快。清理缓存不会删除服务器上的原文件。")}
           </span>
           <div className="local-cache-actions-btns">
             {staleCount > 0 && (

@@ -90,7 +90,7 @@ try {
   ]);
   assert(saved.ok(), `permission update returned ${saved.status()}`);
   await editor.waitFor({ state: "detached" });
-  await row.locator(".tag", { hasText: "管理任务" }).waitFor();
+  await row.locator(".perm-list span", { hasText: "管理任务" }).waitFor();
   ok("the editor shows two separate concerns, applies the 接收端 preset, shows the exact increase and confirms it");
 
   const w = await mcp(tok.token, "create_work_item", args);
@@ -106,7 +106,7 @@ try {
   assert((await editor.locator(".perm-diff").innerText()).trim() === "移除：管理任务", "removal diff");
   await editor.getByRole("button", { name: "保存权限" }).click();
   await row.getByRole("button", { name: "编辑权限" }).waitFor();
-  await row.locator(".tag", { hasText: "管理任务" }).waitFor({ state: "detached" });
+  await row.locator(".perm-list span", { hasText: "管理任务" }).waitFor({ state: "detached" });
   const denied = await mcp(tok.token, "add_work_input", { work_item_id: w.work_item.work_item_id, kind: "decision", text: "x", idempotency_key: "k-" + crypto.randomBytes(6).toString("hex") });
   assert(denied.error?.includes("manage_work"), "next call denied");
   ok("removing the permission saves without a prompt and the next task call is denied");

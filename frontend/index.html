@@ -11,12 +11,46 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-title" content="Convault" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="color-scheme" content="light dark" />
+    <!-- Before the script runs the system decides. syncThemeColor() then keeps only the second tag. -->
+    <meta name="theme-color" id="theme-color-dark" media="(prefers-color-scheme: dark)" content="#141416" />
     <meta name="theme-color" id="theme-color-meta" content="#f2f2f5" />
     <meta name="description" content="智能会话空间" />
     <title>Convault</title>
+    <!-- One opening screen from the first paint until the account check ends, so nothing half styled shows.
+         It must stay outside #root: the iOS app treats an empty #root as a page that did not start. -->
+    <style>
+      #boot {
+        position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center;
+        background: #fff; color: #6b6b73;
+        opacity: 0; visibility: hidden; pointer-events: none;
+        transition: opacity .22s ease-out, visibility .22s;
+      }
+      #root:empty + #boot, #root:has(> .boot-wait) + #boot { opacity: 1; visibility: visible; transition: none; }
+      #boot img { grid-area: 1 / 1; width: 58px; height: 58px; border-radius: 14px; }
+      #boot i {
+        grid-area: 1 / 1; width: 20px; height: 20px; margin-top: 126px; border-radius: 50%;
+        border: 2px solid currentColor; border-right-color: transparent; opacity: 0;
+      }
+      /* A quick start shows only the logo. */
+      #root:empty + #boot i, #root:has(> .boot-wait) + #boot i {
+        animation: boot-show .25s .6s ease-out forwards, boot-turn .9s linear infinite;
+      }
+      @keyframes boot-show { to { opacity: .7; } }
+      @keyframes boot-turn { to { rotate: 360deg; } }
+      @media (prefers-color-scheme: dark) {
+        html:not([data-theme="light"]) #boot { background: #111113; color: #a0a0a8; }
+      }
+      html[data-theme="dark"] #boot { background: #111113; color: #a0a0a8; }
+      @media (prefers-reduced-motion: reduce) {
+        #boot { transition: none; }
+        #root:empty + #boot i, #root:has(> .boot-wait) + #boot i { animation: boot-show .01s .6s forwards; }
+      }
+    </style>
   </head>
   <body>
     <div id="root"></div>
+    <div id="boot" aria-hidden="true"><img src="/icon.svg" alt="" /><i></i></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

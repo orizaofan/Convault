@@ -249,7 +249,8 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
               </span>
             )}
           </span>
-          <select
+          {/* Clean UTF-8 in its formatted view needs no encoding choice; the original view always offers it. */}
+          {(effectiveMode === "source" || guessed || undecodable || encoding !== "utf-8") && <select
             className="text-encoding"
             value={encoding}
             onChange={(e) => {
@@ -261,7 +262,7 @@ export default function TextPreview({ id, name, size, onClose }: { id: string; n
             {ENCODINGS.map(([v, label]) => (
               <option key={v} value={v}>{label}</option>
             ))}
-          </select>
+          </select>}
           {effectiveMode === "source" && (
             <button className="btn small" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>{tr("自动换行")}</button>
           )}

@@ -38,6 +38,7 @@ import BackupStatus from "./BackupStatus";
 import LocalCacheManager from "./LocalCacheManager";
 import LoginSessions from "./LoginSessions";
 import "./account-usage.css";
+import "./SettingsDetails.css";
 import { desktopNotifyEnabled, notificationsSupported, toggleDesktopNotify } from "../events";
 
 import { ADMIN_ONLY_TABS, SETTINGS_TABS, SPACE_TABS } from "./settingsTabs";
@@ -377,7 +378,7 @@ function ScopeCell({ t }: { t: ApiToken }) {
     return (
       <span title={names.join("\n")}>
         {tr("全部会话，私密的除外（包括以后新建的）")}
-        {names.length > 0 && <span className="muted">{tr("· 另单独授权 {length} 个：{v}{v2}", { length: names.length, v: names.slice(0, 3).join(tr("、")), v2: names.length > 3 ? tr(" 等") : "" })}</span>}
+        {names.length > 0 && <span className="muted small fact-note">{tr("另单独授权 {length} 个：{v}{v2}", { length: names.length, v: names.slice(0, 3).join(tr("、")), v2: names.length > 3 ? tr(" 等") : "" })}</span>}
       </span>
     );
   return (
@@ -385,41 +386,42 @@ function ScopeCell({ t }: { t: ApiToken }) {
       {names.length
         ? tr("{n} 个会话：{names}{more}", { n: t.conversations.length, names: names.slice(0, 3).join(tr("、")), more: names.length > 3 ? tr(" 等") : "" })
         : tr("{n} 个会话", { n: t.conversations.length })}
-      {t.permissions.includes("create_conversations") && <span className="muted"> {tr("· 另可创建新会话（只获得它自己创建的会话，不是全部会话）")}</span>}
-      {t.permissions.includes("execute_work") && <span className="muted"> {tr("· 被指派任务时获得任务所在的会话")}</span>}
+      {t.permissions.includes("create_conversations") && <span className="muted small fact-note">{tr("另可创建新会话（只获得它自己创建的会话，不是全部会话）")}</span>}
+      {t.permissions.includes("execute_work") && <span className="muted small fact-note">{tr("被指派任务时获得任务所在的会话")}</span>}
     </span>
   );
 }
 
-/** What the executor's machine reported (helper `status`), in one line; unmeasured values are left out. */
-function executorLine(st: ApiToken["executor_status"]): string {
-  if (!st) return tr("还没有报告机器状态，按默认每次只做一个任务。");
+/** What the executor's machine reported (helper `status`): resources, abilities, then when it said so.
+ *  Unmeasured values are left out. */
+function MachineReport({ st }: { st: ApiToken["executor_status"] }) {
+  if (!st) return <>{tr("还没有报告机器状态，按默认每次只做一个任务。")}</>;
   const m = st.measurements;
-  const gb = (b?: number) => (b === undefined ? null : `${(b / 1024 ** 3).toFixed(1)} GB`);
-  const parts = [
+  const memory = m.usable_memory_bytes === undefined ? null : `${(m.usable_memory_bytes / 1024 ** 3).toFixed(1)} GB`;
+  const resources = [
     st.host_label && tr("主机 {host_label}", { host_label: st.host_label }),
-    st.capabilities.length > 0 && tr("能力 {v}", { v: st.capabilities.join(tr("、")) }),
     m.cpu_quota_cores ? tr("CPU {cpu_quota_cores} 核（容器限制）", { cpu_quota_cores: m.cpu_quota_cores }) : m.cpu_count ? tr("CPU {cpu_count} 核", { cpu_count: m.cpu_count }) : null,
-    gb(m.usable_memory_bytes) && tr("可用内存约 {v}", { v: gb(m.usable_memory_bytes) }),
+    memory && tr("可用内存约 {v}", { v: memory }),
     tr("同时 {max_concurrent} 个任务", { max_concurrent: st.max_concurrent }),
-  ].filter(Boolean);
-  return tr("{v} · {v2} {v3} · {v4}{v5}", { v: parts.join(" · "), v2: st.fresh ? tr("报告于") : tr("上次报告（已过时）"), v3: formatDateTime(st.reported_at), v4: enforcementLine(st), v5: lastPollProblem(st) ? ` ${lastPollProblem(st)}` : "" });
+  ].filter(Boolean).join(" · ");
+  const problem = lastPollProblem(st);
+  return (
+    <>
+      <div>{resources}</div>
+      {st.capabilities.length > 0 && <div>{tr("能力 {v}", { v: st.capabilities.join(tr("、")) })}</div>}
+      <div className="muted small">{st.fresh ? tr("报告于") : tr("上次报告（已过时）")} {formatDateTime(st.reported_at)} · {enforcementLine(st)}</div>
+      {problem && <div className="error-text small">{problem}</div>}
+    </>
+  );
 }
 
 function PermCell({ t }: { t: ApiToken }) {
+  const role = PRESETS.find(([, set]) => samePermissions(t.permissions, set) && !samePermissions(set, READ_ONLY));
   return (
-    <span className="perm-list">
-      {PRESETS.filter(([, set]) => samePermissions(t.permissions, set) && !samePermissions(set, READ_ONLY)).map(([label]) => (
-        <span key={label} className="pill recorder">
-          {label.replace(/（.*）/, "")}
-        </span>
-      ))}
-      {t.permissions.map((p) => (
-        <span key={p} className="tag">
-          {permLabel(p)}
-        </span>
-      ))}
-    </span>
+    <>
+      {role && <div>{role[0].replace(/（.*）/, "").replace(/ \(.*\)$/, "")}</div>}
+      <div className={`perm-list${role ? " muted small" : ""}`}>{t.permissions.map(p => <span key={p}>{permLabel(p)}</span>)}</div>
+    </>
   );
 }
 
@@ -477,14 +479,19 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
   const [error, setError] = useState("");
   const [editError, setEditError] = useState("");
   const [permNotice, setPermNotice] = useState("");
+  // The value just saved is tinted briefly, so the change is seen where it happened.
+  const [saved, setSaved] = useState<{ id: string; fact: "permissions" | "scope" | "expiry" | "webhook" } | null>(null);
+  const factClass = (t: ApiToken, fact: string) => `fact-value${saved?.id === t.id && saved.fact === fact ? " fact-saved" : ""}`;
   // Rows whose details are shown; an open editor keeps its row open.
   const [opened, setOpened] = useState<Set<string>>(new Set());
-  const toggle = (id: string) =>
+  const toggle = (id: string) => {
+    if (saved?.id === id) setSaved(null);
     setOpened((cur) => {
       const next = new Set(cur);
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  };
   const createBtn = useRef<HTMLButtonElement>(null);
   // Where focus goes back after an editor closes: the button that opened it (re-rendered, so found again).
   const back = useRef<{ id: string; label: string } | null>(null);
@@ -581,6 +588,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     setEditError("");
     try {
       await api("PUT", `/api/tokens/${expEdit.id}/expiry`, { expires_in_days: expEdit.days });
+      setSaved({ id: expEdit.id, fact: "expiry" });
       setExpEdit(null);
       restore();
       load();
@@ -595,6 +603,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     setEditError("");
     try {
       const saved = await api<ApiToken>("PUT", `/api/tokens/${editing.id}/conversations`, { conversation_ids: [...editing.ids], base_conversation_ids: editing.base });
+      setSaved({ id: t.id, fact: "scope" });
       setEditing(null);
       restore();
       refreshToken(t, saved, { conversations: saved.conversations, scope_updated_at: saved.scope_updated_at });
@@ -616,6 +625,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
         secret: whEdit.auth_mode === "none" ? "" : whEdit.secret.trim() ? whEdit.secret.trim() : null,
         events: [...whEdit.events],
       });
+      setSaved({ id: whEdit.id, fact: "webhook" });
       setWhEdit(null);
       setWhTest(null);
       restore();
@@ -675,6 +685,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     const removed = permEdit.base.filter((k) => !next.includes(k));
     const put = async () => {
       const saved = await api<ApiToken>("PUT", `/api/tokens/${t.id}/permissions`, { permissions: next, base_permissions: permEdit.base });
+      setSaved({ id: t.id, fact: "permissions" });
       setPermEdit(null);
       setPermNotice(
         added.length > 0
@@ -751,8 +762,10 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
       ),
       action: async () => {
         try {
+          setSaved(null);
           const saved = await api<ApiToken>("PUT", `/api/tokens/${t.id}/scope-mode`, { all_but_private: widen });
           refreshToken(t, saved, { all_but_private: saved.all_but_private, scope_updated_at: saved.scope_updated_at });
+          setSaved({ id: t.id, fact: "scope" });
         } catch (err) {
           throw new Error(tr("未保存：{message}", { message: (err as Error).message }));
         }
@@ -893,6 +906,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     const open = opened.has(t.id) || editingPerms || editingScope || editingExp || editingWh;
     const isExecutor = t.permissions.includes("execute_work");
     const wh = t.webhook;
+    const canEdit = t.active && !t.organization_agent && !editingPerms && !editingScope && !editingExp && !editingWh;
     return (
       <article key={t.id} className={`token-item${t.active ? "" : " inactive"}${open ? " open" : ""}`} data-token-id={t.id}>
         <button type="button" className="token-row" aria-expanded={open} aria-controls={`token-${t.id}`} onClick={() => !editingPerms && !editingScope && !editingExp && !editingWh && toggle(t.id)}>
@@ -906,42 +920,73 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
         </button>
         {open && (
         <div className="token-detail" id={`token-${t.id}`}>
-        {created?.id !== t.id && <BotCheck token={t} refresh={load} loading={tokens.loading} />}
-        <dl className="token-facts">
+        {t.active && created?.id !== t.id && <BotCheck token={t} refresh={load} loading={tokens.loading} />}
+        <dl className="token-facts token-options">
           <dt>{tr("能做什么")}</dt>
           <dd>
-            <PermCell t={t} />
+            <div className={factClass(t, "permissions")}><PermCell t={t} /></div>
+            {canEdit && !t.space_wide && !t.legacy_space_scope && (
+              <div className="token-actions">
+                <button
+              className="link-btn"
+              onClick={() => {
+                back.current = { id: t.id, label: tr("编辑权限") };
+                setEditing(null);
+                setWhEdit(null);
+                setEditError("");
+                setSaved(null);
+                setPermEdit({ id: t.id, perms: new Set(t.permissions), base: [...t.permissions] });
+              }}
+            >{tr("编辑权限")}</button>
+              </div>
+            )}
           </dd>
           <dt>{tr("能访问")}</dt>
           <dd>
-            <ScopeCell t={t} />
+            <div className={factClass(t, "scope")}><ScopeCell t={t} /></div>
+            {canEdit && !t.space_wide && !t.legacy_space_scope && !t.all_conversations && (
+              <div className="token-actions">
+                <button
+                className="link-btn"
+                onClick={() => {
+                  back.current = { id: t.id, label: tr("编辑范围") };
+                  setPermEdit(null);
+                  setEditError("");
+                  setSaved(null);
+                  setEditing({ id: t.id, ids: new Set(t.conversations.map((c) => c.id)), base: t.conversations.map((c) => c.id) });
+                }}
+              >{tr("编辑范围")}</button>
+                <button className="link-btn" onClick={() => switchScope(t)}>
+                {t.all_but_private ? tr("改为只限选定") : tr("改为全部会话")}
+              </button>
+              </div>
+            )}
           </dd>
           <dt>{t.active ? tr("到期") : t.revoked_at ? tr("吊销于") : tr("到期于")}</dt>
-          <dd>{t.revoked_at ? formatDateTime(t.revoked_at) : t.expires_at ? formatDateTime(t.expires_at) : tr("永不过期")}</dd>
-          <dt>{tr("最近请求")}</dt>
-          <dd>{t.last_used_at ? formatDateTime(t.last_used_at) : tr("还没有使用过")}</dd>
-          {(isExecutor || t.last_check_in_at) && (
-            <>
-              <dt>{tr("执行端轮询")}</dt>
-              <dd>{t.last_check_in_at ? tr("上次 {v}", { v: formatDateTime(t.last_check_in_at) }) : tr("从未作为执行端轮询")}</dd>
-            </>
-          )}
-          {(isExecutor || t.last_claim_at) && (
-            <>
-              <dt>{tr("最近一次领取任务")}</dt>
-              <dd>{t.last_claim_at ? formatDateTime(t.last_claim_at) : tr("没有领取任务的记录")}</dd>
-            </>
-          )}
-          {isExecutor && (
-            <>
-              <dt>{tr("机器报告")}</dt>
-              <dd className="small">{executorLine(t.executor_status)}</dd>
-            </>
-          )}
-          {wh?.configured && (
+          <dd>
+            <div className={factClass(t, "expiry")}>{t.revoked_at ? formatDateTime(t.revoked_at) : t.expires_at ? formatDateTime(t.expires_at) : tr("永不过期")}</div>
+            {canEdit && (
+              <div className="token-actions">
+                <button
+              className="link-btn"
+              onClick={() => {
+                back.current = { id: t.id, label: tr("修改有效期") };
+                setPermEdit(null);
+                setEditing(null);
+                setEditError("");
+                setSaved(null);
+                setExpEdit({ id: t.id, days: 30 });
+              }}
+            >{tr("修改有效期")}</button>
+              </div>
+            )}
+          </dd>
+          {(t.active || wh?.configured) && (
             <>
               <dt>{tr("唤醒 Webhook")}</dt>
-              <dd className="small">
+              <dd>
+                <div className={factClass(t, "webhook")}>
+                {!wh?.configured ? <span className="muted">{tr("未配置，可选")}</span> : <>
                 {t.organization_agent ? <span className="tag ok">{tr("沿用个人 Webhook")}</span> : <div className="webhook-fact-row">
                   <span className="tag ok">{wh.auth_mode === "standard_webhooks" ? "Grok Bot / Standard" : wh.auth_mode === "bearer" ? "Bearer" : wh.auth_mode === "header" ? (wh.header_name || "Header") : tr("无密钥")}</span>
                   <span className="mono webhook-url-preview">{wh.url}</span>
@@ -974,25 +1019,12 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                     </ul>
                   </details>
                 )}
-              </dd>
-            </>
-          )}
-        </dl>
-        {t.organization_agent && <p className="muted small">{tr("组织共享智能体")} · {tr("唤醒设置由持有者在原连接管理。")} · <a href={spaceHash("#/settings/space")}>{tr("管理项目授权")}</a></p>}
-        {t.active && !t.organization_agent && !editingPerms && !editingScope && !editingExp && !editingWh && (
-          <div className="token-actions row">
-            {!t.space_wide && !t.legacy_space_scope && <button
-              className="btn small"
-              onClick={() => {
-                back.current = { id: t.id, label: tr("编辑权限") };
-                setEditing(null);
-                setWhEdit(null);
-                setEditError("");
-                setPermEdit({ id: t.id, perms: new Set(t.permissions), base: [...t.permissions] });
-              }}
-            >{tr("编辑权限")}</button>}
-            <button
-              className="btn small"
+                </>}
+                </div>
+                {canEdit && (
+                  <div className="token-actions">
+                    <button
+              className="link-btn"
               onClick={() => {
                 back.current = { id: t.id, label: tr("唤醒 Webhook") };
                 setPermEdit(null);
@@ -1000,6 +1032,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                 setEditing(null);
                 setEditError("");
                 setWhTest(null);
+                setSaved(null);
                 setWhEdit({
                   id: t.id,
                   url: wh?.url ?? "",
@@ -1011,37 +1044,45 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
                 });
               }}
             >{tr("唤醒 Webhook")}</button>
-            {wh?.configured && (
-              <button className="btn small" disabled={whBusy || !!webhookTest.label(t.id)} onClick={() => testWebhook(t)}>
+                    {wh?.configured && (
+                      <button className="link-btn" disabled={whBusy || !!webhookTest.label(t.id)} onClick={() => testWebhook(t)}>
                 {webhookTest.pending === t.id ? tr("发送中…") : webhookTest.label(t.id) || tr("测试唤醒")}
               </button>
+                    )}
+                  </div>
+                )}
+              </dd>
+            </>
+          )}
+        </dl>
+        <details className="token-log">
+          <summary>{tr("活动记录")}</summary>
+          <dl className="token-facts">
+            <dt>{tr("最近请求")}</dt>
+            <dd>{t.last_used_at ? formatDateTime(t.last_used_at) : tr("还没有使用过")}</dd>
+            {(isExecutor || t.last_check_in_at) && (
+              <>
+                <dt>{tr("执行端轮询")}</dt>
+                <dd>{t.last_check_in_at ? tr("上次 {v}", { v: formatDateTime(t.last_check_in_at) }) : tr("从未作为执行端轮询")}</dd>
+              </>
             )}
-            <button
-              className="btn small"
-              onClick={() => {
-                back.current = { id: t.id, label: tr("修改有效期") };
-                setPermEdit(null);
-                setEditing(null);
-                setEditError("");
-                setExpEdit({ id: t.id, days: 30 });
-              }}
-            >{tr("修改有效期")}</button>
-            {!t.space_wide && !t.legacy_space_scope && !t.all_conversations && (
-              <button className="btn small" onClick={() => switchScope(t)}>
-                {t.all_but_private ? tr("改为只限选定") : tr("改为全部会话")}
-              </button>
+            {(isExecutor || t.last_claim_at) && (
+              <>
+                <dt>{tr("最近一次领取任务")}</dt>
+                <dd>{t.last_claim_at ? formatDateTime(t.last_claim_at) : tr("没有领取任务的记录")}</dd>
+              </>
             )}
-            {!t.space_wide && !t.legacy_space_scope && !t.all_conversations && (
-              <button
-                className="btn small"
-                onClick={() => {
-                  back.current = { id: t.id, label: tr("编辑范围") };
-                  setPermEdit(null);
-                  setEditError("");
-                  setEditing({ id: t.id, ids: new Set(t.conversations.map((c) => c.id)), base: t.conversations.map((c) => c.id) });
-                }}
-              >{tr("编辑范围")}</button>
+            {isExecutor && (
+              <>
+                <dt>{tr("机器报告")}</dt>
+                <dd><MachineReport st={t.executor_status} /></dd>
+              </>
             )}
+          </dl>
+        </details>
+        {t.organization_agent && <p className="muted small">{tr("组织共享智能体")} · {tr("唤醒设置由持有者在原连接管理。")} · <a href={spaceHash("#/settings/space")}>{tr("管理项目授权")}</a></p>}
+        {canEdit && (
+          <div className="token-actions token-end">
             {!t.space_wide && !t.legacy_space_scope && t.all_conversations && (
               <button className="btn small" onClick={() => startCreate(t)}>{tr("创建替代令牌")}</button>
             )}
@@ -1219,12 +1260,12 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
         </div>
         <button ref={createBtn} className="btn primary" onClick={() => startCreate()}>{tr("创建令牌")}</button>
       </header>
-      {sharedSpace && <p className="muted small" style={{ marginTop: -4, marginBottom: 12 }}>{tr(SHARED_UPGRADE_NOTE)}</p>}
+      {sharedSpace && <details className="muted small shared-note"><summary>{tr("旧令牌和旧邀请怎么处理")}</summary><p>{tr(SHARED_UPGRADE_NOTE)}</p></details>}
       {created && <div className="notice">
         <strong>{tr("新令牌「{name}」（仅显示一次，请立即保存）：", { name: created.name })}</strong>
         <BotConnect key={created.id} secret={created.token} endpoint={config?.mcp_url || "/mcp"} />
         {items?.filter(t => t.id === created.id).map(t =>
-          <BotCheck key={t.id} token={t} loading={tokens.loading} refresh={load} />)}
+          <BotCheck key={t.id} token={t} loading={tokens.loading} refresh={load} expanded />)}
         {convPreselect && <a className="btn small" href={spaceHash(`#/c/${convPreselect}`)}>{tr("返回刚才的会话")}</a>}
         {replacing && <div className="small">{tr("确认智能体已换用新令牌并能正常工作后，再在下面吊销旧令牌「{name}」。", { name: replacing.name })}</div>}
         <button className="btn small" onClick={() => setCreated(null)}>{tr("已保存，隐藏密钥")}</button>
@@ -1641,7 +1682,8 @@ function Im() {
               {tr("此处只填服务器 .env 中的环境变量名，不要粘贴原始 Bot Token。")}
             </p>
             <label>
-              {tr("允许的 Chat ID 白名单（可选，逗号分隔，留空表示接受所有发给 Bot 的聊天）")}
+              {tr("允许的 Chat ID（可选）")}
+              <span className="field-hint">{tr("用逗号分隔。留空则接受所有发给 Bot 的聊天。")}</span>
               <input
                 value={tgAllowedChats}
                 onChange={(e) => setTgAllowedChats(e.target.value)}
@@ -1649,7 +1691,8 @@ function Im() {
               />
             </label>
             <label>
-              {tr("自定义 Bot API 地址（可选，自建 Bot API Server 时填写）")}
+              {tr("自定义 Bot API 地址（可选）")}
+              <span className="field-hint">{tr("只在自建 Bot API Server 时填写。")}</span>
               <input
                 value={tgApiBase}
                 onChange={(e) => setTgApiBase(e.target.value)}

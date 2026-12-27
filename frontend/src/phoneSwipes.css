@@ -262,8 +262,10 @@
     order: 1;
     flex: 0 0 100%;
     justify-content: center;
+    background: none;
   }
-  .viewer-bar .viewer-zoom .btn { min-height: 44px; }
+  .viewer-bar .viewer-zoom-fit { min-width: 44px; min-height: 44px; }
+  .viewer-bar .viewer-zoom-fit[aria-pressed="true"] { background: var(--fill); box-shadow: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

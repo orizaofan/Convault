@@ -6,6 +6,11 @@ interface Position {
   rows: { id: string; offset: number }[];
 }
 
+// Where the row rests. ListMotion may still be gliding it there.
+function restingTop(row: HTMLElement) {
+  return row.getBoundingClientRect().top - (parseFloat(getComputedStyle(row).translate.split(" ")[1]) || 0);
+}
+
 function capture(nav: HTMLElement): Position {
   const top = nav.scrollTop;
   const rows: Position["rows"] = [];
@@ -23,7 +28,7 @@ function capture(nav: HTMLElement): Position {
       const row = items[i];
       const box = row.getBoundingClientRect();
       if (box.top >= bounds.bottom) break;
-      rows.push({ id: row.dataset.taskId!, offset: box.top - bounds.top });
+      rows.push({ id: row.dataset.taskId!, offset: restingTop(row) - bounds.top });
     }
   }
   return { top, rows };
@@ -56,7 +61,7 @@ export function useTaskPosition(
           for (const { id, offset } of old.rows) {
             const row = el.querySelector<HTMLElement>(`[data-task-id="${CSS.escape(id)}"]`);
             if (!row) continue;
-            const next = el.scrollTop + row.getBoundingClientRect().top - bounds.top - offset;
+            const next = el.scrollTop + restingTop(row) - bounds.top - offset;
             // A task moving to another group should not pull the reader along.
             if (Math.abs(next - old.top) > el.clientHeight && old.rows.length > 1) continue;
             top = next;
