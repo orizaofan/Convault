@@ -108,23 +108,100 @@
 .sidebar-room-agents { background: transparent; color: var(--text-2); box-shadow: inset 0 0 0 1px var(--separator); }
 .sidebar-room-agents:hover { background: var(--hover); box-shadow: inset 0 0 0 1px var(--separator); }
 
-/* 继续工作: what waits for the reader comes first and is the only card with colour. */
-.return-section h3 { margin-top: 26px; font-size: 13px; letter-spacing: 0; }
-.return-list { border-radius: 18px; }
-.return-list .conv-item { padding: 14px 18px; }
-.return-section:is([data-section="needs_you"], [data-section="approvals"]) > h3 { color: var(--ember-text); }
-.return-section:is([data-section="needs_you"], [data-section="approvals"]) > .return-list {
-  box-shadow: 0 0 0 1px var(--ember-line), var(--lift);
+/* Tasks, in 继续工作 and the list: groups fold under a plain heading, and space separates them, not cards. */
+.return-section > .task-section-head { margin: 34px 0 6px; }
+.work-section > .task-section-head { margin: 14px 8px 2px; }
+.return-section .task-section-head, .work-section .task-section-head { font-size: var(--t-note); font-weight: 600; letter-spacing: 0; }
+.task-section-head > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  margin-inline-start: -8px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
 }
-.return-list .answer-task { padding-right: 18px; }
-.return-list .answer-task > button {
-  padding-inline: 18px;
+.task-section-head > button:hover { background: var(--hover); }
+.task-section-head > button > svg { color: var(--muted); }
+.task-section-head > button[aria-expanded="false"] > svg { transform: rotate(-90deg); }
+.task-section-count { font-weight: 400; font-variant-numeric: tabular-nums; white-space: pre; }
+:is([data-section="needs_you"], [data-section="approvals"]) > .task-section-head > button { color: var(--ember-text); }
+.return-list { overflow: visible; border-radius: 0; background: none; box-shadow: none; }
+.return-list .conv-item + .conv-item, .return-list .answer-task + .answer-task { border-top: 0; }
+
+/* A task: its state in a ring, the title, the latest line, and below them who has it and where,
+   hung from the ring by a thin line. */
+.conv-item.work-item-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
+  gap: 0;
+  align-items: center;
+  padding: 10px 8px;
+  border-radius: 12px;
+}
+.return-list .conv-item.work-item-row { margin-inline: -8px; padding-block: 12px; }
+.work-item-row > .conv-meta, .work-item-row .conv-top { display: contents; }
+.conv-item.work-item-row .task-progress {
+  grid-area: 1 / 1;
+  align-self: start;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 1px 0 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.75px currentColor;
+}
+.work-item-row .task-orbit { width: 12px; height: 12px; }
+.work-item-row .task-progress[data-symbol="hollow"] > .task-orbit { visibility: hidden; }
+.conv-item.work-item-row .conv-title { grid-area: 1 / 2 / auto / 4; margin-inline-start: 12px; font-weight: 600; line-height: 22px; }
+.conv-item.work-item-row .conv-time { grid-area: 1 / 4; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 10px; line-height: 22px; align-self: start; }
+.row-unread { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.conv-item.work-item-row .work-row-excerpt { grid-area: 2 / 2 / auto / 5; margin: 2px 0 0 12px; color: var(--text-2); }
+.conv-item.work-item-row > .character { grid-area: 3 / 2; width: 20px; height: 20px; margin: 6px 0 0 12px; }
+.conv-item.work-item-row .conv-sub { grid-area: 3 / 3 / auto / 5; margin: 6px 0 0 7px; color: var(--muted); }
+.conv-item.work-item-row:not(:has(> .character)) .conv-sub { grid-column-start: 2; margin-inline-start: 12px; }
+/* The line runs from under the ring to the middle of the last row. */
+.work-item-row:has(.task-progress)::before {
+  content: "";
+  grid-area: 1 / 1 / 4 / 2;
+  align-self: stretch;
+  justify-self: end;
+  width: 11px;
+  margin: 26px -8px 9px 0;
+  border: solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-width: 0 0 1.5px 1.5px;
+  border-end-start-radius: 8px;
+}
+/* 回答 sits at the end of the last row, so the question keeps the full width. */
+.answer-task { position: relative; display: block; padding-right: 0; }
+.answer-task > .conv-item.work-item-row { padding-bottom: 14px; }
+.answer-task .conv-item.work-item-row .conv-sub { margin-inline-end: 72px; }
+.answer-task > .btn {
+  position: absolute;
+  inset-inline-end: 8px;
+  bottom: 8px;
+  min-height: 32px;
+  padding: 0 16px;
   border-color: transparent;
   background: var(--ember);
   color: #fff;
   box-shadow: none;
 }
-.return-list .answer-task > button:hover:not(:disabled) { background: var(--ember-hover); }
+.return-list .answer-task > .btn { inset-inline-end: 0; }
+.answer-task > .btn:hover:not(:disabled) { background: var(--ember-hover); }
+@media (pointer: coarse) {
+  .answer-task > .btn { min-height: 40px; bottom: 6px; }
+  .answer-task > .conv-item.work-item-row { padding-bottom: 16px; }
+  .task-section-head > button { min-height: 40px; }
+}
+.return-list .grouped-deliveries details { margin-inline-start: 32px; }
 
 .help-nav-toggle { display: none; }
 
