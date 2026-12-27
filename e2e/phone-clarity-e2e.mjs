@@ -138,6 +138,17 @@ for (const [engine, width, height, locale] of [[webkit, 402, 776, 'zh-CN'], [chr
     if (phone) {
       const [a, b] = [await box(chips.nth(0)), await box(chips.nth(1))];
       assert.ok(b.y >= a.y + a.height, 'quotes stack');
+      if (width === 402) {
+        await page.setViewportSize({width, height:415});
+        await page.waitForFunction(() => {
+          const list = document.querySelector('.quote-chips');
+          const stream = document.querySelector('.stream');
+          return document.querySelector('[data-short-viewport]') && list.scrollHeight <= list.clientHeight + 1
+            && stream.clientHeight >= 20;
+        });
+        await page.setViewportSize({width, height});
+        await page.waitForFunction(() => !document.querySelector('[data-short-viewport]'));
+      }
       for (const seq of [4, 5]) await page.locator(`#msg-${seq} .quote-btn`).evaluate(el => el.click());
       assert.equal(await chips.count(), 1, 'more than two fold to the primary reply');
       await page.locator('button.quote-bar-title').click();
@@ -197,6 +208,8 @@ for (const [engine, width, height, locale] of [[webkit, 402, 776, 'zh-CN'], [chr
     const fact = page.locator('.token-options > dt').nth(2);
     // Focus may scroll the page to the editor, so measure inside the token's card.
     const place = async () => (await box(fact)).y - (await box(page.locator('.token-row'))).y;
+    // The token detail slides 4px on open. Compare the settled card, independent of reveal timing.
+    await page.locator('.token-detail').evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
     const y = await place();
     await change.click();
     const editor = page.locator('.token-editor');

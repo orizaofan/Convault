@@ -43,12 +43,19 @@
   }
   .assign-bar .assign-mode-toggle ~ .assign-hint { grid-area: 2 / 1 / 3 / 3; }
 
+  /* Leave room for the message stream and jump button above a multi-quote draft.
+     The header still opens tasks while the keyboard takes up most of the screen. */
+  [data-short-viewport] .layout[data-web-phone] .conversation:has(.composer:not([hidden]) .quote-chip + .quote-chip) .work-strip {
+    display: none;
+  }
+
   /* References stack, one per line, and never reach past the edge. Two fit; more scroll inside the
      list, and an open keyboard leaves it less room. The first quote remains the primary reply. */
   .composer .quote-bar { padding: 3px 6px; gap: 2px; border-radius: 16px; }
   .quote-chips {
     flex-flow: column nowrap;
-    max-height: clamp(48px, calc(var(--viewport-height, 100dvh) - 340px), 118px);
+    /* Two 46px chips and their gap fit above the keyboard; keep a scrollable row on short screens. */
+    max-height: clamp(48px, calc(var(--viewport-height, 100dvh) - 275px), 118px);
     overflow: hidden auto;
     overscroll-behavior-y: contain;
     scrollbar-width: none;

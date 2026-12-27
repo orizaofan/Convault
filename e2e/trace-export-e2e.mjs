@@ -44,6 +44,15 @@ for (const [engine,width] of [[webkit,402],[chromium,1360]]) {
         await link.waitFor();
         await link.click();
       }
+      if (width === 402) {
+        await page.setViewportSize({width:320, height:640});
+        const labels = page.locator('.traces-stats dt');
+        await labels.first().waitFor();
+        assert.ok(await labels.evaluateAll(nodes => nodes.every(el =>
+          el.offsetHeight <= parseFloat(getComputedStyle(el).lineHeight) + 1 && el.scrollWidth <= el.clientWidth + 1
+        )), 'narrow trace labels should fit on one line');
+        await page.setViewportSize({width, height:874});
+      }
       await page.locator('.wf-group summary .tag.err').waitFor();
       assert.equal(await page.locator('.wf-group[open]').count(),0);
       if (width <= 760) await directory.click();

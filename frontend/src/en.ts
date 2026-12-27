@@ -456,7 +456,7 @@ export const EN: Record<string, Entry> = {
   "移除计划": "Remove schedule",
   "输入新规则可替换当前归档设置": "Enter a new rule to replace this one",
   "一句话设置归档（可选）": "Archive rule in one sentence (optional)",
-  "每周归档 60 天没有新消息的会话": "Weekly, archive conversations inactive for 60 days",
+  "每周归档 60 天无新消息的会话": "Weekly, archive conversations inactive for 60 days",
   "管家将改为{freq}运行，归档超过 {days} 天没有新消息的会话。范围和其他操作保持不变。": "The steward will run {freq} and archive conversations past the {days}-day inactivity threshold. Scope and other actions stay the same.",
   "应用到草稿": "Apply to draft",
   "请按示例填写每天或每周的规则，天数为 7 至 3650。复杂规则请手动设置。": "Use a daily or weekly rule like the example, with 7 to 3650 days. Configure complex rules manually.",

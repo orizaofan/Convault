@@ -128,6 +128,7 @@
   .trace-mini-track + .trace-dur { margin-left: auto; min-width: 0; }
 }
 @media (max-width: 360px) {
+  .traces-stats > div { padding-inline: 8px; }
   .traces-filters { gap: 6px; }
   .trace-view-switch.seg button { padding-inline: 8px; }
 }

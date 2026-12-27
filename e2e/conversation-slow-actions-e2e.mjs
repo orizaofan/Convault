@@ -85,8 +85,14 @@ for (const engine of [chromium, webkit]) {
       const r = el.getBoundingClientRect();
       return r.bottom <= innerHeight + 1 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth;
     })));
+    await page.setViewportSize({ width: 320, height: 640 });
     await actions.getByRole('button', { name: '文件信息' }).click();
     await pressed(viewer.locator('.viewer-info'));
+    assert.ok(await actions.evaluate(bar => {
+      const top = bar.closest('.viewer-body').getBoundingClientRect().top;
+      return [...bar.children].every(el => el.getBoundingClientRect().top >= top - 1);
+    }), 'the viewer header must not cover either action after opening file info');
+    await page.setViewportSize({ width: 390, height: 844 });
     await page.keyboard.press('Shift+Tab');
     await pressed(actions.getByRole('link', { name: '下载原文件' }));
     await page.keyboard.press('Tab');

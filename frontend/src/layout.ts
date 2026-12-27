@@ -37,7 +37,9 @@ export function trackVisualViewport(root: HTMLElement) {
   const viewport = window.visualViewport;
   if (!viewport) return;
   const update = () => {
-    if (viewport.height <= 0 || viewportZoomed()) {
+    const usable = viewport.height > 0 && !viewportZoomed();
+    root.toggleAttribute("data-short-viewport", usable && viewport.height < 480);
+    if (!usable) {
       root.style.removeProperty("--viewport-height");
       root.style.removeProperty("--viewport-top");
     } else {
@@ -49,6 +51,7 @@ export function trackVisualViewport(root: HTMLElement) {
   viewport.addEventListener("resize", update);
   viewport.addEventListener("scroll", update);
   return () => {
+    root.removeAttribute("data-short-viewport");
     viewport.removeEventListener("resize", update);
     viewport.removeEventListener("scroll", update);
   };

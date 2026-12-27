@@ -43,8 +43,10 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 402], [webkit, 320]]) 
     await page.goto(base + '/#/settings/steward');
     const form = page.locator('.steward-config');
     await form.getByLabel('执行者').selectOption('agent123');
-    const rule = form.getByPlaceholder('每周归档 60 天没有新消息的会话');
+    const rule = form.getByPlaceholder('每周归档 60 天无新消息的会话');
     if (width < 500) assert.ok((await rule.boundingBox()).height >= 44);
+    await rule.fill(await rule.getAttribute('placeholder'));
+    await form.getByText(/管家将改为每周运行.*60/).waitFor();
     for (const bad of ['每周不要归档 60 天没有新消息的会话', '每天归档 6 天未活跃的会话', '每天归档 50 天未活跃的会话并删除附件']) {
       await rule.fill(bad);
       assert.equal(await form.getByText('应用到草稿').count(), 0);

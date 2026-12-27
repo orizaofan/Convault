@@ -1746,12 +1746,13 @@ body.resizing iframe, body.resizing img { pointer-events: none; }
 .viewer-tech .mono { overflow-wrap: anywhere; }
 @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
   .viewer-bar { gap: 4px; }
-  .viewer-body { flex-direction: column; overflow-y: auto; }
+  .viewer-body { --viewer-actions-height: 72px; flex-direction: column; overflow-y: auto; }
   .viewer-stage { flex: none; height: 62%; padding: 12px; }
   .viewer-stage:has(.viewer-switch) { padding-top: 48px; }
   .viewer-switch { top: 10px; }
-  .viewer-stage:has(.viewer-canvas.text) { height: calc(100% - 72px); padding: 0; }
-  .viewer-text-actions { flex: none; height: 72px; display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px solid var(--separator); }
+  .viewer-stage:has(.viewer-canvas.text) { height: calc(100% - var(--viewer-actions-height)); padding: 0; }
+  .viewer-text-actions + .viewer-info { scroll-margin-block-start: var(--viewer-actions-height); }
+  .viewer-text-actions { flex: none; height: var(--viewer-actions-height); display: flex; align-items: center; gap: 8px; padding: 0 12px; border-top: 1px solid var(--separator); }
   .viewer-text-actions .btn { min-width: 0; min-height: 44px; padding: 0 8px; justify-content: center; white-space: normal; line-height: 1.2; }
   .viewer-text-actions .viewer-main { flex: 1; margin: 0; }
   .viewer .viewer-canvas.text > * { border-width: 0; border-radius: 0; }
@@ -4067,6 +4068,9 @@ svg.character .m-shade { display: none; }
   background: transparent;
   color: var(--text-2);
   flex-shrink: 0;
+}
+@media (max-width: 360px) {
+  html:not([data-cv-iphone]) .sidebar-mobile-lead .space-switcher-btn[data-space-id="personal"] .space-switcher-icon { display: none; }
 }
 .space-switcher-btn.is-shared .space-switcher-icon {
   background: transparent;

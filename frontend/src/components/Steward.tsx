@@ -604,7 +604,7 @@ function Config({ s, convs, onSaved }: { s: Status; convs: Conversation[]; onSav
         <label className="field">
           <span>{tr("一句话设置归档（可选）")}</span>
           <input value={rule} maxLength={160} onChange={(e) => setRule(e.target.value)}
-            placeholder={acts.cool ? tr("输入新规则可替换当前归档设置") : tr("每周归档 60 天没有新消息的会话")} />
+            placeholder={acts.cool ? tr("输入新规则可替换当前归档设置") : tr("每周归档 60 天无新消息的会话")} />
         </label>
         {rule.trim() && (
           <div className="policy-preview small" aria-live="polite">
