@@ -195,6 +195,8 @@ _ABOUT = """\
 Convault stores the user's work materials as IM-style conversations (messages + original attachments).
 Each token sees and may invoke only the tools and conversations within its granted permissions and scope;
 there are no delete, credential-management or server-settings tools.
+If a tool is missing, use native MCP discovery for this connection and check its built-in tool descriptions.
+Refresh the tool list once before reporting a missing tool. Never substitute another connection or replay a write.
 """
 
 _SHARED = """\

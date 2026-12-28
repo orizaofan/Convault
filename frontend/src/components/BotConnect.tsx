@@ -6,6 +6,17 @@ import { ago } from "./Agent";
 import { notify } from "./Dialog";
 import Icon from "./Icon";
 
+async function copy(value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    notify(tr("已复制"), "info");
+  } catch { notify(tr("浏览器未允许访问剪贴板，请手动选中复制。")); }
+}
+
+function verificationPrompt() {
+  return tr("只验证本次配置的 Convault MCP 连接。用客户端原生工具发现功能查找 list_my_workspaces，可查阅该连接内置的工具说明。只调用一次 list_my_workspaces({})，不读取会话、不领取任务、不输出密钥或项目列表。若工具未显示，刷新工具列表一次再查找。仍不可用时，区分未发现工具与调用失败，报告具体原因，不切换连接。");
+}
+
 /** One line says whether the client has ever connected; the individual checks fold away once it has. */
 export function BotCheck({ token, refresh, loading, expanded = false }: { token: ApiToken; refresh: () => void; loading: boolean; expanded?: boolean }) {
   const scoped = token.space_wide || token.all_conversations || token.all_but_private || token.conversations.length > 0;
@@ -31,6 +42,9 @@ export function BotCheck({ token, refresh, loading, expanded = false }: { token:
       </Fragment>)}
     </dl>
     <div className="bot-check-foot">
+      {token.active && !connected && <button type="button" className="btn small" onClick={() => copy(verificationPrompt())}>
+        {tr("复制自检指令")}
+      </button>}
       <button type="button" className="btn small" onClick={refresh} disabled={loading}>{tr("刷新自检")}</button>
       <span className="muted small">{tr("只看已有记录，不代表当前在线。")}</span>
     </div>
@@ -48,7 +62,7 @@ export function BotConnect({ endpoint, secret }: { endpoint: string; secret: str
     </section>;
   }
   const url = target.href;
-  const prompt = tr("请将 Convault 配置为 Streamable HTTP MCP 服务，地址为 {url}。令牌从本地环境变量 CONVAULT_TOKEN 读取，用作 Bearer 凭据。不要打印或回传密钥。连接后仅调用 list_my_workspaces 验证身份，不读取会话内容或领取任务。", { url });
+  const prompt = tr("请将 Convault 配置为 Streamable HTTP MCP 服务，地址为 {url}。令牌从本地环境变量 CONVAULT_TOKEN 读取，用作 Bearer 凭据。不要打印或回传密钥。", { url }) + "\n" + verificationPrompt();
   const templates: Record<string, string> = {
     prompt,
     openclaw: "OpenClaw · " + prompt,
@@ -57,12 +71,6 @@ export function BotConnect({ endpoint, secret }: { endpoint: string; secret: str
       ' --header "Authorization: Bearer ${CONVAULT_TOKEN:?}"',
     json: JSON.stringify({ mcpServers: { convault: { url, headers: { Authorization: "Bearer <CONVAULT_TOKEN>" } } } }, null, 2),
   };
-  async function copy(value: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      notify(tr("已复制"), "info");
-    } catch { notify(tr("浏览器未允许访问剪贴板，请手动选中复制。")); }
-  }
   return <section className="bot-connect">
     <ol className="connect-steps">
       <li>

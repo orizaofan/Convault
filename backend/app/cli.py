@@ -52,7 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--password-stdin", action="store_true")
     br = sub.add_parser("backup-record", help="used by scripts/backup.sh once a backup is complete")
     br.add_argument("--bytes", type=int, required=True)
-    cu = sub.add_parser("create-user")
+    cu = sub.add_parser("create-user", description="Register an account and wait for the provisioner. "
+                        "Exit 3 means the account exists but is not yet active.")
     cu.add_argument("--username", required=True)
     cu.add_argument("--role", choices=("user", "admin"), default="user")
     cu.add_argument("--password-stdin", action="store_true")
@@ -171,41 +172,21 @@ def main(argv: list[str] | None = None) -> int:
         revoke_user_download_grants(uid, sc, st)
         print(f"password set for {username}")
     elif args.cmd == "create-user":
-        from sqlalchemy import func, select
+        from .services.conversations import Invalid
+        from .services.users import admin_create_user
 
-        from . import provisioner
-        from .db import tenant_schema_for
-        from .models import User, new_tenant_key
-        from .security import hash_password
-        from .services.users import validate_username
-
-        try:
-            username = validate_username(args.username)
-        except Exception as e:
-            print(str(e), file=sys.stderr)
-            return 2
         pw = sys.stdin.readline().rstrip("\n") if args.password_stdin else getpass.getpass("Password: ")
-        if len(pw) < 10:
-            print("password must be at least 10 characters", file=sys.stderr)
+        try:
+            user = admin_create_user(settings, username=args.username, password=pw, role=args.role)
+        except Invalid as exc:
+            print(str(exc), file=sys.stderr)
             return 2
-        with control_session() as db:
-            if db.scalar(select(User.id).where(func.lower(User.username) == username.lower())) is not None:
-                print(f"username already exists: {username}", file=sys.stderr)
-                return 2
-            u = User(
-                username=username,
-                password_hash=hash_password(pw),
-                role=args.role,
-                status="provisioning",
-                tenant_schema="__pending__",
-                tenant_key=new_tenant_key(),
-            )
-            db.add(u)
-            db.flush()
-            u.tenant_schema = tenant_schema_for(u.id)
-            uid, sc = u.id, u.tenant_schema
-        provisioner.provision_user_schema(settings.database_url, uid, sc)
-        print(json.dumps({"id": uid, "username": username, "role": args.role, "tenant_schema": sc}))
+        # The app role cannot create schemas. Only report success after activation.
+        print(json.dumps({k: user[k] for k in ("id", "username", "role", "tenant_schema", "status")}))
+        if user["status"] != "active":
+            print("Account registered but not active. Check its status and the provisioner. "
+                  "Do not repeat create-user.", file=sys.stderr)
+            return 3
     elif args.cmd == "disable-user":
         from sqlalchemy import select, update
 

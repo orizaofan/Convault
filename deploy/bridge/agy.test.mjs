@@ -329,6 +329,9 @@ test('HTTP MCP capability is required before credentials are sent to a session',
 test('only the explicitly approved assigned-work read can receive allow_once', async t => {
   const f = await fixture(t, 'read-permission', 5, true, ['convault/list_my_work']);
   await f.send('approved-read',{type:'wake'}); await f.wait('approved-read', 'delivered');
+  const prompt = f.calls[0].messages.find(m => m.method === 'session/prompt').params.prompt[0].text;
+  assert.match(prompt, /原生 MCP 工具发现功能.*convault/);
+  assert.ok(!prompt.includes('cvt_fixture_secret'));
   const reply = f.calls[0].messages.find(m => m.id === 'grant');
   assert.deepEqual(reply.result, { outcome: { outcome: 'selected', optionId: 'allow' } });
 });
@@ -426,6 +429,7 @@ test('a clean unclaimed recovery gets one same-session reminder only while still
     for (const p of prompts) {
       assert.equal(p.params.sessionId,CONVERSATION);
       assert.ok(p.params.prompt[0].text.includes('claim_work_item({})'));
+      assert.match(p.params.prompt[0].text, /原生 MCP 工具发现功能.*convault_[a-f0-9]{16}/);
       assert.ok(!p.params.prompt[0].text.includes(item.work_item_id));
       assert.doesNotMatch(p.params.prompt[0].text,/private title|private instruction|cvt_/);
     }

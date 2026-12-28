@@ -210,7 +210,14 @@ export async function runAgyAcp(config, store, event, spawnFn = spawn, remote) {
     }
     const prompt=work ? assignedPrompt(config.wakePrompt,work.server.name,offer) : config.wakePrompt;
     promptSent = true;
-    const sendPrompt=text=>rpc('session/prompt',{sessionId,prompt:[{type:'text',text}]});
+    // ACP advertises HTTP support before the client has discovered session tools.
+    // Keep verification turns tool-free and never retry a business action here.
+    const server = work?.server.name ?? mcpServers.find(s => s.name === 'convault')?.name;
+    const discovery = server
+      ? '\n若工具未显示，用客户端原生 MCP 工具发现功能查找本轮服务 '+server+
+        '，可查阅该连接内置的工具说明。刷新工具列表一次后仍未找到时，说明缺少的工具并停止。不要切换连接或重发业务操作。'
+      : '';
+    const sendPrompt=text=>rpc('session/prompt',{sessionId,prompt:[{type:'text',text:text+discovery}]});
     let result = await sendPrompt(verification ? VERIFY_PROMPT : prompt);
     if (config.isolatedTask && config.resumeTask && result?.stopReason==='end_turn' && !approvalBlocked) {
       const retry=await work.retryUnclaimed();
