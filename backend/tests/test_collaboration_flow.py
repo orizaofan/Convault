@@ -371,3 +371,47 @@ def test_review_does_not_restore_redacted_forward_text(client, anon):
     assert view['state'] == 'needs_refresh' and 'discard this text' not in str(view)
     diff, = view['changes']
     assert diff['seq'] == forwarded['seq'] and 'before' not in diff
+
+
+@pytest.mark.parametrize('shared', [False, True])
+def test_synthesis_guides_current_branch_files_without_changing_evidence(client, anon, shared):
+    from .test_recorder import upload_file
+
+    cid, (a, b, reviewer), headers, body = setup(client, shared=shared)
+    group = client.post(f'/api/conversations/{cid}/collaborations', headers=headers, json=body).json()
+    wid = group['work_item']['work_item_id']
+    first, second = [br['work_item_id'] for br in group['collaboration']['branches']]
+    branch = tool(anon, a, 'claim_work_item', work_item_id=first, idempotency_key='claim-branch')
+    assert 'guidance' not in branch['context']['collaboration']
+    up, _ = upload_file(anon, a, cid, 'counts.csv', b'available\n824\n', 'upload-counts')
+    result = tool(anon, a, 'submit_work_result', run_id=branch['run_id'], summary='Counts',
+                  upload_ids=[up], idempotency_key='submit-counts')
+    deliver(anon, b, second, 'rules')
+    claim = tool(anon, reviewer, 'claim_work_item', work_item_id=wid, context_mode='focused',
+                 idempotency_key='claim-synthesis')
+    ctx = claim['context']
+    assert 'runs' not in ctx and 'collaboration.state' in ctx['collaboration']['guidance']
+
+    def source(context):
+        return next(x for x in context['current_run']['dependency_basis'] if x['source_work_item_id'] == first)
+
+    entry = source(ctx)
+    assert entry['current_result_id'] == result['result_message_id']
+    file, = entry['files']
+    aid = result['files'][0]['attachment_id']
+    assert file['read_tool'] == 'read_attachment' and file['attachment_id'] == aid
+    assert tool(anon, reviewer, file['read_tool'], attachment_id=aid)['text'].strip() == 'available\n824'
+    card = tool(anon, reviewer, 'get_work_item', **claim['focus_args'])
+    assert 'read_attachment' in card['focus']['synthesis']
+    assert 'files' not in source(tool(anon, a, 'get_work_item', work_item_id=wid))
+    replay = tool(anon, reviewer, 'claim_work_item', work_item_id=wid, idempotency_key='claim-synthesis')
+    assert replay['replayed'] and source(replay['context']) == entry
+    assert 'error' in tool(anon, reviewer, 'read_work_attachment', run_id=claim['run_id'],
+                           lease_token=claim['lease_token'], attachment_id=aid)
+    assert source(tool(anon, reviewer, 'get_work_item', work_item_id=wid)) == entry
+    assert 'files' not in source(client.get(f'/api/work-items/{wid}', headers=headers).json())
+    mid = result['result_message_id']
+    assert client.patch(f'/api/messages/{mid}', headers=headers,
+                        json={'text': 'Changed', 'base_revision': 0}).status_code == 200
+    changed = source(tool(anon, reviewer, 'get_work_item', work_item_id=wid))
+    assert changed['stale'] and 'files' not in changed

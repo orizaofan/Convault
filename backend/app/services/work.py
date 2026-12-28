@@ -2261,6 +2261,8 @@ def executor_focus(db: Session, p: Principal, context: dict[str, Any]) -> dict[s
     else:
         attention = "current_attempt"
 
+    collab = context.get("collaboration") or {}
+    synthesis = live and not collab.get("planning") and collab.get("summary_work_item_id") == item["work_item_id"]
     # Keep the reading order stable. User-supplied text is data, never part of the page delimiters.
     return {
         "task": conv_svc.text_preview(item["title"], 120),
@@ -2268,6 +2270,8 @@ def executor_focus(db: Session, p: Principal, context: dict[str, Any]) -> dict[s
         "workspace_role": participation["policy"].get("workspace_role") if participation else None,
         "objective": conv_svc.text_preview(context["resume"]["objective"], 320),
         "attention": attention,
+        **({"synthesis": "用 get_work_item(view='full', expected_run_id=本轮 run_id) 核对 current_run.dependency_basis，"
+                        "用 read_attachment 读取有效分支附件。汇总正文省略签收状态。"} if synthesis else {}),
         "latest_input": highlight(inputs[-1]) if inputs else None,
         **({"latest_decision": highlight(decision)} if decision and decision is not inputs[-1] else {}),
         "pending_inputs": len(pending),
@@ -2287,6 +2291,32 @@ def executor_focus(db: Session, p: Principal, context: dict[str, Any]) -> dict[s
     }
 
 
+def _guide_synthesis(db: Session, w: WorkItem, context: dict[str, Any]) -> None:
+    """Annotate only the live response. Stored dependencies and confirmation evidence stay unchanged."""
+    collab = context["collaboration"]
+    run = context["current_run"]
+    if (not collab or collab["planning"] or collab["summary_work_item_id"] != w.id
+            or not run or run["status"] != "active" or run["lease_expired"]):
+        return
+    collab["guidance"] = (
+        "汇总以 current_run.dependency_basis 中仍有效的分支成果为准。分支附件按 files 中的 "
+        "read_tool 调用 read_attachment(attachment_id)，旧版仅供追溯。"
+        "汇总正文只写业务结论和依据，省略等待确认、已采用等流程状态，签收状态由 collaboration.state 展示。"
+    )
+    for entry in run["dependency_basis"]:
+        mid = entry["source_result_id"] or entry["current_result_id"]
+        if entry["stale"] or entry["blocked"] or not mid:
+            continue
+        result = db.get(Message, mid)
+        if (not result or result.conversation_id != w.conversation_id
+                or result.work_item_id != entry["source_work_item_id"]):
+            continue
+        entry["files"] = [
+            {**_file(a), "read_tool": "read_attachment"} for a in result.attachments
+            if a.status == "bound" and a.conversation_id == w.conversation_id
+        ]
+
+
 def get(settings: Settings, p: Principal, work_item_id: str, *, focus_only: bool = False,
         expected_run_id: str | None = None) -> dict[str, Any]:
     with session_scope() as db:
@@ -2304,6 +2334,9 @@ def get(settings: Settings, p: Principal, work_item_id: str, *, focus_only: bool
         result = overview(db, settings, w)
         if focus_only:
             return {"focus": executor_focus(db, p, result), "safety_notices": result.get("safety_notices", [])}
+        current = result["current_run"] or {}
+        if p.kind == "token" and (current.get("executor") or {}).get("token_id") == p.token_id:
+            _guide_synthesis(db, w, result)
         if p.kind == "user":
             _attach_wake_receipts(db, [result["work_item"]])
         return result
@@ -2557,6 +2590,8 @@ def claim(settings: Settings, p: Principal, *, work_item_id: str, idempotency_ke
             from .collaboration_planning import PLANNING_PROMPT
 
             context["collaboration"]["guidance"] = PLANNING_PROMPT.strip()
+        else:
+            _guide_synthesis(db, w, context)
         consultation = next((i["consultation"] for i in context["instructions"] if i.get("consultation")), None)
         if consultation:
             focus = (
