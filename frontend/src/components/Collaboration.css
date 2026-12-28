@@ -12,6 +12,7 @@
 .collaboration-branches > div { align-items: center; margin-block: 0; padding: 6px 0; }
 .collaboration-branches > div + div { border-top: 1px solid var(--separator); }
 .collaboration-branches .work-status { margin-inline-start: auto; }
+.collaboration-branches .branch-delivery { flex-basis: 100%; white-space: normal; }
 .collaboration-branches .muted { overflow-wrap: anywhere; }
 @media (max-width: 760px), (pointer: coarse) {
   .work-panel .work-key-hint { display: none; }

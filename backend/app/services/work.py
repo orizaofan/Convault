@@ -765,6 +765,27 @@ class _ContinueBatch:
                                       "message_id": mid, "files": count, "round": number}
 
 
+def add_latest_deliveries(db: Session, items: list[dict]) -> None:
+    """Display the last successful delivery separately from a stable task title."""
+    from sqlalchemy.orm import load_only, selectinload
+
+    targets = {item['latest_result_message_id']: item for item in items
+               if item.get('latest_result_message_id') and item['status'] == 'completed'
+               and not item.get('outstanding_inputs')}
+    if not targets:
+        return
+    deliveries = list(db.scalars(select(Message).where(Message.id.in_(targets.keys())).options(
+        load_only(Message.work_item_id, Message.conversation_id, Message.seq, Message.work),
+        selectinload(Message.attachments).load_only(Attachment.original_name, Attachment.status))))
+    numbers = rev_svc.result_numbers(db, deliveries)
+    for msg in deliveries:
+        item = targets[msg.id]
+        if (msg.work_item_id == item['work_item_id'] and msg.conversation_id == item['conversation_id']
+                and msg.id in numbers):
+            item['latest_delivery'] = dict(round=numbers[msg.id], seq=msg.seq,
+                filenames=[a.original_name for a in msg.attachments if a.status == "bound"])
+
+
 def summary(db: Session, w: WorkItem, *, batch: _ContinueBatch | None = None) -> dict[str, Any]:
     if batch is None:
         c = db.get(Conversation, w.conversation_id)
@@ -2394,6 +2415,7 @@ def find(db: Session, p: Principal, *, query: str | None = None, status: str | N
             for w, row in zip(visible_rows, items):
                 if row["phase"]["code"] == "running":
                     row["excerpt"] = _excerpt(db, w, row["phase"])
+    add_latest_deliveries(db, [row for row in items if row.get("parallel_group_id") or row.get("dispatch")])
     if p.kind == "user":
         _attach_wake_receipts(db, items)
     out: dict[str, Any] = {"items": items, **paging}

@@ -69,6 +69,12 @@ function branchNote(w: WorkSummary, messages: Message[], readOnly: boolean): { s
   const record = code === "needs_answer"
     ? messages.filter(m => m.work?.work_item_id === w.work_item_id && m.work.kind === "question").pop()
     : w.status === "completed" || w.status === "failed" ? messages.find(m => m.id === w.latest_result_message_id) : undefined;
+  if (w.latest_delivery && w.latest_delivery.round > 1) {
+    const latest = w.latest_delivery;
+    return { state: phaseBadge(w, readOnly)[0], detail: [
+      tr("最新交付 · 第 {n} 轮", { n: latest.round }) + " #" + latest.seq, ...latest.filenames,
+    ].join(" · ") };
+  }
   const flagged = record?.risk_signals?.length || record?.work?.risk_signals?.length;
   return { state: phaseBadge(w, readOnly)[0], detail: record && !flagged ? brief(record.text) || null : null };
 }

@@ -61,6 +61,7 @@ interface Params {
   to: string;
   arch: boolean;
   adopted: boolean;
+  current: boolean;
 }
 
 function parseParams(qs: string): Params {
@@ -72,7 +73,8 @@ function parseParams(qs: string): Params {
     from: p.get("from") ?? "",
     to: p.get("to") ?? "",
     arch: p.get("arch") === "1",
-    adopted: p.get("adopted") === "1",
+    adopted: p.get("adopted") === "1" || p.get("current") === "1",
+    current: p.get("current") === "1",
   };
 }
 
@@ -84,7 +86,8 @@ function toQuery(p: Params): string {
   if (p.from) out.set("from", p.from);
   if (p.to) out.set("to", p.to);
   if (p.arch) out.set("arch", "1");
-  if (p.adopted) out.set("adopted", "1");
+  if (p.current) out.set("current", "1");
+  else if (p.adopted) out.set("adopted", "1");
   return out.toString();
 }
 
@@ -209,7 +212,8 @@ export default function SearchView({ query, conversations, readOnly = false }: {
     const previousCount = refresh ? cache.get(cacheKeyFor(key))?.items.length ?? 0 : 0;
     const sp = new URLSearchParams({ q: params.q, limit: String(Math.max(PAGE, Math.min(50, previousCount))) });
     if (params.c) sp.set("conversation_id", params.c);
-    if (params.adopted) sp.set("adopted_only", "true");
+    if (params.current) sp.set("current_only", "true");
+    else if (params.adopted) sp.set("adopted_only", "true");
     else if (params.types.length) sp.set("types", params.types.join(","));
     if (params.from) sp.set("date_from", localDay(params.from));
     if (params.to) sp.set("date_to", localDay(params.to, true));
@@ -433,7 +437,9 @@ export default function SearchView({ query, conversations, readOnly = false }: {
             title={tr("把焦点移到第一条结果（也可在搜索框中按 ↓），按 Enter 打开")}
           >{tr("跳到搜索结果")}</button>
           <button type="button" className={`chip adoption-toggle${params.adopted ? " active" : ""}`}
-            aria-pressed={params.adopted} onClick={() => set({ adopted: !params.adopted })}>{tr("采用记录")}</button>
+            aria-pressed={params.adopted} onClick={() => set({ adopted: !params.adopted, current: false })}>{tr("采用记录")}</button>
+          {params.adopted && <button type="button" className={`chip adoption-toggle${params.current ? " active" : ""}`}
+            aria-pressed={params.current} onClick={() => set({ current: !params.current })}>{tr("仅看当前生效")}</button>}
           <button type="button" className="btn small filters-toggle" aria-expanded={filtersOpen} aria-controls="search-filters" onClick={() => setFiltersOpen((v) => !v)}>
             {tr("筛选")}{activeFilters > 0 && <span className="filters-count">{activeFilters}</span>}
           </button>

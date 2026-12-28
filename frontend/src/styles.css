@@ -4562,6 +4562,8 @@ dialog.project-copy::backdrop { background: rgb(0 0 0 / 36%); }
 .grouped-deliveries details a { display: block; padding: 9px 12px; overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .search-row .adoption-toggle { padding: 0 10px; }
+  .search-row:has(.adoption-toggle + .adoption-toggle) { flex-wrap: wrap; }
+  .search-row:has(.adoption-toggle + .adoption-toggle) .search-box { flex-basis: 100%; }
   .conclusion-footer .link-btn, .conclusion-links a { min-height: 44px; }
 }
 

@@ -74,6 +74,17 @@ def test_agent_allocates_user_approved_pool_once(client,anon,shared):
     accepted=client.post(f'/api/work-items/{wid}/confirmation',headers=h,json={'result_message_id':result['result_message_id'],'evidence_token':view['evidence']})
     assert accepted.status_code==200,accepted.text
     assert accepted.json()['state']=='confirmed'
+    first = view['branches'][0]
+    assert first['latest_delivery']['round'] == 1
+    revision = dict(result_message_id=result['result_message_id'], evidence_token=view['evidence'],
+                    client_message_id='alias-revision', branch_id=first['work_item_id'], reason='更新分工')
+    for target in [rootid, wid]:
+        revised = client.post(f'/api/work-items/{target}/collaboration/revision', headers=h, json=revision)
+        assert revised.status_code == 200, revised.text
+        assert revised.json()['summary_work_item_id'] == wid
+        assert not revised.json()['can_confirm']
+    assert len([m for m in client.get(f'/api/conversations/{cid}/messages', headers=h).json()['items']
+                if (m['work'] or {}).get('kind') == 'follow_up']) == 2
 
 
 @pytest.mark.parametrize('withdraw',['access','cancel','lease'])

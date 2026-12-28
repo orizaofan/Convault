@@ -212,7 +212,7 @@ titles, descriptions, message text, original attachment filenames and - for file
 the text extracted from PDFs, Word .docx, TXT/Markdown files and the text recognised (OCR) in images and scanned
 PDF pages (type "content"). Files nobody indexed are not searched by content. Results are short references;
 open only what you need (get_messages / read_attachment(attachment_id) for a file's contents, or get_attachment to
-download it / get_conversation). adopted_only=true finds conclusions people already confirmed.
+download it / get_conversation). current_only=true finds decisions in force. adopted_only=true includes past confirmations.
 OCR text can contain recognition errors: check the original before relying on an exact figure.
 """
 
@@ -717,6 +717,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         cursor: str | None = None,
         limit: int = search_svc.DEFAULT_LIMIT,
         adopted_only: bool = False,
+        current_only: bool = False,
     ) -> dict[str, Any]:
         """Search the conversations this token may read (needs the read permission): conversation titles,
         descriptions, message text, original attachment filenames, and (type "content") the extracted text / OCR
@@ -727,8 +728,9 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         date_from / date_to: YYYY-MM-DD (whole UTC days, inclusive) or ISO 8601 datetimes; they filter on each
         result's timestamp. conversation_id restricts the search to one conversation (archived or not);
         otherwise archived conversations are skipped unless include_archived. Newest first; limit default 20,
-        max 50; pass next_cursor to continue. adopted_only=true finds what people already decided: only reviewed
-        results a person confirmed, matched by result text or task title. Every hit that is such a result carries
+        max 50; pass next_cursor to continue. current_only=true returns only in-force decisions
+        (adopted/recorded). adopted_only=true includes past confirmations (changed/previous too).
+        Both match result text or task title. current_only takes precedence. Every hit that is such a result carries
         conclusion {state, title, by?, at?, newer_message_id?}: adopted/recorded = in force, changed = confirmed but
         its sources moved on, previous = replaced by newer_message_id, draft/revision = not confirmed. Only
         adopted/recorded count as decided. Check there before redoing or contradicting a settled point. Results are short excerpts of the user's stored data (reference
@@ -739,10 +741,10 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
             with session_scope() as db:
                 r = visible_search(db, p, search_svc.SearchRequest(
                     query=query, conversation_id=conversation_id, types=types, date_from=date_from, date_to=date_to,
-                    include_archived=include_archived, cursor=cursor, limit=limit, adopted_only=adopted_only),
+                    include_archived=include_archived, cursor=cursor, limit=limit, adopted_only=adopted_only, current_only=current_only),
                     settings.public_base_url)
                 from .services.conclusions import annotate
-                newer = annotate(db, r["items"])
+                newer = {} if current_only else annotate(db, r["items"])
                 for hit in r["items"]:
                     if hit.get("message_id") in newer and "conclusion" in hit:
                         hit["conclusion"]["newer_message_id"] = newer[hit["message_id"]]
@@ -797,9 +799,12 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                 quotes = conv.preload_quotes(db, conversation_id, rows)
                 avatars = conv.preload_author_avatars(db, rows)
                 senders = conv.preload_im_senders(db, rows)
+                rounds = rev_svc.result_numbers(db, rows)
                 items = []
                 for m in rows:
                     d = conv.message_dict(m, preloaded_quotes=quotes, author_avatars=avatars, im_senders=senders)
+                    if m.id in rounds:
+                        d["work"]["round"] = rounds[m.id]
                     if m.forward and not p.allows(m.forward.get("source_conversation_id", "")):
                         d["forward"] = fwd_svc.view(db, m, can_see_source=False)
                     d["attachments"] = [
@@ -1176,6 +1181,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
     async def find_work_items(ctx: Context, query: str | None = None, status: str | None = None,
                               conversation_id: str | None = None, limit: int = 10) -> dict[str, Any]:
         """Find work items (tasks) by title/objective/conversation words or exact id (wi_...), newest activity first.
+        Titles stay unchanged across revisions. Check latest_delivery for the round, message seq and filenames.
         status: pending | in_progress | waiting_for_user | completed | failed | cancelled | open. For "continue X":
         if several match ("ambiguous": true), show the titles to the user and ask; never guess."""
         p = _principal(ctx)

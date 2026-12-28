@@ -215,6 +215,12 @@ def sync_conversation(
     new_messages = [_serialize_message(db, p, m, quotes, avatars, senders) for m in new_rows]
     edited_messages = [_serialize_message(db, p, m, quotes, avatars, senders) for m in edited_rows]
 
+    from .revisions import result_numbers
+    rounds = result_numbers(db, rows)
+    for item in new_messages + edited_messages:
+        if item["id"] in rounds:
+            item["work"]["round"] = rounds[item["id"]]
+
     # Current active message seqs so client can prune deleted messages accurately.
     active_seqs = list(
         db.scalars(

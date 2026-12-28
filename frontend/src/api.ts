@@ -589,6 +589,7 @@ export interface WorkSummary {
   created_at: string;
   updated_at: string;
   next_step: string | null;
+  latest_delivery?: { round: number; seq: number; filenames: string[] };
   latest_result_message_id: string | null; // distinguish successive delivered rounds
   outstanding_inputs: number; // inputs no result has taken into account yet
   requirements?: { capabilities: string[]; memory_mb?: number; disk_mb?: number } | null;

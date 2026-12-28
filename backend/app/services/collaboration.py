@@ -91,6 +91,7 @@ def describe(db, w, p=None):
     stuck = find_stuck(db, [*cfg['branch_ids'], final.id])
     branches = [work.summary(db, branch) for bid in cfg['branch_ids']
                 if (branch := db.get(WorkItem, bid)) and branch.conversation_id == w.conversation_id]
+    work.add_latest_deliveries(db, branches)
     return {
         'allow_rework': cfg.get('allow_rework'), 'rework': cfg.get('rework'),
         **({'changes': changes, 'revision_request': _revision_request(db, final)} if p and p.kind == 'user' else {}),
@@ -180,14 +181,16 @@ def wake_ready_dependents(db, source):
 
 
 def _locked_synthesis(db, wid):
-    item = work._item(db, None, wid, lock=True)
-    result_id = (item.collaboration or {}).get("result_id")
-    if result_id:
-        final = work._item(db, None, result_id, lock=True)
-        if final.conversation_id != item.conversation_id or not final.collaboration:
-            raise Invalid("汇总任务不可用 / Synthesis task unavailable")
-        return final
-    return item
+    # Planning publishes a one-way alias. Lock only the canonical target, not
+    # two tasks in a different order from concurrent source updates.
+    alias = db.execute(select(WorkItem.conversation_id, WorkItem.collaboration['result_id'].astext)
+                       .where(WorkItem.id == wid)).one_or_none()
+    target = alias[1] if alias and alias[1] else wid
+    final = work._item(db, None, target, lock=True)
+    if (not alias or final.conversation_id != alias[0] or (target != wid and not final.collaboration)
+            or (final.collaboration or {}).get('result_id')):
+        raise Invalid("汇总任务不可用 / Synthesis task unavailable")
+    return final
 
 
 def confirm(settings, p, wid, *, result_message_id, evidence_token):
@@ -281,12 +284,13 @@ def request_revision(settings, p, wid, *, client_message_id, result_message_id, 
     if not reason.strip():
         raise Invalid('请说明修改原因 / A revision reason is required')
     with session_scope() as db:
-        receipt = reserve_web_write(db, client_message_id, 'revise_delivery', dict(
-            task=wid, result=result_message_id, evidence=evidence_token, branch=branch_id, reason=reason, user=p.user_id))
-        final = work._item(db, None, wid, lock=True)
+        final = _locked_synthesis(db, wid)
+        wid = final.id
         cfg = final.collaboration or {}
         if not cfg or cfg.get('planning') or not p.allows(final.conversation_id):
             raise Invalid('汇总任务不可用 / Synthesis task unavailable')
+        receipt = reserve_web_write(db, client_message_id, 'revise_delivery', dict(
+            task=wid, result=result_message_id, evidence=evidence_token, branch=branch_id, reason=reason, user=p.user_id))
         if receipt.result_id:
             return describe(db, final, p)
         branch = None

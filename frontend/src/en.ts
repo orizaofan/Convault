@@ -227,6 +227,8 @@ export const EN: Record<string, Entry> = {
   "已采用": "Adopted",
   "曾采用": "Previously adopted",
   "采用记录": "Adoptions",
+  "仅看当前生效": "In force only",
+  "最新交付 · 第 {n} 轮": "Latest delivery · Round {n}",
   "有变更，待核对": "Changed · review needed",
   "曾采用，已有新版": "Previously adopted · newer version",
   "原版由 {name} 于 {time} 采用": "Original adopted by {name} · {time}",

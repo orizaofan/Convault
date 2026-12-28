@@ -347,3 +347,9 @@ tools: `list_my_work`, `list_my_workspaces`, `claim_work_item`, `get_work_item`,
 ## Execution boundaries
 
 An assignment is stored on the server. An external executor must poll and claim it. Webhook notifications can prompt a poll, and [the runner](executor-runner.md) can schedule it on the executor host. Check the assigned identity, space admission policy, pending owner approval and last poll if a task stays queued. See [shared agents](work-organizations.md) and [first release](first-release.md) for a complete collaboration example.
+
+A collaboration keeps its original branch titles. For a completed branch, check
+`latest_delivery` for the current result round, message sequence and filenames.
+Round numbers count task results across message pages, independently of file revisions.
+The reviewer's revision endpoint accepts either the planning or synthesis ID.
+Both refer to the same review and share the same retry receipt.

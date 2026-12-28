@@ -350,9 +350,10 @@ def list_messages(
     items = [conv.message_dict(m, preloaded_quotes=quotes, author_avatars=avatars, im_senders=im_senders,
                                collection_sources=p.kind == "user",
                                include_correction=p.is_personal_user) for m in rows]
-    for d, m in zip(items, rows):  # 第 n 轮 on task results (computed, nothing stored)
-        if d["work"] and d["work"]["kind"] == "result":
-            d["work"]["round"] = (rev_svc.result_round(db, m) or {}).get("number")
+    rounds = rev_svc.result_numbers(db, rows)
+    for d, m in zip(items, rows):
+        if m.id in rounds:
+            d["work"]["round"] = rounds[m.id]
         if p.kind == "token" and m.forward and not p.allows(m.forward.get("source_conversation_id", "")):
             from ..services import forwards as fwd_svc
 
@@ -509,6 +510,10 @@ def list_pins(conversation_id: str, p: Principal = Depends(require_reader), db: 
     rows = conv.pinned_messages(db, conversation_id)
     items = [conv.message_dict(m, collection_sources=p.kind == "user",
                                include_correction=p.is_personal_user) for m in rows]
+    rounds = rev_svc.result_numbers(db, rows)
+    for d, m in zip(items, rows):
+        if m.id in rounds:
+            d["work"]["round"] = rounds[m.id]
     if p.kind == "token":
         from ..services import forwards as fwd_svc
 
@@ -680,6 +685,7 @@ def search(
     date_to: str | None = Query(None, max_length=40),
     include_archived: bool = False,
     adopted_only: bool = False,
+    current_only: bool = False,
     cursor: str | None = Query(None, max_length=500),
     limit: int = Query(search_svc.DEFAULT_LIMIT, ge=1, le=search_svc.MAX_LIMIT),
     p: Principal = Depends(require_reader),
@@ -688,14 +694,14 @@ def search(
     """Titles, descriptions, message text, attachment filenames and indexed file contents the caller may
     read (docs/search.md)."""
     req = search_svc.SearchRequest(
-        query=q, conversation_id=conversation_id or None, adopted_only=adopted_only,
+        query=q, conversation_id=conversation_id or None, adopted_only=adopted_only, current_only=current_only,
         types=[t for t in (types or "").split(",") if t] or None,
         date_from=date_from, date_to=date_to, include_archived=include_archived, cursor=cursor, limit=limit,
     )
-    if adopted_only and p.kind != "user":
+    if (adopted_only or current_only) and p.kind != "user":
         raise HTTPException(403, "Adoption history requires a workspace member")
     r = visible_search(db, p, req, settings_of(request).public_base_url)
-    if p.kind == "user":
+    if p.kind == "user" and not current_only:
         from ..services.conclusions import annotate
         annotate(db, r["items"])
     for item in r["items"]:

@@ -133,13 +133,25 @@ def test_adoption_pages_preserve_order_and_pending_changes(client, anon):
         if i == 0:
             client.post(path+'/collaboration/revision',json=dict(**key,client_message_id='next-round',reason='更新排期')).raise_for_status()
     params = dict(q='release', adopted_only=True, limit=1)
+    current = dict(q='release', current_only=True, limit=1)
+    exact = client.get('/api/search', params=current).json()
+    assert [r['message_id'] for r in exact['items']] == [mids[1]] and not exact['has_more']
+    seq = exact['items'][0]['message_seq']
+    only = tool(anon, ts[2], 'get_messages', conversation_id=cid, after_seq=seq-1, limit=1)['items']
+    assert only[0]['id'] == mids[1] and only[0]['work']['round'] == 2
+    tasks = tool(anon, ts[2], 'find_work_items', conversation_id=cid)['items']
+    branch = next(t for t in tasks if t['work_item_id'] == b['work_item_id'])
+    assert branch['latest_delivery']['round'] == 1
+    assert tool(anon, ts[2], 'search_content', query='release', current_only=True)['count'] == 1
     first = client.get('/api/search',params=params).json()
     assert first['items'][0]['message_id'] == mids[1] and first['has_more']
+    assert client.get('/api/search',params={**current,'cursor':first['next_cursor']}).status_code == 400
     second = client.get('/api/search',params={**params,'cursor':first['next_cursor']}).json()
     assert second['items'][0]['message_id'] == mids[0] and not second['has_more']
     assert client.get('/api/search',params=dict(q='release',types='message',cursor=first['next_cursor'])).status_code == 400
     client.post(path+'/inputs',json={'kind':'follow_up','text':'补充要求'}).raise_for_status()
     assert search(client,'release',adopted_only=True)[0]['conclusion']['state'] == 'changed'
+    assert not search(client, 'release', current_only=True)
     count, sections = inbox(client)
     assert count == 1 and len(sections['additions']) == 1 and not sections['reviews']
 

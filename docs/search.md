@@ -178,3 +178,8 @@ median of 5 warm runs:
 The worst case grows roughly linearly with stored message text (≈ 1.8 ms per 1,000 messages of this
 size here), so the 5 s limit would be reached for a rare 1–2 character term at a few million
 messages; longer terms, a type filter or a conversation scope avoid it. These historical measurements cover a synthetic dataset and do not establish capacity under concurrent load.
+
+Select **In force only** within Adoptions or pass `current_only=true` to MCP
+`search_content` or signed-in Web search. This matches the result text or task title and
+returns only `adopted` and `recorded` results. It takes precedence over `adopted_only`,
+which still includes changed and superseded decisions. Start a new cursor when switching modes.

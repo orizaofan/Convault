@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from .. import clock
@@ -132,14 +132,28 @@ def link(db: Session, attachment_id: str, base_id: str | None, note: str | None)
     return {"linked": True, "group_id": group}
 
 
+def result_numbers(db: Session, messages: list[Message]) -> dict[str, int]:
+    """Rank all deliveries of affected tasks before restricting to the requested page."""
+    targets = {m.id: m.work_item_id for m in messages
+               if m.work_item_id and (m.work or {}).get("kind") == "result"}
+    if not targets:
+        return {}
+    numbered = select(Message.id, func.row_number().over(
+        partition_by=Message.work_item_id, order_by=Message.seq).label("number")
+    ).where(Message.work_item_id.in_(set(targets.values())),
+            Message.work["kind"].astext == "result").subquery()
+    return dict(db.execute(select(numbered).where(numbered.c.id.in_(targets.keys()))).all())
+
+
 def result_round(db: Session, m: Message | None) -> dict[str, Any] | None:
     """The task round a result message is (第 n 轮: its position among the work item's results) and the
     deliverables submitted with it. Rounds group files; they say nothing about file revisions."""
     if m is None or not m.work_item_id or (m.work or {}).get("kind") != "result":
         return None
-    seqs = list(db.scalars(select(Message.seq).where(Message.work_item_id == m.work_item_id,
-                                                      Message.work["kind"].astext == "result").order_by(Message.seq)))
-    return {"number": seqs.index(m.seq) + 1, "work_item_id": m.work_item_id, "message_id": m.id, "seq": m.seq,
+    number = result_numbers(db, [m]).get(m.id)
+    if number is None:
+        return None
+    return {"number": number, "work_item_id": m.work_item_id, "message_id": m.id, "seq": m.seq,
             "files": [{"attachment_id": a.id, "original_name": a.original_name, "preview": preview_kind(a)}
                       for a in m.attachments]}
 

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from time import monotonic
 import json
 import re
 from collections.abc import Collection
@@ -133,11 +134,14 @@ class SearchRequest:
     cursor: str | None = None
     limit: int = DEFAULT_LIMIT
     adopted_only: bool = False
+    current_only: bool = False
 
 
 def _digest(terms: list[str], r: SearchRequest, types: list[str], lo, hi) -> str:  # noqa: ANN001
     fields = [[_fold(t) for t in terms], r.conversation_id, types, iso(lo), iso(hi), bool(r.include_archived)]
-    if r.adopted_only:
+    if r.current_only:
+        fields.append("current")
+    elif r.adopted_only:
         fields.append('adopted')
     key = json.dumps(fields, ensure_ascii=False)
     return hashlib.sha256(key.encode()).hexdigest()[:16]
@@ -215,7 +219,7 @@ def search(db: Session, r: SearchRequest, *, only_ids: Collection[str] | None, b
     unknown = set(r.types or ()) - set(TYPES)
     if unknown:
         raise Invalid(f"unknown result type(s): {', '.join(sorted(unknown))} (use {', '.join(TYPES)})")
-    if r.adopted_only:
+    if r.adopted_only or r.current_only:
         types = ['message']
     limit = max(1, min(int(r.limit or DEFAULT_LIMIT), MAX_LIMIT))
     lo, hi = parse_time(r.date_from, end=False), parse_time(r.date_to, end=True)
@@ -286,7 +290,7 @@ def search(db: Session, r: SearchRequest, *, only_ids: Collection[str] | None, b
                         ts.label("ts"), *_excerpt_cols(Message.text, Message.text_fold, terms, width))
                  .join(Conversation, Conversation.id == Message.conversation_id)
                  .where(*conv_conds, *window(ts, Message.id, rank)))
-            if r.adopted_only:
+            if r.adopted_only or r.current_only:
                 recorded = func.jsonb_build_array(func.jsonb_build_object('result_message_id', Message.id))
                 q = q.join(WorkItem, (WorkItem.id == Message.work_item_id) &
                            (WorkItem.conversation_id == Message.conversation_id)).where(
@@ -295,15 +299,37 @@ def search(db: Session, r: SearchRequest, *, only_ids: Collection[str] | None, b
                     or_(and_(*matches(Message.text_fold)), and_(*matches(func.cv_fold(WorkItem.title)))))
             else:
                 q = q.where(*matches(Message.text_fold))
-            q = q.order_by(ts.desc(), Message.id.desc()).limit(limit + 1)
-            for row in db.execute(q):
-                ex, before, after = _excerpt(row.ex, row.ex_start, row.ex_len)
-                rows.append((row.ts, rank, row.id, {
-                    "type": "message", "conversation_id": row.conversation_id, "conversation_title": row.title,
-                    "conversation_archived": row.archived_at is not None,
-                    "message_id": row.id, "message_seq": row.seq,
-                    "excerpt": ex, "truncated_before": before, "truncated_after": after,
-                    "web_url": conversation_url(base_url, row.conversation_id) + f"/m/{row.seq}"}))
+            q = q.order_by(ts.desc(), Message.id.desc())
+            if r.current_only:
+                # A changed approval can sort before an entire page of valid results.
+                # Stream candidates and check live dependencies before counting hits.
+                q = q.where(WorkItem.latest_result_message_id == Message.id,
+                            WorkItem.status == "completed").execution_options(yield_per=64)
+            else:
+                q = q.limit(limit + 1)
+            deadline = monotonic() + STATEMENT_TIMEOUT_MS / 1000
+            with db.execute(q) as stream:
+                for batch in stream.partitions(64):
+                    hits = []
+                    for row in batch:
+                        ex, before, after = _excerpt(row.ex, row.ex_start, row.ex_len)
+                        hits.append({
+                            "type": "message", "conversation_id": row.conversation_id, "conversation_title": row.title,
+                            "conversation_archived": row.archived_at is not None,
+                            "message_id": row.id, "message_seq": row.seq,
+                            "excerpt": ex, "truncated_before": before, "truncated_after": after,
+                            "web_url": conversation_url(base_url, row.conversation_id) + f"/m/{row.seq}"})
+                    if r.current_only:
+                        from .conclusions import annotate
+                        if monotonic() > deadline:
+                            raise SearchTimeout("生效记录搜索超时，请缩小范围 / In-force search timed out; narrow the scope")
+                        annotate(db, hits)
+                    for row, hit in zip(batch, hits):
+                        if r.current_only and hit.get("conclusion", {}).get("state") not in ("adopted", "recorded"):
+                            continue
+                        rows.append((row.ts, rank, row.id, hit))
+                    if r.current_only and len(rows) > limit:
+                        break
         if "attachment" in types:
             ts, rank = Message.created_at, RANK["attachment"]
             q = (select(Attachment.id, Attachment.original_name, Attachment.size_bytes, Attachment.conversation_id,

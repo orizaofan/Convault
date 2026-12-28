@@ -115,6 +115,11 @@ export default function CollaborationStatus({ item, summaryLinkShown, suspended,
       <button className="link-btn" onClick={() => onOpen?.(b.work_item_id)}>{b.title}</button>
       <span className="muted small">{b.executor?.name}</span>
       {renderPhase(b)}
+      {b.latest_delivery && <button type="button" className="link-btn small branch-delivery"
+        onClick={() => onLocate(b.latest_delivery!.seq)}>
+        {tr('最新交付 · 第 {n} 轮', { n: b.latest_delivery.round })} #{b.latest_delivery.seq}
+        {b.latest_delivery.filenames.length > 0 && ' · ' + b.latest_delivery.filenames.join(' · ')}
+      </button>}
       {view.omissions.some(o => o.work_item_id === b.work_item_id) && <span className="muted small">{tr('本次汇总未采用')}</span>}
     </div>)}</div>
     {view.omissions.map(o => <p className="muted small" key={o.work_item_id}>{tr('未采用原因：{reason}', { reason: o.reason })}</p>)}
