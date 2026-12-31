@@ -214,7 +214,13 @@ def test_uvicorn_access_uses_template_and_generated_id(app, client, caplog):
                     "1.1", 200)
         return {}
 
-    with caplog.at_level(logging.INFO, logger=logger.name), patch.object(logger, "propagate", True):
+    # Uvicorn may have configured both this logger and its parent before this test.
+    # Capture here once, without forwarding the same record to another pytest handler.
+    with (
+        caplog.at_level(logging.INFO, logger=logger.name),
+        patch.object(logger, "handlers", [caplog.handler]),
+        patch.object(logger, "propagate", False),
+    ):
         res = client.get("/api/test-log/" + SECRET)
     line, = [r.getMessage() for r in caplog.records if r.name == logger.name]
     assert res.headers["X-Request-ID"] in line
