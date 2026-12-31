@@ -27,6 +27,7 @@ import LangSwitch from "./LangSwitch";
 import GoogleAuthButton, { useGoogleAuthNotice } from "./GoogleAuthButton";
 import UserAvatar, { prepareAvatarUploadBlob } from "./UserAvatar";
 import AppearanceSettings from "../characters/AppearanceSettings";
+import { ChangeLook } from "../characters/AgentChoice";
 import BreakableName from "./BreakableName";
 import LocalCacheManager from "./LocalCacheManager";
 import LoginSessions from "./LoginSessions";
@@ -451,7 +452,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
   const [selected, setSelected] = useState<Set<string>>(new Set(convPreselect ? [convPreselect] : []));
   // New tokens reach every conversation not marked 私密 unless "only selected" is chosen.
   const [broad, setBroad] = useState((!convPreselect || presetParam === "executor") && !getActiveSpaceId());
-  const [created, setCreated] = useState<{ id?: string; token: string; name: string } | null>(null);
+  const [created, setCreated] = useState<{ id: string; token: string; name: string } | null>(null);
   const [replacing, setReplacing] = useState<ApiToken | null>(null);
   // `base`: what the editor started from; the server applies only this editor's changes to it.
   const [editing, setEditing] = useState<{ id: string; ids: Set<string>; base: string[] } | null>(null);
@@ -537,7 +538,7 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
     if (!(await ensureBotRiskAcknowledged())) return;
     setError("");
     try {
-      const r = await api<{ id?: string; token: string; name: string }>("POST", "/api/tokens", {
+      const r = await api<{ id: string; token: string; name: string }>("POST", "/api/tokens", {
         name: name.trim(),
         expires_in_days: days,
         ...(!sharedSpace ? {
@@ -922,7 +923,8 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
         </button>
         {open && (
         <div className="token-detail" id={`token-${t.id}`}>
-        {t.active && created?.id !== t.id && <BotCheck token={t} refresh={load} loading={tokens.loading} />}
+        {t.active && <ChangeLook agent={t} />}
+        {t.active && created?.id !== t.id && <BotCheck config={config} token={t} refresh={load} loading={tokens.loading} />}
         <dl className="token-facts token-options">
           <dt>{tr("能做什么")}</dt>
           <dd>
@@ -1277,9 +1279,9 @@ function Tokens({ config, preselect }: { config: AppConfig | null; preselect?: s
       {sharedSpace && <details className="muted small shared-note"><summary>{tr("旧令牌和旧邀请怎么处理")}</summary><p>{tr(SHARED_UPGRADE_NOTE)}</p></details>}
       {created && <div className="notice">
         <strong>{tr("新令牌「{name}」（仅显示一次，请立即保存）：", { name: created.name })}</strong>
-        <BotConnect key={created.id} secret={created.token} endpoint={config?.mcp_url || "/mcp"} />
+        <BotConnect key={created.id} id={created.id} secret={created.token} config={config} />
         {items?.filter(t => t.id === created.id).map(t =>
-          <BotCheck key={t.id} token={t} loading={tokens.loading} refresh={load} expanded />)}
+          <BotCheck config={config} key={t.id} token={t} loading={tokens.loading} refresh={load} expanded />)}
         {convPreselect && <a className="btn small" href={spaceHash(`#/c/${convPreselect}`)}>{tr("返回刚才的会话")}</a>}
         {replacing && <div className="small">{tr("确认智能体已换用新令牌并能正常工作后，再在下面吊销旧令牌「{name}」。", { name: replacing.name })}</div>}
         <button className="btn small" onClick={() => setCreated(null)}>{tr("已保存，隐藏密钥")}</button>

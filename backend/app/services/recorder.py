@@ -304,7 +304,7 @@ def _delivery_receipt(notified: list[dict[str, Any]] | None) -> dict[str, Any]:
     return {"notified": notified, **({"delivery_note": " ".join(notes)} if notes else {})}
 
 
-def bind_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: list[str]) -> tuple[list[str], list[UploadSession]]:
+def bind_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: list[str], *, run_id: str | None = None) -> tuple[list[str], list[UploadSession]]:
     """The staged attachments of this token's ready uploads into `conversation_id` (sessions locked)."""
     if not upload_ids:
         return [], []
@@ -319,6 +319,8 @@ def bind_uploads(db: Session, tok: ApiToken, conversation_id: str, upload_ids: l
             raise Invalid(f"upload {uid} not found. " + NOT_SAVED)
         if s.conversation_id != conversation_id:
             raise Invalid(f"upload {uid} belongs to another conversation. " + NOT_SAVED)
+        if s.work_run_id and s.work_run_id != run_id:
+            raise Invalid("TASK_SCOPE: this file belongs to another attempt. " + NOT_SAVED)
         if s.status == "attached":
             raise Invalid(f"upload {uid} is already attached to a message in this conversation, so its file is stored. "
                           "Do not upload it again; retry without this upload_id. " + NOT_SAVED)
@@ -377,6 +379,40 @@ def token_sender(tok: ApiToken, label: str | None) -> dict[str, Any]:
     }
 
 
+def message_receipt(db: Session, settings: Settings, tok: ApiToken, m: Message, text: str,
+                    notified: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep notifications and outbound notices identical for ordinary notes and task replies."""
+    from ..db import get_current_tenant
+    from . import risk_signals as risk_svc
+
+    ctx = get_current_tenant()
+    out_signals = risk_svc.scan_risk_signals(
+        risk_svc.RiskScanInput(
+            direction="outbound",
+            texts=(text,),
+            attachments=tuple(
+                risk_svc.AttachmentMeta(
+                    id=a.id,
+                    filename=a.original_name,
+                    mime=a.detected_mime or a.reported_mime,
+                    source_kind=a.source_kind,
+                    size_bytes=a.size_bytes,
+                )
+                for a in m.attachments
+            ),
+            in_shared_space=bool(ctx and ctx.is_space),
+        ),
+        custom_file=settings.risk_rules_file,
+    )
+    from .attention import reply_receipt
+    notified += reply_receipt(db, m, tok.id)
+    if notified:  # kept so that a retry after a lost response returns the same receipt
+        m.provider_metadata = {**(m.provider_metadata or {}), "notified": notified}
+    if out_signals:
+        m.provider_metadata = {**(m.provider_metadata or {}), "risk_signals": out_signals}
+    return _message_result(settings, m, replayed=False, safety_warnings=out_signals or None)
+
+
 def append_message(settings: Settings, token_id: str, *, conversation_id: str, text: str,
                    upload_ids: list[str] | None, author_label: str | None, idempotency_key: str,
                    original_source: dict[str, Any] | None = None, mention_token_ids: list[str] | None = None,
@@ -426,6 +462,8 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
         if CAPABILITY_RE.search(text):
             raise Invalid("the text contains an upload capability (cvu_…), which is a secret: remove it. " + NOT_SAVED)
         _scoped_conversation(db, tok, conversation_id)
+        from .agent_access import recorder_run
+        recorder_run(db, _token_principal(db, tok), conversation_id)
         check_message_rate(db, settings, tok)
         attachment_ids, sessions = bind_uploads(db, tok, conversation_id, upload_ids)
         sender = token_sender(tok, label)
@@ -442,36 +480,8 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
                                      max_attachments=settings.max_attachments_per_message)
         for s in sessions:
             s.status = "attached"
-        from ..db import get_current_tenant
-        from . import risk_signals as risk_svc
-
-        ctx = get_current_tenant()
-        out_signals = risk_svc.scan_risk_signals(
-            risk_svc.RiskScanInput(
-                direction="outbound",
-                texts=(text,),
-                attachments=tuple(
-                    risk_svc.AttachmentMeta(
-                        id=a.id,
-                        filename=a.original_name,
-                        mime=a.detected_mime or a.reported_mime,
-                        source_kind=a.source_kind,
-                        size_bytes=a.size_bytes,
-                    )
-                    for a in m.attachments
-                ),
-                in_shared_space=bool(ctx and ctx.is_space),
-            ),
-            custom_file=settings.risk_rules_file,
-        )
-        from .attention import reply_receipt
-        notified += reply_receipt(db, m, tok.id)
-        if notified:  # kept so that a retry after a lost response returns the same receipt
-            m.provider_metadata = {**(m.provider_metadata or {}), "notified": notified}
-        if out_signals:
-            m.provider_metadata = {**(m.provider_metadata or {}), "risk_signals": out_signals}
         _remember(db, tok, key, "append_message", digest, m.id)
-        return _message_result(settings, m, replayed=False, safety_warnings=out_signals or None)
+        return message_receipt(db, settings, tok, m, text, notified)
 
     return _idempotent(write, replay)
 
@@ -483,15 +493,23 @@ def append_message(settings: Settings, token_id: str, *, conversation_id: str, t
 
 
 def _token_principal(db: Session, tok: ApiToken) -> Principal:
-    return Principal(kind="token", token_id=tok.id, token_expires_at=tok.expires_at,
+    from ..db import get_current_tenant
+    return Principal(kind="token", token_id=tok.id, space_id=get_current_tenant().space_id, token_expires_at=tok.expires_at,
                      permissions=frozenset(token_permissions(db, tok)), token_name=tok.name)
 
 
-def begin_upload(settings: Settings, token_id: str, *, conversation_id: str, filename: str, size_bytes: int,
-                 sha256: str | None, mime_type: str | None, idempotency_key: str) -> dict[str, Any]:
+def begin_upload(settings: Settings, token_id: str, *, conversation_id: str | None, filename: str, size_bytes: int,
+                 sha256: str | None, mime_type: str | None, idempotency_key: str,
+                 run_id: str | None = None, lease_token: str | None = None) -> dict[str, Any]:
     key = _check_key(idempotency_key)
     sha = (sha256 or "").strip().lower() or None
-    digest = _digest("begin_upload", {"conversation_id": conversation_id, "filename": filename,
+    if run_id is not None:
+        if conversation_id is not None or not lease_token:
+            raise Invalid("Use run_id with lease_token only. Omit conversation_id.")
+    elif not conversation_id or lease_token is not None:
+        raise Invalid("Specify conversation_id or run_id with lease_token.")
+    target = {"run_id": run_id} if run_id is not None else {"conversation_id": conversation_id}
+    digest = _digest("begin_upload", {**target, "filename": filename,
                                       "size_bytes": size_bytes, "sha256": sha, "mime_type": mime_type})
 
     def existing(db: Session, tok: ApiToken, uid: str) -> dict[str, Any]:
@@ -500,6 +518,9 @@ def begin_upload(settings: Settings, token_id: str, *, conversation_id: str, fil
             raise NotFound(f"upload {uid} not found")
         _scoped_conversation(db, tok, s.conversation_id)
         a = db.get(Attachment, s.attachment_id) if s.attachment_id else None
+        if run_id is not None:
+            from .work import _reading_run
+            _reading_run(db, _token_principal(db, tok), run_id, lease_token)
         # A lost response lost its capability too: a replay issues a fresh one (the old one stops).
         return up_svc.with_capability(settings, db, s, {**up_svc.session_dict(settings, s, a), "replayed": True})
 
@@ -515,12 +536,19 @@ def begin_upload(settings: Settings, token_id: str, *, conversation_id: str, fil
         uid = _replay(db, tok, key, "begin_upload", digest)
         if uid is not None:
             return existing(db, tok, uid)
-        _scoped_conversation(db, tok, conversation_id)
+        principal = _token_principal(db, tok)
+        if run_id is not None:
+            from .work import _reading_run
+            _, item = _reading_run(db, principal, run_id, lease_token)
+            cid = item.conversation_id
+        else:
+            cid = conversation_id
+        _scoped_conversation(db, tok, cid)
         started = _count_since(db, UploadSession.created_at, UploadSession.token_id, tok.id, 3600)
         if started >= settings.recorder_max_uploads_per_hour:
             raise TooBusy(f"upload rate limit: {started} uploads started in the last hour "
                           f"(limit {settings.recorder_max_uploads_per_hour})")
-        s = up_svc.create_session(db, settings, _token_principal(db, tok), conversation_id=conversation_id,
+        s = up_svc.create_session(db, settings, principal, conversation_id=cid, run_id=run_id,
                                   filename=filename, size_bytes=size_bytes, sha256=sha, mime_type=mime_type)
         _remember(db, tok, key, "begin_upload", digest, s.id)
         return {**up_svc.with_capability(settings, db, s, up_svc.session_dict(settings, s)), "replayed": False}
@@ -533,8 +561,8 @@ TEXT_FILE_EXTENSIONS = ("md", "markdown", "txt", "csv", "tsv", "json", "html", "
 MAX_TEXT_FILE_BYTES = 512 * 1024
 
 
-def store_text_file(settings: Settings, store: BlobStore, token_id: str, *, conversation_id: str, filename: str,
-                    text: str, idempotency_key: str) -> dict[str, Any]:
+def store_text_file(settings: Settings, store: BlobStore, token_id: str, *, conversation_id: str | None, filename: str,
+                    text: str, idempotency_key: str, run_id: str | None = None, lease_token: str | None = None) -> dict[str, Any]:
     """A text file passed inside the call, through the ordinary upload session (same limits, checks and
     cleanup). Every step can be repeated, so a retry with the same key continues where it stopped."""
     name = (filename or "").strip()
@@ -552,7 +580,8 @@ def store_text_file(settings: Settings, store: BlobStore, token_id: str, *, conv
         raise Invalid(f"text is {len(raw)} bytes; at most {MAX_TEXT_FILE_BYTES} fit in one call. Use "
                       "begin_attachment_upload. " + NOT_SAVED)
     s = begin_upload(settings, token_id, conversation_id=conversation_id, filename=name, size_bytes=len(raw),
-                     sha256=hashlib.sha256(raw).hexdigest(), mime_type=None, idempotency_key=idempotency_key)
+                     sha256=hashlib.sha256(raw).hexdigest(), mime_type=None, idempotency_key=idempotency_key,
+                     run_id=run_id, lease_token=lease_token)
     with session_scope() as db:
         p = _token_principal(db, writer_token(db, token_id, UPLOAD_ATTACHMENTS))
     uid, offset = s["upload_id"], s["received_bytes"]

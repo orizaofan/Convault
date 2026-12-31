@@ -280,7 +280,8 @@ export default function Steward() {
       </header>
       <section className="steward-card" aria-label={tr("状态")}>
         <div className="steward-identity">
-          <StewardAvatar />
+          <StewardAvatar state={!s.executor || s.paused ? "idle" : !s.executor.active ? "alert"
+            : running(s) ? "scan" : s.open_proposals > 0 ? "doubt" : pending(s) ? "eclipse" : "idle"} />
           <div className="row" style={{ flexWrap: "wrap", gap: 8 }}>
             {s.executor ? (
               <div className="steward-holder">

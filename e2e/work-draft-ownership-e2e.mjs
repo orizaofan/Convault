@@ -27,7 +27,7 @@ async function addMaterial(page, seq) {
 
 async function write(page, title) {
   const form = page.locator('.work-create');
-  await form.locator('input').first().fill(title);
+  await form.getByLabel('任务名称', { exact: true }).fill(title);
   await form.locator('textarea').fill('Instructions ' + title);
 }
 
@@ -89,7 +89,7 @@ async function check(browser, scenario) {
     await editor.getByRole('menuitem', { name: /^任务/ }).click();
     await editor.getByRole('button', { name: '继续编辑任务草稿' }).click();
     const form = editor.locator('.work-create');
-    assert.equal(await form.locator('input').first().inputValue(), expected);
+    assert.equal(await form.getByLabel('任务名称', { exact: true }).inputValue(), expected);
     assert.equal(await form.locator('textarea').inputValue(), 'Instructions ' + expected);
     assert.deepEqual(await form.locator('.work-material button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label'))),
       materials.map(seq => `移除资料 #${seq}`));
@@ -157,7 +157,7 @@ async function staleEditorActions(browser) {
     }
     await menu(owner);
     await owner.getByRole('button', { name: '新建任务', exact: true }).click();
-    await owner.locator('.work-create input').first().fill('Initial title');
+    await owner.locator('.work-create').getByLabel('任务名称', { exact: true }).fill('Initial title');
     await menu(peer);
     const resume = page => page.getByRole('button', { name: '继续编辑任务草稿' });
     const back = page => page.getByRole('button', { name: '返回任务列表' }).click();
@@ -170,7 +170,7 @@ async function staleEditorActions(browser) {
       if (event.key === key) event.stopImmediatePropagation();
     }, true), key);
     await write(owner, 'New owner edit');
-    await form.locator('input').first().fill('');
+    await form.getByLabel('任务名称', { exact: true }).fill('');
     await back(peer);
     await resume(peer).click();
     assert.equal(await form.locator('textarea').inputValue(), 'Instructions New owner edit');
@@ -180,7 +180,7 @@ async function staleEditorActions(browser) {
     await addMaterial(owner, 1);
     await write(owner, 'Owner with first material');
     await addMaterial(peer, 2);
-    assert.equal(await form.locator('input').first().inputValue(), 'Owner with first material');
+    assert.equal(await form.getByLabel('任务名称', { exact: true }).inputValue(), 'Owner with first material');
     assert.equal(await form.locator('textarea').inputValue(), 'Instructions Owner with first material');
     assert.deepEqual(await form.locator('.work-material button').evaluateAll(nodes => nodes.map(el => el.getAttribute('aria-label'))),
       ['移除资料 #1', '移除资料 #2']);
@@ -189,7 +189,7 @@ async function staleEditorActions(browser) {
     await resume(owner).click();
     await owner.locator('.work-create').getByRole('button', { name: '取消', exact: true }).click();
     await resume(peer).click(); // label still reflects the earlier snapshot
-    assert.equal(await form.locator('input').first().inputValue(), '');
+    assert.equal(await form.getByLabel('任务名称', { exact: true }).inputValue(), '');
     assert.equal(await form.locator('.work-material').count(), 0);
 
     // A failed write is the one case in which the in-memory edit is newer than storage.
@@ -241,22 +241,28 @@ async function mergeEdits(browser) {
     await addMaterial(peer, 2);
     await form(peer).locator('textarea').fill('Peer instructions');
     await form(peer).getByText('Test executor', { exact: true }).click();
+    await form(peer).getByRole('button', { name: '换形象', exact: true }).click();
+    await form(peer).getByText('VEX · 折角星梭', { exact: true }).click();
+    await form(peer).locator('.agent-option.on svg.persona-vex').waitFor();
+    assert.ok(await form(peer).getByRole('radio', { name: 'Test executor' }).isChecked());
+    assert.equal(await form(peer).locator('textarea').inputValue(), 'Peer instructions');
+    await form(peer).getByRole('button', { name: '收起形象' }).click();
 
-    await form(owner).locator('input').first().fill('Owner title');
+    await form(owner).getByLabel('任务名称', { exact: true }).fill('Owner title');
     assert.equal(await form(owner).locator('textarea').inputValue(), 'Peer instructions');
     assert.ok(await form(owner).getByRole('radio', { name: 'Test executor' }).isChecked());
     assert.deepEqual(await materials(owner), ['移除资料 #1', '移除资料 #2']);
 
-    await form(peer).locator('input').first().fill('Last title');
+    await form(peer).getByLabel('任务名称', { exact: true }).fill('Last title');
     await form(owner).getByRole('button', { name: '移除资料 #1' }).click();
-    assert.equal(await form(owner).locator('input').first().inputValue(), 'Last title');
+    assert.equal(await form(owner).getByLabel('任务名称', { exact: true }).inputValue(), 'Last title');
     await form(peer).getByRole('button', { name: '移除资料 #2' }).click();
     assert.deepEqual(await materials(peer), []);
     await peer.reload();
     await peer.getByRole('button', { name: '会话操作' }).click();
     await peer.getByRole('menuitem', { name: /^任务/ }).click();
     await peer.getByRole('button', { name: '继续编辑任务草稿' }).click();
-    assert.equal(await form(peer).locator('input').first().inputValue(), 'Last title');
+    assert.equal(await form(peer).getByLabel('任务名称', { exact: true }).inputValue(), 'Last title');
     assert.equal(await form(peer).locator('textarea').inputValue(), 'Peer instructions');
     assert.ok(await form(peer).getByRole('radio', { name: 'Test executor' }).isChecked());
     assert.deepEqual(await materials(peer), []);

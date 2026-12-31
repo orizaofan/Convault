@@ -23,6 +23,9 @@ def _changed_sources(db, items):
     bids = {r['branch_id'] for rows in sources.values() for r in rows.values() if r.get('branch_id')}
     results = dict(db.execute(select(WorkItem.id, WorkItem.latest_result_message_id).where(
         WorkItem.id.in_(bids), WorkItem.status == 'completed')).all()) if bids else {}
+    from .work_links import pending_sources
+    for branch_id in pending_sources(db, bids):
+        results.pop(branch_id, None)
     changed = set()
     for w in items:
         for row in sources.get(w.id, {}).values():

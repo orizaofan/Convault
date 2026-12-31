@@ -1,41 +1,72 @@
-import { fileKind, KindCat } from "../format";
+import { fileKind, type KindCat } from "../format";
 
-// The glyph drawn on the page, in a 32×40 box (the page spans x 4–28, y 2.5–38.5).
-const GLYPHS: Record<KindCat, JSX.Element | null> = {
-  pdf: <path d="M10.5 15h11M10.5 18.5h11M10.5 22h7" />,
-  doc: <path d="M10.5 15h11M10.5 18.5h11M10.5 22h11M10.5 25.5h6.5" />,
-  text: <path d="M10.5 15h11M10.5 18.5h8M10.5 22h11M10.5 25.5h5" />,
-  sheet: <path d="M10 14.5h12v11H10zM10 18.2h12M10 21.8h12M14 14.5v11" />,
-  slides: <path d="M9.5 14.5h13v9h-13zM16 23.5v3M13 26.5h6M12.5 21v-2M15.5 21v-4M18.5 21v-3" />,
-  archive: <path d="M15 7h2M16 9h2M15 11h2M16 13h2M15 15h2M14.5 17.5h3v4h-3z" />,
-  image: (
-    <>
-      <path d="M9.5 15h13v11h-13z" />
-      <path d="M10 24.5l3.6-4 2.6 2.6 2-2 3.3 3.4" />
-      <circle cx="19" cy="18" r="1.1" />
-    </>
-  ),
-  audio: <path d="M11 18.5v4M13.7 16v9M16.4 14v13M19.1 16.5v8M21.8 19v3" />,
-  video: <path d="M13 15.5v9.5l8-4.75z" />,
-  other: null,
+type FileTone = "blue" | "slate" | "green" | "purple";
+
+// Reuse the same four tones across all sizes and surfaces.
+const marks: Record<KindCat, { tone: FileTone; glyph: JSX.Element }> = {
+  web: {
+    tone: "blue",
+    glyph: (
+      <>
+        <circle cx="12" cy="12" r="9.25" />
+        <ellipse cx="12" cy="12" rx="4" ry="9.25" />
+        <path d="M3 12h18" />
+      </>
+    ),
+  },
+  pdf: {
+    tone: "slate",
+    glyph: <path d="M5 4.5A2 2 0 0 1 7 2.5h7l5 5v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 3v5h5M8.5 12h7m-7 4h5" />,
+  },
+  doc: {
+    tone: "slate",
+    glyph: <path d="M4 20h16M4.5 16.5l1-4 10-10q1-1 2 0l2 2q1 1 0 2l-10 10-5 1zM14 4l5 5" />,
+  },
+  sheet: {
+    tone: "green",
+    glyph: <><rect x="2.5" y="3.5" width="19" height="17" rx="3" /><path d="M3 9h18M3 14.8h18M10 9v11" /></>,
+  },
+  slides: {
+    tone: "purple",
+    glyph: <><rect x="2" y="3" width="20" height="14" rx="2" /><path d="M12 17v4M8 21h8M6 13l4-4 3 2 5-5" /></>,
+  },
+  archive: {
+    tone: "blue",
+    glyph: <><rect x="2" y="3.5" width="20" height="5" rx="1.7" /><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9M10 13h4" /></>,
+  },
+  image: {
+    tone: "purple",
+    glyph: (
+      <>
+        <rect x="2.5" y="3" width="19" height="18" rx="3" />
+        <circle cx="8" cy="8.5" r="1.5" />
+        <path d="m3 17 5-4 3 2 5-6 5 6" />
+      </>
+    ),
+  },
+  audio: { tone: "purple", glyph: <path d="M3 10v4m4.5-8v12M12 2v20m4.5-15v10M21 9v6" /> },
+  video: {
+    tone: "purple",
+    glyph: <><rect x="2" y="5" width="14" height="14" rx="3" /><path d="m16 10 6-4v12l-6-4" /></>,
+  },
+  code: { tone: "blue", glyph: <path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16" /> },
+  text: { tone: "slate", glyph: <path d="M3 5h18M3 10h18M3 15h18M3 20h11" /> },
+  other: { tone: "slate", glyph: <path d="M5 4.5a2 2 0 0 1 2-2h7l5 5v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2zM14 3v5h5" /> },
 };
 
-/** A small document icon: a page with a folded corner, a glyph for the kind of file and its
- *  extension, in place of a coloured tile. */
-export default function FileBadge({ name, mime, className = "" }: { name: string; mime: string | null; className?: string }) {
-  const k = fileKind(name, mime);
+export default function FileBadge({ name, mime, className = "", video }: {
+  name: string; mime: string | null; className?: string; video?: boolean;
+}) {
+  const kind = video ? "video" : fileKind(name, mime).cat;
+  const { tone, glyph } = marks[kind];
   return (
-    <div className={`file-badge ${className}`} aria-hidden="true">
-      <svg viewBox="0 0 32 40" width="100%" height="100%">
-        <path className="page" d="M7 2.5h13.5L28 10v26a2.5 2.5 0 0 1-2.5 2.5h-18.5A2.5 2.5 0 0 1 4.5 36V5A2.5 2.5 0 0 1 7 2.5z" />
-        <path className="fold" d="M20.5 2.5V8a2 2 0 0 0 2 2H28" />
-        <g className="glyph" stroke={k.color} fill={k.cat === "video" ? k.color : "none"}>
-          {GLYPHS[k.cat]}
-        </g>
-      </svg>
-      <span className="file-ext" style={{ color: k.color }}>
-        {k.label}
-      </span>
-    </div>
+    <svg className={`file-badge ${className}`} viewBox="0 0 32 32" data-kind={kind} data-tone={tone}
+      aria-hidden="true" focusable="false">
+      <rect width="32" height="32" rx="8" fill="var(--file-bg)" />
+      <g transform="translate(8 8) scale(.666667)" fill="none" stroke="currentColor"
+        strokeWidth="2.25" strokeLinecap="round" strokeLinejoin="round">
+        {glyph}
+      </g>
+    </svg>
   );
 }

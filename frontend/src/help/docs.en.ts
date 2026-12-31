@@ -216,7 +216,11 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
         blocks: [
           {
             kind: "p",
-            text: "Create a token in Settings › Agent Access Tokens, save the secret once, then configure your Streamable HTTP MCP client:",
+            text: "Create one token per agent and use its generated configuration. Replace review with a distinct connection name and tok_REPLACE_ME with the public connection ID. Use a private credential store or inject the secret into that agent process alone. Verify connection_id with whoami and stop on mismatch.",
+          },
+          {
+            kind: "p",
+            text: "Choose “Let my agent configure it” to verify the connection and install the delivery and review skills. Existing connections can copy the skill setup prompt from the verification panel. Clients may require a reload or write approval. Skills can also be read on demand.",
           },
           {
             kind: "code",
@@ -225,13 +229,13 @@ export const HELP_DOCS_EN: Record<HelpTopicId, HelpDoc> = {
           },
           {
             kind: "code",
-            label: "Claude Code CLI",
-            code: `claude mcp add --transport http convault {{mcpUrl}} \\\n  --header "Authorization: Bearer <YOUR_TOKEN>"`,
+            label: "Claude Code · MCP JSON",
+            code: `{"mcpServers":{"convault_review":{"type":"http","url":"{{mcpUrl}}","headers":{"Authorization":"Bearer <LOCAL_SECRET>","X-Convault-Identity":"tok_REPLACE_ME"}}}}`,
           },
           {
             kind: "code",
-            label: "Codex (~/.codex/config.toml)",
-            code: `[mcp_servers.convault]\nurl = "{{mcpUrl}}"\nbearer_token_env_var = "CONVAULT_TOKEN"`,
+            label: "Codex · config.toml",
+            code: `[mcp_servers.convault_review]\nurl = "{{mcpUrl}}"\nbearer_token_env_var = "CONVAULT_TOKEN_REVIEW"\nhttp_headers = { "X-Convault-Identity" = "tok_REPLACE_ME" }`,
           },
         ],
       },

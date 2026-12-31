@@ -40,6 +40,7 @@ ALL = READ_EXPORT + WRITE
 # Shared workspaces use one fixed collaboration role, independent of personal scopes.
 SHARED_SPACE_PERMISSIONS = (READ, APPEND_MESSAGES, UPLOAD_ATTACHMENTS, EXECUTE_WORK)
 SHARED_SPACE_TOOLS = frozenset({
+    "whoami", "reply_work_item",
     "list_conversation_agents",
     "list_agent_inbox", "acknowledge_agent_inbox", "follow_conversation",
     "list_my_workspaces", "list_conversations", "search_content", "get_conversation", "get_messages",

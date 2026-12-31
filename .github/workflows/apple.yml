@@ -7,6 +7,8 @@ on:
       - 'ios/**'
       - 'macos/**'
       - 'scripts/build-macos.sh'
+      - 'scripts/apple-versions.py'
+      - 'frontend/public/apple-clients.json'
       - '.github/workflows/apple.yml'
   pull_request:
     paths: *paths

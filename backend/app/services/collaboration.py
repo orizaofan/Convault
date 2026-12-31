@@ -114,7 +114,8 @@ def describe(db, w, p=None):
 
 def create(settings, p, *, conversation_id, client_message_id, title, instructions, material_ids,
            branches, summary_executor_token_id, summary_instructions, reviewer_user_id=None, session=None,
-           grant_private=False, requirement_evidence=None, grant_access=True, caller_token_id=None, grant_token_ids=None):
+           grant_private=False, requirement_evidence=None, grant_access=True, caller_token_id=None, grant_token_ids=None,
+           attachment_required=False):
     _human(p)
     uid = reviewer_user_id or p.user_id
     ids = [b['executor_token_id'] for b in branches]
@@ -123,6 +124,8 @@ def create(settings, p, *, conversation_id, client_message_id, title, instructio
     payload = dict(title=title, instructions=instructions, material_ids=material_ids, branches=branches,
                    summary_executor_token_id=summary_executor_token_id, summary_instructions=summary_instructions,
                    reviewer_user_id=uid, conversation_id=conversation_id, user_id=p.user_id)
+    if attachment_required:
+        payload["attachment_required"] = True
     grants = {summary_executor_token_id, *ids}
     if grant_token_ids is not None:
         if set(grant_token_ids) - grants:
@@ -144,6 +147,7 @@ def create(settings, p, *, conversation_id, client_message_id, title, instructio
         reviewer = _approver(db, p, uid)
         final_data = work.create(settings, p, conversation_id=conversation_id, title=title,
             instructions=summary_instructions, objective=instructions, material_ids=material_ids,
+            attachment_required=attachment_required,
             executor=summary_executor_token_id, session=db, suppress_wake=True, grant_private=grant_private,
             requirement_evidence=requirement_evidence, grant_access=grant_access and summary_executor_token_id in grants,
             caller_token_id=caller_token_id)

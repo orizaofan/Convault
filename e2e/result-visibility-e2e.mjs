@@ -51,7 +51,9 @@ try {
     }
     await desk.goto(base+'/#/');
     await desk.locator('.list-tabs').getByRole('button',{name:'任务',exact:true}).click();
-    const marker = (scope,i) => desk.locator(scope+' [data-task-id="wi_'+i+'"] [data-symbol="check"]');
+    // Completed tasks keep their check mark after reading. Only the sidebar dot clears.
+    const marker = (scope, i) => desk.locator(scope+' [data-task-id="wi_'+i+'"]')
+      .locator(scope === '.sidebar' ? '.row-unread' : '[data-symbol="check"]');
     const surfaces = ['.return-view','.sidebar'];
     for (const scope of surfaces) await marker(scope,0).waitFor();
     await phone.goto(base+'/#/c/'+conv.id+'/w/wi_0');

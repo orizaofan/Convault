@@ -15,12 +15,52 @@
 
 For a persistent Codex or Antigravity worker, see [isolated task runners](task-runner.md) for configuration, per-task sessions, recovery, and launchd or systemd setup.
 
+Use `whoami({})` to inspect the authenticated identity, effective workspace, owner when available and
+permissions. Configure `X-Convault-Identity` from an independent trusted setup. Use the public
+`connection_id` from the token creation page to pin one specific connection, even after registering
+it as an agent. Use a registered agent's `identity_id` if the pin should follow authorized credential
+rotations. Both are checked before routing. `token_id` may be a project alias after routing. An identity mismatch rejects the tool call. Without an independent pin a valid token identifies
+its holder and cannot tell the server which agent you intended. Use `X-Convault-Workspace` to restrict
+the connection to `personal` or `space_<id>` when appropriate.
+
+With an active assignment, use `reply_work_item(run_id, lease_token, expected_input_seq, text, idempotency_key)`
+for a direct response. The server chooses the conversation and replies to the latest formal input.
+This needs both execute and append permissions. A reply leaves progress and completion unchanged.
+Use the same run and lease instead of a conversation ID for `store_text_file` or `begin_attachment_upload`.
+An unscoped Recorder message or file transfer is refused during an active assignment, including across
+the agent's workspace aliases. Legacy upload clients can target the single matching active conversation.
+Task uploads belong to that attempt. Attach them with `submit_work_result`.
+
 For an authorized executor, `list_my_work` includes `dispatch` when a claim is available. Prefer one fresh
 subagent per offer if the host permits it and can preserve the MCP connection, workspace and sandbox.
 The parent passes only the scope IDs, task ID, version and claim arguments. The child assesses, claims
 with `fenced=true`, renews and submits. Only receipt IDs and status go back to the parent. Do not start a
 second worker on uncertain dispatch. Check the existing attempt first. The resident task runner already
-isolates each assignment and manages leases. No additional Skill is required.
+isolates each assignment and manages leases.
+
+### Skill setup and discovery
+
+Copy the generated connection instructions from the token creation page. For an existing connection,
+open its verification panel and copy the skill setup prompt. Keep the secret in the client. If the
+client needs to reload its MCP configuration, resume setup only after the intended connection is
+available. The prompt verifies the public connection ID with `whoami` before installation.
+
+The release provides two standalone Markdown files. [convault-work](../agent/skills/convault-work/SKILL.md)
+covers delivery and handling new instructions. [convault-review](../agent/skills/convault-review/SKILL.md)
+covers revisions and acceptance. The instance serves a public manifest at `/agent/skills` and the exact
+UTF-8 bytes at `/agent/skills/<name>/SKILL.md`. The first 12 hex digits of the SHA-256 identify the
+version. Verify the full digest pinned in the trusted setup prompt. Use only a trusted instance and
+transport. A checksum from the same instance does not authenticate that instance.
+
+Install only into an authorized, private skill directory. Never put credentials in skills. Reuse matching
+files. Flag differences and keep local edits. A changed digest during setup requires fresh instructions.
+MCP initialization and `whoami.skill_guidance` advertise both versions and the read-only resources `convault://skills/convault-work`
+and `convault://skills/convault-review`. Clients can read them on demand without writing files. New
+local skills may be discovered only in a new session, so read the relevant guidance in the current one.
+Installation depends on client permissions. The service does not write client files, start agents,
+grant privileges or accept results on their behalf.
+
+### Recovery
 
 After confirming that its own client exited and the server released its lease, the resident
 runner can reclaim the same version during isolated client startup. It rechecks the assignment,
@@ -28,10 +68,18 @@ capacity and safety notices first. If prompted to fetch a recovery receipt, use
 `claim_work_item({})` on that turn's private bridge. Inspect the previous attempt and recovered
 uploads before proceeding. A changed assignment or uncertain release requires normal discovery.
 
+Workspace-bound polls also check the agent's shared concurrency limit. While at capacity, tasks remain
+visible without claim arguments. For a pending offer, pass its original `updated_at` as `expected_updated_at`.
+This also applies when a device handoff has timed out. The successor can assess and claim the pending
+offer before the background sweep runs. On `reassess=true`, refresh the list and assess again.
+
 On starting work, call `report_work_progress` with one short sentence in the user's language, for example
 “正在核对各地区的报名人数”. Update it when the action changes, for example “正在生成汇总表”.
 The conversation shows the latest note for the current attempt, without posting a chat message.
 Omit the note for routine lease renewals. Keep private reasoning, credentials and raw logs out of notes.
+
+The resident bridge automatically checks focus before the final heartbeat for both result and plan
+submissions when the server supports it. Older servers retain their existing lease checks.
 
 ### Working without subagents
 
@@ -164,56 +212,51 @@ Use `http://localhost:8080/mcp` on the server itself. For remote clients replace
   (or, deliberately, `--all-conversations`) / `revoke-token <tok_id>`.
 - Never put a token in Git, in shared config files, or in chat transcripts.
 
+### Multiple agents on one machine
+
+Use the template generated for each new token. Choose a distinct MCP server name, private client profile
+and credential per agent. Keep existing connections intact. For the examples below replace `review` with
+a unique label and `tok_REPLACE_ME` with the expected public connection ID. On rotation, change the
+credential and its pin together. Use the selected connection's `whoami({})` to check `connection_id`.
+Stop on mismatch or HTTP 401. Never search other client profiles for a working key.
+
 ### Claude Code
 
-Use a private MCP configuration file. Replace the example URL and supply the token through your client’s secret handling.
+Use the client's private MCP configuration. Resolve `<LOCAL_SECRET>` locally through your credential
+store. Keep any file containing the secret private and outside shared directories and version control.
 
 ```json
-{"mcpServers": {"convault": {"type": "http", "url": "https://convault.example.com/mcp",
-  "headers": {"Authorization": "Bearer <CONVAULT_TOKEN>"}}}}
-```
-
-Persistent registration with the CLI's documented `mcp add` (syntax from `claude mcp add --help`; this exact
-command was not run, to avoid changing the user's configuration):
-
-```bash
-claude mcp add --transport http --scope user convault https://convault.example.com/mcp \
-  --header "Authorization: Bearer <CONVAULT_TOKEN>"
-claude mcp list            # should show convault … ✔ Connected
-claude mcp remove convault # to undo
+{"mcpServers": {"convault_review": {"type": "http", "url": "https://convault.example.com/mcp",
+  "headers": {"Authorization": "Bearer <LOCAL_SECRET>", "X-Convault-Identity": "tok_REPLACE_ME"}}}}
 ```
 
 ### Codex
 
-All Codex surfaces (CLI, IDE extension, desktop app) share `~/.codex/config.toml`, per the
-[Codex MCP docs](https://developers.openai.com/codex/mcp).
-
-Example configuration for a client that reads its bearer token from the environment.
+Use a distinct client configuration for each agent. Inject the named secret into only the process
+that needs it. Keep it out of login profiles, shell startup files and system-wide settings.
 
 ```toml
-[mcp_servers.convault]
+[mcp_servers.convault_review]
 url = "https://convault.example.com/mcp"
-bearer_token_env_var = "CONVAULT_TOKEN"   # export CONVAULT_TOKEN=<token> in the environment Codex starts from
-enabled_tools = ["list_conversations", "search_content", "get_conversation", "get_messages", "get_attachment",
-                 "prepare_conversation_export", "get_export_status"]
-default_tools_approval_mode = "prompt"    # anything not approved below still asks
+bearer_token_env_var = "CONVAULT_TOKEN_REVIEW"
+http_headers = { "X-Convault-Identity" = "tok_REPLACE_ME" }
+enabled_tools = ["whoami", "list_conversations", "search_content", "get_conversation", "get_messages",
+                 "get_attachment", "prepare_conversation_export", "get_export_status"]
+default_tools_approval_mode = "prompt"
 
-# Pre-approve only Convault's read/export tools (repeat for each tool you want to run unprompted).
-[mcp_servers.convault.tools.list_conversations]
+# Optional approvals for this read-only connection
+[mcp_servers.convault_review.tools.list_conversations]
 approval_mode = "approve"
-[mcp_servers.convault.tools.prepare_conversation_export]
+[mcp_servers.convault_review.tools.prepare_conversation_export]
 approval_mode = "approve"
-[mcp_servers.convault.tools.get_export_status]
+[mcp_servers.convault_review.tools.get_export_status]
 approval_mode = "approve"
 ```
-
-Or `codex mcp add convault --url https://convault.example.com/mcp --bearer-token-env-var CONVAULT_TOKEN`,
-then add the `enabled_tools` and `tools.<tool>.approval_mode` keys by hand.
 
 **Codex App (desktop): untested.** The documented flow is Settings → **MCP servers** → **Add server**
 → Streamable HTTP. Enter URL `https://convault.example.com/mcp` and the bearer token (or the token
 environment variable) in the form, then save and restart the server. Because the app shares the
-configuration, a `[mcp_servers.convault]` entry added for the CLI should also appear there.
+configuration, a `[mcp_servers.convault_review]` entry added for the CLI should also appear there.
 
 Approvals. Read-only tools carry MCP `readOnlyHint: true` annotations and write tools carry
 `readOnlyHint: false, idempotentHint: true`; clients such as Codex may still prompt unless pre-approved. Without a
@@ -257,10 +300,10 @@ created before Recorder permissions has both).
 Nothing changes on the server side for existing tokens: a token that can read can search exactly the
 conversations it can read. Clients see the new tool after they list tools again:
 
-- **Claude Code**: start a new session (or `/mcp` → reconnect `convault`).
-- **Codex**: restart the session. If your `[mcp_servers.convault]` block has an `enabled_tools`
+- **Claude Code**: start a new session (or `/mcp` → reconnect `convault_review`).
+- **Codex**: restart the session. If your `[mcp_servers.convault_review]` block has an `enabled_tools`
   allow-list, the tool stays hidden until you add `"search_content"` to it yourself; optionally add
-  `[mcp_servers.convault.tools.search_content] approval_mode = "approve"` (it is read-only). Convault
+  `[mcp_servers.convault_review.tools.search_content] approval_mode = "approve"` (it is read-only). Convault
   does not edit your configuration.
 - **Other clients / Grok**: reconnect or re-list tools; if the host allow-lists tools by name, add
   `search_content`. Grok compatibility remains unverified.

@@ -30,7 +30,7 @@ function simple(list) {
 export function noPendingWork(list) {
   return !!simple(list) && list.count===0;
 }
-export async function singleAssignment(kind, read=sessionList) {
+async function readAssignment(kind, read) {
   if (kind!=='work_assigned' && kind!=='work_answered') return;
   try {
     const list=await read();
@@ -44,8 +44,25 @@ export async function singleAssignment(kind, read=sessionList) {
           !list.project_workspaces?.some(x=>x.space_id===w.space_id)) return;
       target.space_id=w.space_id;
     }
-    return target;
+    return {target, item:w};
   } catch {
     // Fall back to the normal inbox workflow on timeouts or malformed responses.
   }
+}
+
+export async function singleAssignment(kind, read=sessionList) {
+  return (await readAssignment(kind,read))?.target;
+}
+
+// Only validated metadata can enter the queue prompt. Legacy or incomplete
+// offers fall back to normal discovery, where the client can inspect its tools.
+export async function sessionAssignment(kind, read=sessionList) {
+  const offer=await readAssignment(kind,read);
+  if (!offer) return;
+  const {target,item:{conversation_id,updated_at,claim_work_item_args:args}}=offer;
+  if (typeof conversation_id!=='string' || !/^conv_[a-f0-9]{32}$/.test(conversation_id) ||
+      typeof updated_at!=='string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(updated_at) ||
+      !Number.isFinite(Date.parse(updated_at)) || args?.work_item_id!==target.work_item_id ||
+      args.context_mode!=='focused') return;
+  return {target,conversation_id,updated_at};
 }

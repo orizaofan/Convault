@@ -4,6 +4,10 @@ You are connected (via MCP) to **Convault**, the user's self-hosted store of wor
 materials. Materials are organized as IM-style **conversations**: ordered
 messages, each with optional original file attachments.
 
+Use only the user-selected MCP connection. Check whoami against the expected connection_id or
+identity_id and workspace. If the identity is unclear or authentication fails, stop without trying
+another agent's credentials. Never overwrite another connection or persist shared shell variables.
+
 For this loading workflow use only read and export tools. Write, organization and task tools require separate permissions and instructions. You cannot delete messages or original files.
 
 Shared-space connections instead have a fixed role: read all existing and future conversations in
@@ -80,9 +84,9 @@ Server file paths are never meaningful to you.
 The simplest correct way is the helper script, which uses only the Python standard library:
 
 ```bash
-# Provide CONVAULT_TOKEN via your secret manager before starting (find → export → download → verify → extract):
+# Inject a dedicated named secret into this helper process only. Use your own connection name.
 CONVAULT_URL=https://convault.example.com \
-  python3 convault_workspace.py load --name "X" --dest ./convault-workspaces
+  python3 convault_workspace.py load --token-env CONVAULT_TOKEN_REVIEW --name "X" --dest ./convault-workspaces
 
 # Or set ARCHIVE_SHA256 to download.sha256 after downloading the ZIP yourself:
 python3 convault_workspace.py extract --archive export.zip --sha256 "$ARCHIVE_SHA256" --dest ./convault-workspaces

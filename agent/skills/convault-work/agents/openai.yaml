@@ -1,0 +1,4 @@
+interface:
+  display_name: "Convault 任务交付"
+  short_description: "核对多智能体连接与任务范围，处理补充决定、交付文件并验证回执"
+  default_prompt: "用 $convault-work 核对本次连接和任务，按最新要求交付并检查回执。"

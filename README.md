@@ -94,13 +94,9 @@ cd Convault
 
 ### 接入第一个智能体
 
-在 **设置 → 智能体访问令牌** 创建一个令牌。先选「只读 / 导出」，只勾选刚才那个会话。以 Claude Code 为例：
+在 **设置 → 智能体访问令牌** 创建一个令牌。先选「只读 / 导出」，只勾选刚才那个会话。直接复制创建页为该连接生成的接入说明，密钥只在客户端本地填写。
 
-```bash
-export CONVAULT_TOKEN=你的令牌
-claude mcp add --transport http --scope user convault http://localhost:8080/mcp \
-  --header "Authorization: Bearer $CONVAULT_TOKEN"
-```
+同一台机器上的每个智能体分别使用独立的连接名和私有凭据。如果客户端需要环境变量，只向对应进程注入专属变量。使用 `whoami` 核对公开连接 ID，发现不符就停止。
 
 然后让它「列出 Convault 里的会话」，应该只看到你勾选的那一个。要让它领任务，再另建一个「执行端」令牌。Codex 和其他客户端的配置见 [MCP 接入](docs/mcp.md)。
 

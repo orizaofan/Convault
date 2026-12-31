@@ -40,6 +40,7 @@ def test_fresh_agent_continues_from_the_latest_result(client, anon):
                                            decisions=[{"text": "用 GIF", "sources": [v1_id]}])["error"]
     assert "credentials or download links" in tool(anon, ex_a, "write_handoff_note", run_id=run2,
                                                     suggestions=[{"text": "see /dl/abcdefghijklmnop"}])["error"]
+    assert tool(anon, ex_a, "report_work_progress", run_id=run2, inputs_through_seq=cont["instructions"][1]["seq"])["ok"]
     hn = tool(anon, ex_a, "write_handoff_note", run_id=run2,
               facts=[{"text": "第一版 cover.gif 已交付", "sources": [v1_id]},
                      {"text": "配色来自用户提供的附件", "sources": [note["message_id"]]}],
@@ -97,7 +98,7 @@ def test_fresh_agent_continues_from_the_latest_result(client, anon):
     v2 = b"GIF89a synthetic v2 slower"
     up2, _ = upload_file(anon, ex_b, cid, "cover.gif", v2, "rs-key-0010")
     res2 = tool(anon, ex_b, "submit_work_result", run_id=cl["run_id"], summary="第二版：节奏放慢，配色不变。",
-                upload_ids=[up2], idempotency_key="rs-key-0011",
+                upload_ids=[up2], idempotency_key="rs-key-0011", inputs_through_seq=ctx["instructions"][-1]["seq"],
                 revisions=[{"upload_id": up2, "revises_attachment_id": v1_id, "change_note": "放慢节奏"}])
     assert res2["saved"], res2
     r2 = tool(anon, intake, "get_work_item", work_item_id=wid)["resume"]

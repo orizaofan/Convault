@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from app import clock as clock_mod
 
@@ -147,6 +147,11 @@ def test_graceful_device_switch_deadline_fallback_fences_sleeping_laptop(client,
     assert sw.status_code == 200
     assert sw.json()["switched_immediately"] is False
 
+    version = sw.json()["work_item"]["updated_at"]
+    early = tool(anon, desktop, "claim_work_item", work_item_id=wid, expected_updated_at=version,
+                 idempotency_key="cl-desk-early", fenced=True)
+    assert early["reassess"] and not early["claimed"]
+
     # Advance past the 60s grace deadline while Laptop's lid is shut (no release_work_item called).
     monkeypatch.setattr(clock_mod, "now", lambda: t0 + timedelta(seconds=65))
 
@@ -154,10 +159,28 @@ def test_graceful_device_switch_deadline_fallback_fences_sleeping_laptop(client,
     desk_poll = tool(anon, desktop, "list_my_work")
     assert [x["work_item_id"] for x in desk_poll["items"]] == [wid]
 
-    cl2 = tool(anon, desktop, "claim_work_item", work_item_id=wid, idempotency_key="cl-desk-takeover", fenced=True)
+    offer = desk_poll["items"][0]
+    assessment = tool(anon, desktop, "assess_work_item", work_item_id=wid)
+    assert assessment["status"] == assessment["focus"]["status"] == offer["status"] == "pending"
+    assert assessment["focus"]["run_id"] is None
+    assert assessment["work_item"]["executor"]["token_id"] == desktop["id"]
+    assert assessment["focus"]["updated_at"] == offer["updated_at"]
+    assert assessment["work_item"]["handoff_request"] is None
+    args = dict(offer["claim_work_item_args"], fenced=True)
+    stale = tool(anon, desktop, "claim_work_item", **args, expected_updated_at=(t0 - timedelta(seconds=1)).isoformat())
+    assert stale["reassess"] and not stale["claimed"]
+    old = tool(anon, laptop, "claim_work_item", **args, expected_updated_at=version)
+    assert old["reassess"] and not old["claimed"]
+    assert tool(anon, desktop, "list_my_work")["items"][0]["updated_at"] == offer["updated_at"]
+    # Older servers may have issued this same version in the database's local timezone.
+    assert offer["updated_at"].endswith("Z")
+    issued = datetime.fromisoformat(offer["updated_at"])
+    args["expected_updated_at"] = issued.astimezone(timezone(timedelta(hours=8))).isoformat()
+    cl2 = tool(anon, desktop, "claim_work_item", **args)
     assert cl2["claimed"] is True
     assert cl2["attempt"] == 2
     assert cl2["previous_attempt"]["status"] == "superseded"
+    assert tool(anon, desktop, "claim_work_item", **args)["run_id"] == cl2["run_id"]
 
     # Hours later, Laptop opens its lid and tries to heartbeat or submit on run1 -> fenced out, nothing saved.
     late_prog = tool(anon, laptop, "report_work_progress", run_id=run1, lease_token=lease1, note="迟到的心跳")

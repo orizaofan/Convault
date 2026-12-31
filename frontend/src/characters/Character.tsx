@@ -1,4 +1,6 @@
-import { useSyncExternalStore } from "react";
+import type { Conversation, WorkSummary } from "../api";
+import { palette as AUTO_PRESETS, teamLooks, TeamLooks, type Finish } from "./ensemble";
+import { useContext, useSyncExternalStore } from "react";
 import { tk, localized } from "../i18n";
 import { getStorageUserId, onStorageUserChange } from "../storageScope";
 
@@ -83,7 +85,6 @@ const LEGACY_PRESETS: Record<string, string> = {
 export const normalizePreset = (name: string): string => (PALETTE[name] ? name : LEGACY_PRESETS[name] ?? name);
 export const PRESETS = Object.keys(PALETTE);
 // Automatic identities cycle across Grok Bot's vivid chromatic hues; neutral ink/gray stay explicit choices.
-const AUTO_PRESETS = ["amber", "blue", "green", "purple", "orange", "teal", "red", "pink"];
 let current: Appearance = read();
 const listeners = new Set<() => void>();
 function read(): Appearance {
@@ -118,6 +119,14 @@ export function setAppearance(patch: Partial<Appearance>) {
   }
   applyInk();
   listeners.forEach((l) => l());
+}
+export function inheritAgentLook(from?: string, to?: string) {
+  if (!from || !to || from === to) return;
+  const { agents, agentColors } = current;
+  const patch: Partial<Appearance> = {};
+  if (agents[from] && !agents[to]) patch.agents = { ...agents, [to]: agents[from] };
+  if (agentColors[from] && !agentColors[to]) patch.agentColors = { ...agentColors, [to]: agentColors[from] };
+  if (patch.agents || patch.agentColors) setAppearance(patch);
 }
 onStorageUserChange(() => {
   preview = null;
@@ -159,7 +168,7 @@ darkQuery?.addEventListener("change", (e) => {
 });
 const isDark = () => current.theme === "dark" || (current.theme === "system" && systemDark);
 
-function hash(seed: string): number {
+export function hash(seed: string): number {
   let h = 2166136261;
   for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
   return h >>> 0;
@@ -231,8 +240,42 @@ export const useMotionPreview = () =>
   );
 
 export type Identity = { kind: "agent" | "conversation"; id: string };
+export function memberLooks(a: Appearance, members: string[], work: WorkSummary[] = []) {
+  return teamLooks(work, id => {
+    const preferred = a.agentColors[id] || a.color;
+    return preferred.startsWith("p:") ? normalizePreset(preferred.slice(2))
+      : AUTO_PRESETS[hash(`tone:${id}`) % AUTO_PRESETS.length];
+  },
+    id => colorSource("agent", id, a) !== "auto", members);
+}
+
+/** Spread new neighbours over the palette, but keep known faces on reordering. */
+export function suggestConversationLooks(rows: Conversation[], previous: Conversation[]) {
+  const known = new Map(previous.map(c => [c.id, c.suggestedFinish]));
+  let last: Finish | undefined;
+  return rows.map((row, i) => {
+    if (row.avatar_token_ids?.length || row.last_message?.token_id) {
+      last = undefined;
+      return row;
+    }
+    let finish = known.get(row.id);
+    if (!finish) {
+      const next = known.get(rows[i + 1]?.id);
+      let n = hash(row.id) % AUTO_PRESETS.length;
+      while (AUTO_PRESETS[n] === last || AUTO_PRESETS[n] === next) n = (n + 1) % AUTO_PRESETS.length;
+      finish = AUTO_PRESETS[n];
+    }
+    last = finish;
+    return { ...row, suggestedFinish: finish };
+  });
+}
+
+type Digit = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type Action = Exclude<`${0 | 1 | 2 | 3}${Digit}`, "00"> | "40";
 type BadgeProps = {
-  persona: Persona;
+  persona?: Persona;
+  previewFinish?: Finish;
+  action?: Action;
   state?: MotionState;
   size?: number;
   live?: boolean;
@@ -249,19 +292,24 @@ const marks = [
   "M8 8l8 8M8 16l8-8", "M16 9a5 5 0 1 0 0 6",
 ];
 
-export function Character({ persona, state = "idle", size = 40, label, who, live }: BadgeProps) {
+export function Character({ persona: explicit, previewFinish, action, state = "idle", size = 40, label, who, live }: BadgeProps) {
   const prefs = useAppearance();
-  const base = colorFor(who?.kind ?? "conversation", who?.id ?? persona, prefs);
+  const team = useContext(TeamLooks);
+  const persona = explicit ?? (who ? personaFor(who.kind, who.id, prefs) : "classic");
+  const finish = previewFinish ?? (who?.kind === "agent" ? team.get(who.id) : undefined);
+  const base = finish && who && colorSource(who.kind, who.id, prefs) === "auto"
+    ? presetColor(finish) : colorFor(who?.kind ?? "conversation", who?.id ?? persona, prefs);
   const ink = rgbHsl(hexRgb(base))[2] > 0.63 ? "#152234" : "white";
-  const active = live && prefs.motion === "full" && state !== "idle";
+  const signal = state !== "idle" || (action && action !== "01");
+  const active = live && prefs.motion === "full" && signal;
   return (
     <svg className={`character persona-${persona}`} width={size} height={size} viewBox="0 0 24 24"
       role={label ? "img" : undefined} aria-label={label} aria-hidden={label ? undefined : true}
-      focusable="false" data-state={state}>
+      focusable="false" data-state={state} data-action={action}>
       <rect x="1" y="1" width="22" height="22" rx="7" fill={base} />
       <path d={marks[PERSONAS.indexOf(persona)]} stroke={ink} strokeWidth="2"
         strokeLinecap="round" strokeLinejoin="round" fill="none" />
-      {state !== "idle" && <circle className={active ? "badge-active" : undefined}
+      {signal && <circle className={active ? "badge-active" : undefined}
         cx="20" cy="20" r="3" stroke={ink} fill={base} />}
     </svg>
   );

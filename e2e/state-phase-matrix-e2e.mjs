@@ -69,8 +69,12 @@ try {
   if(code.startsWith('waiting_')&&(code==='waiting_claim'||code==='waiting_capacity'))assert.equal(await page.locator(`.sidebar a[href="#/c/${cid}"] .conv-work-pill .task-orbit path`).count(),0);
   await page.locator('.sidebar .list-tabs').getByRole('button',{name:'任务',exact:true}).click();
   await page.locator(`.sidebar .work-item-row[href="#/c/${cid}/w/${wid}"] svg[data-state="${state}"]`).waitFor();
-  const mark=page.locator(`.sidebar .work-item-row[href="#/c/${cid}/w/${wid}"] .task-progress`);
-  if(code==='delivered') assert.equal(await mark.count(),0,'read history is quiet');
+  const taskRow=page.locator(`.sidebar .work-item-row[href="#/c/${cid}/w/${wid}"]`);
+  const mark=taskRow.locator('.task-progress');
+  if(code==='delivered') {
+    assert.equal(await mark.getAttribute('data-symbol'),'check');
+    assert.equal(await taskRow.locator('.row-unread').count(),0,'read history has no unread dot');
+  }
   if(code==='result_new' || code==='additions_pending') await mark.waitFor();
   await page.locator('.sidebar .list-tabs').getByRole('button',{name:'会话',exact:true}).click();
   await page.getByRole('button',{name:'返回任务列表',exact:true}).click();

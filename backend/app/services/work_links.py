@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 
 from .. import clock
 from ..events import publish_event
-from ..models import Message, WorkItem, WorkLink
+from ..models import Message, WorkItem, WorkLink, WorkRun
 from ..security.permissions import PermissionDenied
 from .conversations import Invalid, NotFound
 
@@ -18,14 +18,29 @@ def fingerprint(message):
         sorted(a.id for a in message.attachments)], ensure_ascii=False).encode()).hexdigest()
 
 
+def pending_sources(db, ids):
+    """Later formal inputs invalidate the delivery even if its message is unchanged."""
+    if not ids:
+        return set()
+    from .work import INPUT_KINDS
+    return set(db.scalars(select(WorkItem.id)
+        .join(WorkRun, WorkRun.result_message_id == WorkItem.latest_result_message_id)
+        .join(Message, Message.work_item_id == WorkItem.id)
+        .where(WorkItem.id.in_(ids), WorkRun.work_item_id == WorkItem.id,
+               Message.seq > WorkRun.inputs_through_seq, Message.work['kind'].astext.in_(INPUT_KINDS))))
+
+
 def describe(db, w):
     out = []
-    for link in db.scalars(select(WorkLink).where(WorkLink.work_item_id == w.id).order_by(WorkLink.created_at, WorkLink.id)):
+    links = list(db.scalars(select(WorkLink).where(WorkLink.work_item_id == w.id).order_by(WorkLink.created_at, WorkLink.id)))
+    pending = pending_sources(db, [link.source_work_item_id for link in links])
+    for link in links:
         source = db.get(WorkItem, link.source_work_item_id)
         result = db.get(Message, link.source_result_id) if link.source_result_id else None
         stale = link.kind == "review" and (source.latest_result_message_id != link.source_result_id
                                            or fingerprint(result) != link.source_result_digest)
-        blocked = source.status != "completed" or (link.kind == "review" and (result is None or stale))
+        blocked = (source.status != "completed" or source.id in pending or not source.latest_result_message_id
+                   or (link.kind == "review" and (result is None or stale)))
         out.append({"id": link.id, "kind": link.kind, "source_work_item_id": source.id,
                     "title": source.title, "source_status": source.status,
                     "source_result_id": link.source_result_id, "source_result_seq": result.seq if result else None,
@@ -48,12 +63,14 @@ def snapshot(db, w):
 
 def run_basis(db, run):
     out = []
+    pending = pending_sources(db, [e["source_work_item_id"] for e in run.dependency_basis or []])
     for entry in run.dependency_basis or []:
         source = db.get(WorkItem, entry["source_work_item_id"])
         mid = entry["source_result_id"] or entry["current_result_id"]
         result = db.get(Message, mid) if mid else None
         out.append({**entry, "stale": source is None or source.status != "completed"
-                    or source.latest_result_message_id != mid or fingerprint(result) != entry.get("result_digest")})
+                    or source.id in pending or not result or source.latest_result_message_id != mid
+                    or fingerprint(result) != entry.get("result_digest")})
     return out
 
 

@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import * as legacy from './legacy.mjs';
 import * as shared from './shared.mjs';
-import { startSessionBridge } from './session.mjs';
+import { assignmentPrompt, startSessionBridge } from './session.mjs';
 
 const firstThread = '00000000-0000-7000-8000-000000000001';
 const secondThread = '00000000-0000-7000-8000-000000000002';
@@ -136,7 +136,7 @@ test('all three listeners enforce their own signature and keep separate queues',
   }
 });
 
-import { singleAssignment, noPendingWork } from './wake-list.mjs';
+import { singleAssignment, sessionAssignment, noPendingWork } from './wake-list.mjs';
 import { openWork } from './agy-work.mjs';
 const empty={steward:[],requests:[],requirement_briefs:{draft_requests:[],confirm_requests:[]},count:0,items:[]};
 const id='wi_'+'a'.repeat(32);
@@ -147,6 +147,29 @@ test('preflight carries only a validated personal or project id, and never claim
   const shared={...one,items:[{...task,space_id:23}],project_workspaces:[{...empty,space_id:23}]};
   assert.deepEqual(await singleAssignment('work_answered',async()=>shared),{work_item_id:id,space_id:23});
   assert.equal(await singleAssignment('work_answered',async()=>({...shared,project_workspaces:[]})),undefined);
+});
+test('session wake binds the validated offer version and conversation without forwarding arbitrary fields',async()=>{
+  const conversation_id='conv_'+'b'.repeat(32);
+  const args={work_item_id:id,context_mode:'focused',idempotency_key:'other-device',extra:'untrusted'};
+  const item={...task,conversation_id,updated_at:'2026-12-24T01:02:03.456789Z',claim_work_item_args:args};
+  for (const scope of [{},{space_id:23}]) {
+    const updated_at=scope.space_id ? '2026-12-24T09:02:03.456789+08:00' : item.updated_at;
+    const list={...one,items:[{...item,...scope,updated_at}],project_workspaces:[{...empty,space_id:23}]};
+    const offer=await sessionAssignment('work_assigned',async()=>list);
+    const prompt=assignmentPrompt('evt',offer);
+    const target={work_item_id:id,...scope};
+    assert.ok(prompt.includes(conversation_id));
+    assert.doesNotMatch(prompt,/other-device|untrusted|not included/);
+    assert.ok(prompt.includes('assess_work_item('+JSON.stringify(target)+')'));
+    const idempotency_key=crypto.createHash('sha256').update(JSON.stringify(['evt',target,'claim'])).digest('hex');
+    const claim={...target,idempotency_key,fenced:true,context_mode:'focused',expected_updated_at:updated_at};
+    assert.ok(prompt.includes('claim_work_item('+JSON.stringify(claim)+')'));
+  }
+  for (const change of [{conversation_id:'bad'}, {updated_at:'bad'}, {updated_at:undefined},
+      {claim_work_item_args:undefined}, {claim_work_item_args:{...args,work_item_id:'other'}},
+      {claim_work_item_args:{...args,context_mode:'full'}}]) {
+    assert.equal(await sessionAssignment('work_answered',async()=>({...one,items:[{...item,...change}]})),undefined);
+  }
 });
 test('complex, unsuitable or stale assignments use normal handling',async()=>{
   for (const list of [empty,null,{...one,count:2,items:[task,task]},{...one,capacity:'busy'},

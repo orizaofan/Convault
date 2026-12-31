@@ -555,7 +555,7 @@ test('revision playback respects RPC failures, IDs and retry bounds', async () =
 
 test('use the offered compact claim and reject a focus card from a different attempt or scope',async t=>{
   const item={...task,claim_work_item_args:{context_mode:'focused',idempotency_key:'other-device'}};
-  const focus={...target,...run,space_id:task.space_id,conversation_id:task.conversation_id};
+  const focus={...target,...run,space_id:task.space_id,conversation_id:task.conversation_id,status:'in_progress',lease_expired:false};
   for (const change of [{space_id:8},{conversation_id:'conv_other'},{work_item_id:'wi_other'},
                         {run_id:'run_old'},{lease_expired:true}]) {
     const {policy,claim,calls,responses}=setup(t,{list_my_work:{items:[item]},get_work_item:{focus}});
@@ -572,7 +572,7 @@ test('use the offered compact claim and reject a focus card from a different att
 });
 
 test('keep guarded page reads and stage updates bound to the active attempt',async t=>{
-  const focus={...target,...run,space_id:task.space_id,conversation_id:task.conversation_id};
+  const focus={...task,...run,status:'in_progress',lease_expired:false};
   const {policy,claim,calls}=setup(t,{get_work_item:{focus},
     report_work_progress:{ok:true,focus:{...focus,run_id:'run_old'}}});
   await claim();
@@ -581,6 +581,35 @@ test('keep guarded page reads and stage updates bound to the active attempt',asy
   assert.deepEqual(calls.at(-1).args,{...args,space_id:task.space_id});
   await assert.rejects(policy.run('report_work_progress',{...run,include_focus:true}),/Mismatched task focus/);
   await assert.rejects(policy.run('submit_work_result',result),/workflow stopped/);
+});
+
+test('check live focus automatically before result and planning writes, even without a model read',async t=>{
+  const focus={...task,...run,status:'in_progress',lease_expired:false};
+  for (const planning of [false,true]) {
+    for (const change of [null,{run_id:'run_other'},{space_id:9},{conversation_id:'conv_other'},
+                          {work_item_id:'wi_other'},{lease_expired:true},{lease_expired:undefined},{status:'cancelled'}]) {
+      const {policy,claim,calls,responses}=planning ? await planner(t) : setup(t);
+      if (planning) policy.focusSupported=true;
+      else {
+        responses.claim_work_item.context.focus=focus;
+        await claim();
+        await policy.run('report_work_progress',run);
+      }
+      responses.get_work_item={focus:{...focus,...change}};
+      const method=planning ? 'submit_collaboration_plan' : 'submit_work_result';
+      const submit=()=>policy.run(method,planning ? plan : result);
+      const start=calls.length;
+      if (change) {
+        await assert.rejects(submit(),/Mismatched task focus/);
+        await assert.rejects(submit(),/workflow stopped/);
+        assert.deepEqual(calls.slice(start).map(c=>c.name),['get_work_item']);
+      } else {
+        assert.equal((await submit()).saved,true);
+        assert.deepEqual(calls.slice(start,start+3).map(c=>c.name),['get_work_item','report_work_progress',method]);
+      }
+      assert.deepEqual(calls[start].args,{...target,space_id:7,view:'focus'});
+    }
+  }
 });
 
 test('a different workspace in the assessment or claim stops the worker',async t=>{
@@ -1050,7 +1079,7 @@ test('file contents stay scoped to the discovering assignment and its current le
   await sibling.claim();
   await assert.rejects(sibling.policy.run('read_work_attachment',args),/not referenced/);
   assert.ok(!sibling.calls.some(c=>c.name==='read_work_attachment'));
-  for (const wrong of [{conversation_id:'conv_foreign'},{run_id:'run_stale'},{attachment_id:'att_other'}]) {
+  for (const wrong of [{conversation_id:'conv_foreign'},{run_id:'run_stale'},{lease_expired:true},{attachment_id:'att_other'}]) {
     const other=setup(t,{read_work_attachment:{...data,attachment_id:'att_1',...wrong}});
     await other.claim();
     await assert.rejects(other.policy.run('read_work_attachment',{...run,attachment_id:'att_1'}),

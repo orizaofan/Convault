@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "macos": { "version": "0.4.1", "build": 11 },
+  "ios": { "version": "0.4.1", "build": 11 }
+}

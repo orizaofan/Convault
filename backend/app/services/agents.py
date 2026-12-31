@@ -13,7 +13,7 @@ from .organizations import source_token
 
 def owned(db, uid, aid, *, lock=False):
     a = db.get(Agent, aid, with_for_update=lock)
-    if a is None or a.owner_user_id != uid:
+    if a is None or a.owner_user_id != uid or db.get(AgentCredential, aid) is None:
         raise NotFound("智能体不存在 / agent not found")
     return a
 
@@ -32,6 +32,23 @@ def register(uid, token_id):
         db.flush()
         db.add(AgentCredential(agent_id=a.id, owner_user_id=uid, token_id=token_id))
         return {"id": a.id}
+
+
+def unregister(uid, aid, token_id):
+    """Remove the registration, retaining the identity referenced by historical shares."""
+    with control_session() as db:
+        # Use the same lock order as rotate. A stale confirmation must never
+        # remove a replacement connection, even if it has since expired too.
+        db.get(User, uid, with_for_update=True)
+        agent = owned(db, uid, aid, lock=True)
+        credential = db.get(AgentCredential, aid, with_for_update=True)
+        if credential.token_id != token_id:
+            raise Invalid("连接已更换，请刷新后重试 / Connection changed. Refresh and try again.")
+        if source_token(db, credential, lock=True) is not None:
+            raise Invalid("只能删除连接已失效的智能体登记 / Only disconnected agents can be removed.")
+        agent.accepting_work = False
+        db.delete(credential)
+    return {"ok": True}
 
 
 def configure(uid, aid, accepting_work):
@@ -637,6 +654,7 @@ def mine(uid, settings=None):
                                     if sp.kind == "external_room" and not is_space_member:
                                         entry["approvals"] = _private_approvals(sdb, tok.id, a.id, uid)
                                     if is_space_member:
+                                        entry["token_id"] = tok.id
                                         entry["tasks"] = [_task_entry(sdb, w)
                                                           for w in sdb.scalars(select(WorkItem).where(WorkItem.executor_token_id == tok.id,
                                                           WorkItem.status.in_(("pending", "in_progress", "waiting_for_user"))).order_by(WorkItem.created_at).limit(30))]

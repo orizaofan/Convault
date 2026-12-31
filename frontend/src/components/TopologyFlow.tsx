@@ -10,7 +10,8 @@ import {
   TopologyMachineState,
   TopologyTaskGroup,
 } from "../api";
-import { AgentAvatar } from "./Agent";
+import { AgentAvatar, TaskAvatar } from "./Agent";
+import { useCues } from "../characters/PlushMotion";
 import Icon from "./Icon";
 import { PhaseChip } from "./WorkPanel";
 import { localized, tk, tr } from "../i18n";
@@ -87,7 +88,7 @@ function computeGroupDepths(groups: TopologyTaskGroup[]): Map<string, number> {
 const inset = 11;
 const headerHeight = 20;
 const headerGap = 8;
-const rowHeight = 32;
+const rowHeight = 42;
 const rowGap = 4;
 const firstRowTop = inset + headerHeight + headerGap;
 const rowStep = rowHeight + rowGap;
@@ -176,6 +177,14 @@ export default function TopologyFlow({
   const machines = topology?.machines ?? [];
   const allGroups = topology?.task_groups ?? [];
 
+  const byTask = useMemo(() => new Map(work.map(w => [w.work_item_id, w])), [work]);
+  const cues = useCues();
+  // Branches don't carry the result ID needed to play a delivery exactly once.
+  const branchMotion = (branch: TopologyBranch) => {
+    const item = byTask.get(branch.work_item_id);
+    return item && item.status === branch.status && item.executor?.token_id === branch.executor?.token_id &&
+      item.phase?.code === branch.phase?.code && item.phase?.attempt === branch.phase?.attempt ? item : branch;
+  };
   const historyOnly = allGroups.length > 0 && !allGroups.some(g => g.open);
   const stages = useMemo(() => {
     const labels = new Map<string, string>();
@@ -231,8 +240,8 @@ export default function TopologyFlow({
     const TOP_PAD = 48;
     const BOTTOM_PAD = 24;
     const MACHINE_X = 24;
-    const MACHINE_W = 242;
-    const MACHINE_H = 66;
+    const MACHINE_W = 274;
+    const MACHINE_H = 70;
     const MACHINE_GAP = 10;
 
     if (visibleGroups.length === 0) {
@@ -706,6 +715,14 @@ export default function TopologyFlow({
               {machines.map((m) => {
                 const mp = layout.mPos.get(m.token_id);
                 if (!mp) return null;
+                // Only borrow a specific gesture when it unambiguously matches the node.
+                const active = m.active_work_ids?.length === 1 ? byTask.get(m.active_work_ids[0]) : undefined;
+                const finishing = (m.state === "ready" || m.state === "standby") && !m.running_here
+                  ? work.find(w => w.executor?.token_id === m.token_id && w.status === "completed" &&
+                      cues.get(w.work_item_id)?.beat === "delivery") : undefined;
+                const current = active?.executor?.token_id === m.token_id &&
+                  ((m.state === "executing" && active.phase?.code === "running") ||
+                   (m.state === "waiting_user" && active.status === "waiting_for_user")) ? active : finishing;
                 const canPick = !readOnly && !!onDispatchMachines && canAssignMachine(m);
                 const checked = validSelected.includes(m.token_id);
                 const dimmed = focusState && !focusState.activeTokens.has(m.token_id);
@@ -726,12 +743,12 @@ export default function TopologyFlow({
                         aria-label={tr("选择机器 {name}", { name: m.name })}
                       />
                     )}
-                    <AgentAvatar
+                    {current ? <TaskAvatar work={current} size={44} boost={14} /> : <AgentAvatar
                       seed={m.token_id}
-                      size={28}
+                      size={44}
                       state={m.state === "executing" ? "orbit" : m.state === "waiting_user" ? "doubt" : m.state === "stalled" ? "alert" : "idle"}
-                      live={m.state === "executing"}
-                    />
+                      live={m.state === "executing" || m.state === "waiting_user"} priority={16}
+                    />}
                     <div className="topo-machine-body">
                       <div className="topo-machine-top">
                         <span className="topo-machine-name" title={m.name}>{m.name}</span>
@@ -818,12 +835,7 @@ export default function TopologyFlow({
                             }}
                           >
                             {b.executor ? (
-                              <AgentAvatar
-                                seed={b.executor.token_id}
-                                size={17}
-                                state={branchRunning(b) ? "orbit" : b.status === "waiting_for_user" ? "doubt" : b.status === "in_progress" ? "alert" : "idle"}
-                                live={branchRunning(b)}
-                              />
+                              <TaskAvatar work={branchMotion(b)} size={32} boost={10} />
                             ) : (
                               <Icon name="task" size={13} />
                             )}

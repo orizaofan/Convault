@@ -58,3 +58,10 @@ def test_five_agents_parallel_delivery_unblocks_summary_once(client,anon,monkeyp
     assert wakes==[final],wakes
     summary=tool(anon,tokens[0],'claim_work_item',work_item_id=final,idempotency_key='five-summary',fenced=True)
     assert summary.get('claimed'),summary.get('error')
+    # Reading the list after delivery must not depend on unread results or live leases.
+    assert tool(anon,tokens[0],'submit_work_result',run_id=summary['run_id'],lease_token=summary['lease_token'],
+                summary='Complete',idempotency_key='five-final-result')['saved']
+    members = {t['id'] for t in tokens}
+    listing = client.get('/api/conversations',headers=h).json()['items']
+    assert set(next(c for c in listing if c['id']==cid)['avatar_token_ids']) == members
+    assert set(client.get(f'/api/conversations/{cid}',headers=h).json()['avatar_token_ids']) == members

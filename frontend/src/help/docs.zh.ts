@@ -216,7 +216,11 @@ export const HELP_DOCS_ZH: Record<HelpTopicId, HelpDoc> = {
         blocks: [
           {
             kind: "p",
-            text: "先在「设置 › 智能体访问令牌」创建令牌并保存密钥，然后在支持 Streamable HTTP MCP 的客户端中配置端点与 Bearer Token：",
+            text: "为每个智能体分别创建令牌，用创建页生成的专属配置。下例中的 review 需按连接更名，密钥只存入该客户端的私有凭据库或单独注入该进程。将 tok_REPLACE_ME 替换为创建页提供的公开连接 ID。用 whoami 核对 connection_id，错配就停止。",
+          },
+          {
+            kind: "p",
+            text: "新建令牌时选「交给智能体配置」，接入说明会引导智能体核对身份并安装交付和复核 Skill。已有连接可从「接入自检」复制 Skill 安装指令。客户端可能要求重载或批准写入。无法安装时仍可按需读取。",
           },
           {
             kind: "code",
@@ -225,13 +229,13 @@ export const HELP_DOCS_ZH: Record<HelpTopicId, HelpDoc> = {
           },
           {
             kind: "code",
-            label: "Claude Code CLI",
-            code: `claude mcp add --transport http convault {{mcpUrl}} \\\n  --header "Authorization: Bearer <你的令牌>"`,
+            label: "Claude Code · MCP JSON",
+            code: `{"mcpServers":{"convault_review":{"type":"http","url":"{{mcpUrl}}","headers":{"Authorization":"Bearer <LOCAL_SECRET>","X-Convault-Identity":"tok_REPLACE_ME"}}}}`,
           },
           {
             kind: "code",
-            label: "Codex (~/.codex/config.toml)",
-            code: `[mcp_servers.convault]\nurl = "{{mcpUrl}}"\nbearer_token_env_var = "CONVAULT_TOKEN"`,
+            label: "Codex · config.toml",
+            code: `[mcp_servers.convault_review]\nurl = "{{mcpUrl}}"\nbearer_token_env_var = "CONVAULT_TOKEN_REVIEW"\nhttp_headers = { "X-Convault-Identity" = "tok_REPLACE_ME" }`,
           },
         ],
       },

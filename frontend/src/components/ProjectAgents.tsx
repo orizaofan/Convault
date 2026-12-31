@@ -1,4 +1,7 @@
 import { SettingsBlock } from "./SettingsBlock";
+import { AgentAvatar } from "./Agent";
+import { ChangeLook } from "../characters/AgentChoice";
+import { inheritAgentLook } from "../characters/Character";
 import { AskAssistant } from "./AskAssistant";
 import Icon from "./Icon";
 import { QrScannerModal } from "./QrCode";
@@ -319,7 +322,7 @@ export default function ProjectAgents({
           : p.accepting_work ? tr("可接新任务") : tr("已暂停接新任务");
         return <article key={p.agent_id} className="space-bot">
           <div className="bot-identity">
-            <span className="bot-mark"><Icon name="agent" size={21} /></span>
+            {p.token_id ? <AgentAvatar seed={p.token_id} size={36} /> : <span className="bot-mark"><Icon name="agent" size={21} /></span>}
             <div className="org-grow">
               <div className="share-actions">
                 <strong>{p.name}</strong>
@@ -334,6 +337,7 @@ export default function ProjectAgents({
               {p.policy?.workspace_role && <div className="small" dir="auto">{tr("此空间的职责")} · {p.policy.workspace_role}</div>}
             </div>
           </div>
+          {active && p.token_id && <ChangeLook key={p.token_id} agent={{ id: p.token_id, name: p.name }} />}
           {writable && <div className="share-actions">
             {privateRoom && active && p.accepting_work && mode !== "discuss_only" && p.token_id &&
               <AskAssistant key={p.token_id} spaceId={spaceId} agent={{ name: p.name, token_id: p.token_id }} />}
@@ -408,11 +412,12 @@ export default function ProjectAgents({
                 if (!(await ensureBotRiskAcknowledged())) return;
                 await run(
                   async () => {
-                    await api("POST", `/api/spaces/${spaceId}/participants`, {
+                    const joined = await api<{ token_id: string }>("POST", `/api/spaces/${spaceId}/participants`, {
                       agent_id: agent,
                       policy: { dispatch_mode: targetMode },
                       ...leaseArgs,
                     });
+                    inheritAgentLook(own.find(a => a.id === agent)?.token_id, joined.token_id);
                     setAgent("");
                   },
                   tr("已将智能体加入当前空间"),

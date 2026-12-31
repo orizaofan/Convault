@@ -20,10 +20,12 @@ import ListMotion from "./ListMotion";
 import Menu, { menuBlock, type MenuItem } from "./Menu";
 import UserAvatar from "./UserAvatar";
 import { ACTION_LABEL, conversationStatus, PhaseChip, phaseBadge, progressLine, needsMyApproval } from "./WorkPanel";
-import { AgentAvatar, ConversationAvatar } from "./Agent";
+import { TaskAvatar, ConversationAvatar } from "./Agent";
 import { locale, localized, setLocale, speakerLabel, tk, tr } from "../i18n";
-import { MOTION_LABEL, MOTION_STATES, type MotionState, setMotionPreview, useAppearance, useMotionPreview } from "../characters/Character";
-import { conversationMotion, taskMotion, type MotionGesture } from "../characters/motion";
+import { MOTION_LABEL, MOTION_STATES, type MotionState, setMotionPreview, suggestConversationLooks, useAppearance, useMotionPreview } from "../characters/Character";
+import { useCues } from "../characters/PlushMotion";
+import { conversationMotion } from "../characters/motion";
+import { conversationMembers } from "../characters/ensemble";
 import { conversationDraftPreview } from "../drafts";
 import { useInstallPrompt } from "../pwa";
 import { isSseLive, notifyDesktop, subscribeEvents } from "../events";
@@ -35,8 +37,6 @@ function roomLabel(sp: SpaceSummary) {
   return sp.role === "viewer" ? tr("受邀 · 只读") : tr("受邀 · 可编辑");
 }
 
-const GESTURE_MS = { notify: 2200, burst: 1600 };
-
 interface Props {
   activeId: string | null;
   activeSpace?: SpaceSummary | null;
@@ -46,9 +46,7 @@ interface Props {
   onSelectSpace?: (spaceId: number | null) => void;
   onSpacesChanged?: () => void;
   workCache: WorkCache;
-  loadedWorkConversations: ReadonlySet<string>;
   onWorkLoaded: WorkRead;
-  onGesturesChanged: (g: Record<string, MotionGesture>) => void;
   version: number;
   messageVersion: number;
   deleted: ReadonlySet<string>; // hidden at once, before the list reloads
@@ -61,7 +59,7 @@ interface Props {
   onOpenCommandPalette?: () => void;
 }
 
-export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, loadedWorkConversations, onWorkLoaded, onGesturesChanged, version, messageVersion, deleted, onLoaded, userId = null, isAdmin = false, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
+export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace = null, spaces = [], onSelectSpace, onSpacesChanged, workCache, onWorkLoaded, version, messageVersion, deleted, onLoaded, userId = null, isAdmin = false, username, avatarUrl = null, onLogout, onOpenCommandPalette }: Props) {
   const [spaceMenuOpen, setSpaceMenuOpen] = useState(false);
   const [createSpaceOpen, setCreateSpaceOpen] = useState(false);
   useEffect(() => {
@@ -294,10 +292,11 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
       setListError(false);
       setLoaded(true);
       setUnfiltered(!showArchived && !q);
-      setItems(next);
+      const conversations = suggestConversationLooks(next, items);
+      setItems(conversations);
       setNextCursor(r.next_cursor);
       if (typeof r.archived_count === "number") setArchivedCount(r.archived_count);
-      onLoaded(next);
+      onLoaded(conversations);
     } catch {
       if (id === reqId.current) setListError(true);
     } finally {
@@ -426,27 +425,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
     };
   }, [attention]);
 
-  // Short gestures for what just arrived (a new message elsewhere, a new result), then back to quiet.
-  const [gestures, setGestures] = useState<Record<string, { state: MotionGesture }>>({});
-  const lastSeen = useRef<Map<string, string>>(new Map());
-  const resultsSeen = useRef<Set<string>>(new Set());
-  const tasksSeen = useRef<Set<string>>(new Set());
-  const resultsPrimed = useRef(false);
-  const convsSeen = useRef<ReadonlySet<string>>(new Set());
-  function gesture(id: string, g: "notify" | "burst") {
-    const entry = { state: g };
-    setGestures((cur) => g === "notify" && cur[id]?.state === "burst" ? cur : ({ ...cur, [id]: entry }));
-    setTimeout(() => setGestures((cur) => (cur[id] === entry ? Object.fromEntries(Object.entries(cur).filter(([k]) => k !== id)) : cur)), GESTURE_MS[g]);
-  }
-  useEffect(() => { onGesturesChanged(Object.fromEntries(Object.entries(gestures).map(([id, g]) => [id, g.state]))); }, [gestures, onGesturesChanged]);
-  useEffect(() => {
-    for (const c of items) {
-      const at = c.last_message_at ?? "";
-      const before = lastSeen.current.get(c.id);
-      if (before !== undefined && at > before && c.last_message?.speaker_kind !== "user" && c.last_message?.speaker_kind !== undefined && !c.last_message.work_kind) gesture(c.id, "notify");
-      lastSeen.current.set(c.id, at);
-    }
-  }, [items]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cues = useCues();
   const tasksByConv = new Map<string, WorkSummary[]>();
   for (const { item: w } of Object.values(workCache)) {
     if (!showNotice(w)) continue;
@@ -466,18 +445,6 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
     return w.grouped_results && current.latest_result_message_id === w.latest_result_message_id
       ? { ...row, grouped_results: w.grouped_results } : row;
   };
-  useEffect(() => {
-    const globalTasks = new Set((sections ?? []).flatMap(s => s.items.map(w => w.work_item_id)));
-    for (const { item: w } of Object.values(workCache)) {
-      const result = w.latest_result_message_id;
-      // An old delivered task discovered by opening its conversation is not a fresh delivery.
-      if (result && !resultsSeen.current.has(result) && resultsPrimed.current && w.phase?.code === "result_new" && (tasksSeen.current.has(w.work_item_id) || globalTasks.has(w.work_item_id) || convsSeen.current.has(w.conversation_id))) gesture(w.conversation_id, "burst");
-      if (result) resultsSeen.current.add(result);
-      tasksSeen.current.add(w.work_item_id);
-    }
-    convsSeen.current = loadedWorkConversations;
-    if (sections !== null) resultsPrimed.current = true;
-  }, [sections, workCache, loadedWorkConversations]); // eslint-disable-line react-hooks/exhaustive-deps
   const appearance = useAppearance();
   const preview = useMotionPreview();
   const { canInstall, promptInstall } = useInstallPrompt();
@@ -754,6 +721,17 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
                 <span className={`mobile-avatar-dot${stewardNeeds > 0 ? " urgent" : ""}`} aria-hidden />
               )}
             </Menu>
+            {/* The iPhone profile uses the same actions without opening the web account sheet. */}
+            <div hidden data-phone-part="profile"
+              data-steward-needs={activeSpace ? undefined : stewardNeeds}
+              data-steward-pending={!activeSpace && stewardPending || undefined}
+              data-backup-due={!activeSpace && !!backupDue || undefined}
+            >
+              <button type="button" data-phone-action="archive" onClick={() => setShowArchived(true)}>
+                {tr("已归档的会话")}
+              </button>
+              {!DESIGN_PREVIEW && <button type="button" data-phone-action="logout" onClick={onLogout}>{tr("退出登录")}</button>}
+            </div>
             {spaceSwitcherNode}
           </div>
         )}
@@ -923,7 +901,7 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
                 .map((x) => (
                   <TaskSection key={x.key} section={x} place="sidebar" label={SECTION_LABEL[x.key]} heading="h4">
                     {x.items.map((w) => (
-                      <TaskRow key={w.work_item_id} w={currentTask(w)} recent={x.key === "recent"} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />
+                      <TaskRow key={w.work_item_id} w={currentTask(w)} active={w.conversation_id === activeId && window.location.hash.includes(w.work_item_id)} />
                     ))}
                     <TaskPages section={x} />
                   </TaskSection>
@@ -967,8 +945,8 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
           const tasks = quiet ? [] : tasksByConv.get(c.id) ?? [];
           const readOnly = activeSpace?.archived || activeSpace?.role === "viewer";
           const badge = conversationStatus(tasks, readOnly);
-          const auto = conversationMotion(tasks, quiet ? undefined : gestures[c.id]?.state);
-          const shown: MotionState = preview?.target === c.id ? preview.state : auto.state;
+          const auto = conversationMotion(tasks, cues, quiet ? undefined : cues.get("msg:" + c.id));
+          const demo = preview?.target === c.id ? preview.state : undefined;
           const draft = c.id !== activeId ? conversationDraftPreview(c.id) : null;
           const link = (
             <a
@@ -985,7 +963,10 @@ export default function Sidebar({ onInviteProject, activeId, onClip, activeSpace
               aria-current={c.id === activeId ? "page" : undefined}
               title={tr("{message_count} 条消息{v}{v2}", { message_count: c.message_count, v: c.attachment_count ? tr(" · {attachment_count} 个文件", { attachment_count: c.attachment_count }) : "", v2: c.created_via === "im" ? " · IM" : "" })}
             >
-              <ConversationAvatar id={c.id} size={36} state={shown} live={shown !== "idle" || c.id === activeId || (!activeId && index < 2)} priority={preview?.target === c.id ? 9 : c.id === activeId ? 4 + auto.priority : auto.priority + (gestures[c.id] ? 2 : 0)} />
+              <ConversationAvatar id={c.id} members={conversationMembers(c, tasks)} suggestion={c.suggestedFinish}
+                size={36} state={demo ?? auto.state} action={demo ? undefined : auto.action}
+                live={!!demo || (!quiet && auto.live && (auto.state !== "idle" || c.id === activeId || (!activeId && index < 2)))}
+                priority={demo ? 12 : auto.priority + (c.id === activeId ? 2 : 0)} />
               <div className="conv-meta">
                 <div className="conv-top">
                   <span className="conv-title" data-phone-preview="title">{c.title}</span>
@@ -1098,7 +1079,7 @@ export const taskSignature = (sections: ContinueSection[], current: (w: WorkSumm
   sections.map(x => x.key + ":" + x.items.map(w => w.work_item_id + phaseBadge(current(w), false)[0]).join()).join("|");
 
 /** A task as one compact row: title, status, the record that matters, and the next step. */
-export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active: boolean; recent?: boolean }) {
+export function TaskRow({ w, active }: { w: WorkSummary; active: boolean }) {
   const { answer, refresh } = useContinueTasks();
   const canAnswer = answer && w.action === "answer" && w.status === "waiting_for_user"
     && w.excerpt?.kind === "question" && w.excerpt.message_id;
@@ -1109,29 +1090,31 @@ export function TaskRow({ w, active, recent = false }: { w: WorkSummary; active:
   const line = stuck ? stuckLine(stuck) : w.phase ? progressLine(w, !answer) : null;
   const action = needsMyApproval(w, !answer) ? "approve_execution" :
     !answer || w.action === "approve_execution" ? (w.action === "open_result" ? "open_result" : "follow") : w.action;
-  const compact = recent && ex?.kind === "result" && w.phase?.code === "delivered" && !w.phase.new_result && !w.outstanding_inputs;
+  const time = listTime(w.updated_at);
   const details = (
     <a data-task-id={w.work_item_id} title={line ?? undefined} href={spaceHash(`#/c/${w.conversation_id}/w/${w.work_item_id}`)} data-motion-id={w.work_item_id} data-motion-state={phaseBadge(w, !answer)[0]} className={`conv-item work-item-row ${active ? "active" : ""}`} aria-current={active ? "page" : undefined}>
-      {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
       <div className="conv-meta">
         <div className="conv-top">
           <TaskTitle title={w.title} />
-          <PhaseChip w={w} readOnly={!answer} variant="list" />
+          <PhaseChip w={w} readOnly={!answer} variant="mark" />
         </div>
-        <span className="conv-time">
+        <span className="conv-time" title={time}>
           {w.phase?.new_result && <span className="row-unread" aria-hidden />}
-          {listTime(w.updated_at)}
+          <span className={w.phase?.new_result ? "sr-only" : undefined}>{time}</span>
         </span>
         <div className="conv-sub">
+          <TaskAvatar work={w} size={18} />
           <span className="work-row-where">
-            {why && <span aria-hidden="true">{phaseBadge(w, !answer)[0]} · </span>}
-            {w.executor?.name ?? tr("未指定执行者")} · {w.conversation_title}
+            {why && w.phase?.code !== "unassigned" && <span aria-hidden="true">{phaseBadge(w, !answer)[0]} · </span>}
+            <span className="task-executor">{w.executor?.name ?? tr("未指定执行者")}</span> · {w.conversation_title}
           </span>
         </div>
         {stuck && <div className="stuck-line">{line}</div>}
         {ex && (
-          <div className={compact ? "work-row-excerpt compact" : "work-row-excerpt"}>
-            <span className="muted">{ex.kind === "result" && ex.round ? tr("第 {round} 轮", { round: ex.round }) : EXCERPT_LABEL[ex.kind]}{tr("：")}</span>
+          <div className="work-row-excerpt">
+            <span className={ex.kind === "result" && ex.round === 1 ? "sr-only" : "muted"}>
+              {ex.kind === "result" && ex.round ? tr("第 {round} 轮", { round: ex.round }) : EXCERPT_LABEL[ex.kind]}{tr("：")}
+            </span>
             {ex.text || (ex.files ? tr("{files} 个文件", { files: ex.files }) : "")}
           </div>
         )}

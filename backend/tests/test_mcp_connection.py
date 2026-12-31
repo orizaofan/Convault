@@ -143,3 +143,49 @@ def test_held_work_is_silent_until_the_owner_agrees(client, anon, two):  # noqa:
     assert poll(anon, two["mine"], mine)["events"] == []
     ok(two["li"].post(f"/api/work-items/{wid}/cancel", json={}, headers=two["headers"]))
     assert kinds(poll(anon, two["mine"], mine)) == ["request"]
+
+
+def test_skill_guides_are_pinned_read_only_and_scoped_to_the_release(client, anon):
+    from hashlib import sha256
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2] / "agent" / "skills"
+    public = anon.get("/agent/skills")
+    assert public.status_code == 200
+    skills = public.json()
+    assert skills == client.get("/api/config").json()["agent_skills"]
+    assert {s["name"] for s in skills} == {"convault-work", "convault-review"}
+    token = make_token(client, "reader", [new_conversation(client, "skill")["id"]])
+    resources = {r["uri"] for r in rpc(anon, token, "resources/list")["result"]["resources"]}
+    instructions = told(anon, token, "?tools=core")
+    guidance = tool(anon, token, "whoami")["skill_guidance"]
+    assert guidance in instructions and "SKILL.md" in guidance
+    for s in skills:
+        assert s["uri"] in resources and s["uri"] in instructions
+        assert s["version"] in instructions
+        r = anon.get(f"/agent/skills/{s['name']}/SKILL.md")
+        assert r.content == (root / s["name"] / "SKILL.md").read_bytes()
+        head = anon.head(f"/agent/skills/{s['name']}/SKILL.md")
+        assert head.status_code == 200 and not head.content
+        assert head.headers["etag"] == r.headers["etag"]
+        assert head.headers["x-convault-skill-version"] == s["version"]
+        assert r.headers["content-type"].startswith("text/plain")
+        assert r.headers["etag"] == f'"{s["sha256"]}"'
+        assert s["sha256"] == sha256(r.content).hexdigest()
+        assert s["version"] == s["sha256"][:12]
+        result = rpc(anon, token, "resources/read", headers={"Mcp-Name": s["uri"]}, uri=s["uri"])
+        assert result["result"]["contents"][0]["text"].encode() == r.content
+    assert anon.get("/agent/skills/unlisted/SKILL.md").status_code == 404
+    assert anon.get("/agent/skills/convault-work/agents/openai.yaml").status_code == 404
+    assert "claim_work_item" not in names(anon, token)
+
+
+def test_skill_snapshot_ignores_unknown_mismatched_and_linked_files(tmp_path):
+    from app.agent_skills import _load
+
+    for name in ("other", "convault-work", "convault-review"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "other/SKILL.md").write_text("---\nname: other\n---\n")
+    (tmp_path / "convault-review/SKILL.md").write_text("---\nname: convault-work\n---\n")
+    (tmp_path / "convault-work/SKILL.md").symlink_to(tmp_path / "convault-review/SKILL.md")
+    assert _load(tmp_path) == {}

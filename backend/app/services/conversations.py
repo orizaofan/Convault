@@ -9,13 +9,13 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import and_, case, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session, raiseload
 
 from .. import clock
 from ..events import publish_event
-from ..models import ApiToken, Attachment, Conversation, Message
+from ..models import ApiToken, Attachment, Conversation, Message, WorkItem
 from .boards import BoardSnapshot
 
 
@@ -71,6 +71,41 @@ def conversation_dict(c: Conversation, *, detail: bool = False) -> dict[str, Any
         d["description"] = c.description
         d["description_updated_at"] = iso(c.description_updated_at)
     return d
+
+
+def avatar_members(db: Session, conversation_ids: list[str]) -> dict[str, list[str]]:
+    """Public identities for the web UI, including completed work after notices disappear.
+
+    Bound both indexed lookups per visible conversation. A newer user message must
+    not displace a team, and a grant alone never makes a token a participant.
+    """
+    if not conversation_ids:
+        return {}
+    tasks = (
+        select(WorkItem.executor_token_id.label("tid"), WorkItem.updated_at.label("at"))
+        .where(WorkItem.conversation_id == Conversation.id, WorkItem.status != "cancelled",
+               WorkItem.executor_token_id.is_not(None))
+        .order_by(WorkItem.updated_at.desc(), WorkItem.id).limit(10).lateral()
+    )
+    messages = (
+        select(Message.created_by_token_id.label("tid"), Message.created_at.label("at"), Message.source_kind)
+        .where(Message.conversation_id == Conversation.id)
+        .order_by(Message.seq.desc()).limit(32).lateral()
+    )
+    visible = Conversation.id.in_(conversation_ids)
+    participants = (
+        select(Conversation.id, tasks.c.tid, tasks.c.at).join(tasks, true()).where(visible)
+        .union_all(select(Conversation.id, messages.c.tid, messages.c.at).join(messages, true())
+                   .where(visible, messages.c.source_kind == "agent", messages.c.tid.is_not(None)))
+        .subquery()
+    )
+    rows = select(participants).order_by(participants.c.at.desc(), participants.c.tid)
+    members: dict[str, list[str]] = {}
+    for cid, tid, _ in db.execute(rows):
+        group = members.setdefault(cid, [])
+        if len(group) < 5 and tid not in group:
+            group.append(tid)
+    return members
 
 
 def last_messages(db: Session, conversation_ids: list[str]) -> dict[str, dict[str, Any]]:

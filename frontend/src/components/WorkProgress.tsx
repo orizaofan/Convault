@@ -26,6 +26,8 @@ export function progressStamp(w: WorkSummary) {
   const ph = w.phase;
   return ph?.claimed_at && w.status === "in_progress"
     ? tr("第 {attempt} 次执行 · {time} 领取", { attempt: ph.attempt ?? 1, time: formatDateTime(ph.claimed_at) })
+    : ph?.assessed_at && w.status === "pending" && ph.wake_receipt?.ok !== false
+      ? tr("查看任务 · {time}", { time: formatDateTime(ph.assessed_at) })
     : ph?.wake_receipt && w.status === "pending"
       ? tr("通知回执 · {time}", { time: formatDateTime(ph.wake_receipt.at) })
       : null;

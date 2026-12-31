@@ -117,7 +117,7 @@ try {
   await drawer.getByLabel("搜索文件名").fill("xyz-unknown");
   await drawer.getByText("共 1 个文件（已筛选）").waitFor();
   assert((await drawer.locator(".file-row", { hasText: "数据.xyz-unknown" }).count()) === 1, "unknown type listed under 其他");
-  assert((await drawer.locator(".file-row .file-badge").first().innerText()).trim() === "XYZ-", "unknown type gets a generic badge");
+  assert(await drawer.locator('.file-row .file-badge[data-kind="other"]').count() === 1, "unknown type gets a generic badge");
   await drawer.getByLabel("搜索文件名").fill("");
   await drawer.getByRole("button", { name: "全部" }).click();
   await drawer.getByText("共 34 个文件").waitFor();

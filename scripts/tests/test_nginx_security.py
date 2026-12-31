@@ -21,7 +21,11 @@ NGINX = shutil.which("nginx") or ("/usr/sbin/nginx" if Path("/usr/sbin/nginx").e
 
 class Upstream(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
+        self.send_response(410 if self.path == "/gone" else 503 if self.path == "/busy" else 200)
+        if self.path in ("/gone", "/busy"):
+            self.send_header("X-Request-ID", "1" * 32 if self.path == "/gone" else "2" * 32)
+        else:
+            self.send_header("X-Request-ID", "AUDITSECRET")
         self.send_header("Content-Length", "2")
         self.end_headers()
         self.wfile.write(b"ok")
@@ -58,6 +62,7 @@ http {{
         listen 127.0.0.1:{port};
         include {ROOT}/deploy/nginx/convault-security-server.conf;
         access_log {root}/access.log convault_secure;
+        location = /edge-busy {{ return 503; }}
         location /app/ {{ proxy_pass http://127.0.0.1:{upstream.server_port}/; }}
         location / {{ proxy_pass http://127.0.0.1:{upstream.server_port}; }}
     }}
@@ -67,13 +72,19 @@ http {{
             process = subprocess.Popen([NGINX, "-p", directory, "-c", str(config)],
                                        stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
+            ids = {}
+
             def request(path, method="GET"):
                 conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
                 try:
-                    conn.request(method, path, headers={"User-Agent": "cvs_AUDITSECRET123456",
+                    conn.request(method, path, headers={"X-Request-ID": "f" * 32, "User-Agent": "cvs_AUDITSECRET123456",
                                                        "Referer": "/s/cvs_AUDITSECRET123456"})
                     response = conn.getresponse()
                     response.read()
+                    rid = response.getheader("X-Request-ID")
+                    self.assertRegex(rid, "^[a-f0-9]{32}$")
+                    self.assertNotEqual(rid, "f" * 32)
+                    ids[path] = rid
                     return response.status
                 finally:
                     conn.close()
@@ -89,6 +100,14 @@ http {{
                         time.sleep(0.02)
                 else:
                     self.fail("isolated nginx did not start")
+                self.assertEqual(request("/gone"), 410)
+                self.assertEqual(request("/app/busy"), 503)
+                self.assertEqual(request("/edge-busy"), 503)
+                self.assertEqual(ids["/gone"], "1" * 32)
+                self.assertEqual(ids["/app/busy"], "2" * 32)
+                self.assertEqual(request("/app/dl/cvd_AUDITSECRET/report-AUDITSECRET.pdf?test=AUDITSECRET"), 200)
+                self.assertEqual(request("/api/attachments/AUDITSECRET/content?token=AUDITSECRET"), 200)
+                self.assertEqual(request("/unknown/AUDITSECRET"), 200)
                 for prefix in ("", "/app"):
                     for path in ("/s/cvs_", "/dl/cvd_", "/i/cvi_", "/join/cvr_",
                                  "/api/space-invites/cvp_", "/api/org-invites/cvo_",
@@ -109,6 +128,9 @@ http {{
                 thread.join(timeout=5)
             logs = (root / "access.log").read_text()
             self.assertNotIn("AUDITSECRET", logs)
+            self.assertIn("/api/attachments/*/content", logs)
+            for path, status in (("/gone", "410"), ("/app/busy", "503"), ("/edge-busy", "-")):
+                self.assertIn(f'request_id={ids[path]} upstream_status="{status}" upstream_seconds=', logs)
             self.assertIn("/dl/[redacted]", logs)
             self.assertIn("/api/auth/signup-invites/[redacted]", logs)
             self.assertIn("/[redacted-capability]", logs)

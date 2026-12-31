@@ -306,7 +306,7 @@ def build_conversation_topology(db: Session, p: Principal, conversation_id: str)
         for w in members:
             sm = work_svc.summary(db, w)
             run = latest_run_by_item.get(w.id)
-            if w.status == "completed":
+            if w.status == "completed" and not sm["outstanding_inputs"]:
                 completed_cnt += 1
             if w.executor_token_id:
                 if w.status == "in_progress":

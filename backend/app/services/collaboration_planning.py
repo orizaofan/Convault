@@ -23,7 +23,7 @@ def without_prompt(text):
 
 def start(settings, p, *, conversation_id, client_message_id, title, instructions, material_ids,
           executor_token_ids, coordinator_token_id=None, reviewer_user_id=None, grant_private=False, requirement_evidence=None,
-          grant_token_ids=None, allow_rework=None, attachment_ids=None):
+          grant_token_ids=None, allow_rework=None, attachment_ids=None, attachment_required=False):
     collaboration._human(p)
     if not 2 <= len(executor_token_ids) <= 5 or len(set(executor_token_ids)) != len(executor_token_ids):
         raise Invalid('Choose 2–5 distinct participants')
@@ -33,6 +33,8 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
     payload = dict(conversation_id=conversation_id, title=title, instructions=instructions, material_ids=material_ids,
         executor_token_ids=executor_token_ids, coordinator_token_id=coordinator, reviewer_user_id=reviewer_user_id,
         user_id=p.user_id)
+    if attachment_required:
+        payload["attachment_required"] = True
     if attachment_ids:
         refs = [*material_ids, *attachment_ids]
         if len(refs) > work.MAX_MATERIALS or len(set(refs)) != len(refs):
@@ -105,7 +107,7 @@ def start(settings, p, *, conversation_id, client_message_id, title, instruction
             material_ids = [*material_ids, *attachment_ids]
         data = work.create(settings, p, conversation_id=conversation_id,
             title=title.strip() or instructions.strip().split('\n')[0][:60], objective=instructions,
-            instructions=instructions,
+            instructions=instructions, attachment_required=attachment_required,
             material_ids=material_ids, executor=coordinator, session=db, grant_private=grant_private,
             grant_access=coordinator in grants, requirement_evidence=requirement_evidence)
         root = db.get(WorkItem, data['work_item']['work_item_id'])
@@ -174,6 +176,7 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
             Message.work['kind'].astext.in_(work.INPUT_KINDS)).order_by(Message.seq)))
         if any(m.seq > run.inputs_seen_seq for m in inputs):
             raise Invalid('New user input arrived; call report_work_progress and incorporate it before dispatch')
+        work.check_inputs(db, root, run)
         objective = '\n\n'.join(without_prompt(m.text) for m in inputs)[:8000]
         raw_material_ids = list(dict.fromkeys(ref['id'] for m in inputs for ref in (m.work or {}).get('refs', [])))
         if len(raw_material_ids) > work.MAX_MATERIALS:
@@ -202,6 +205,7 @@ def submit(settings, p, *, run_id, branches, summary_instructions, idempotency_k
                                 if ref['id'] in material_ids and ref.get('requirement_evidence')}
         result = collaboration.create(settings, owner, conversation_id=root.conversation_id,
             client_message_id='coord:' + root.id, title=root.title, instructions=objective,
+            attachment_required=root.attachment_required,
             material_ids=material_ids, branches=branches, summary_executor_token_id=tok.id,
             summary_instructions=summary_instructions, reviewer_user_id=cfg['reviewer_user_id'], session=db,
             requirement_evidence=requirement_evidence, grant_access=False, caller_token_id=tok.id)

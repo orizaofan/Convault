@@ -50,10 +50,14 @@ function freshPreview(pair) { return pair && performance.now()-pair.at<10000; }
 function singleOffer(item,assessment) {
   return {items:[listedItem(item)],count:1,claimable:[item.work_item_id],assessment};
 }
-function checkFocus(card, task, runId) {
+function checkScope(card, task, runId) {
   check(card?.work_item_id===task.work_item_id && card.conversation_id===task.conversation_id &&
     (card.space_id ?? null)===(task.space_id ?? null) &&
     (!runId || (card.run_id===runId && !card.lease_expired)), 'Mismatched task focus');
+}
+function checkFocus(card, task, runId) {
+  checkScope(card,task,runId);
+  if (runId) check(card.lease_expired===false && card.status==='in_progress','Mismatched task focus');
 }
 const expiredOwnRun = task => task.status === 'in_progress' && task.phase?.code === 'stalled' &&
   task.current_run?.mine === true && task.current_run.lease_expired === true && id(task.current_run.run_id) &&
@@ -669,7 +673,7 @@ export class AssignedWork {
       if (end!=null && offset>0 && offset>=end)
         return {available:false,issue:'end_of_section',next_text_offset:null};
       const data=await call(name,{...args,...target});
-      checkFocus(data,task,run_id);
+      checkScope(data,task,run_id);
       check(data.attachment_id===args.attachment_id,'Unexpected attachment');
       if (data.kind==='docx' && data.available && data.next_text_offset===null &&
           data.text_offset===offset && typeof data.text==='string' && (data.text.length || !offset)) {
@@ -755,6 +759,10 @@ export class AssignedWork {
     if (current.candidates && name==='submit_work_result' && args.outcome!=='failed')
       return {saved:false,next_step:'Use submit_collaboration_plan with all selected candidates.'};
     if (planning || name==='submit_work_result') {
+      // Recheck before renewing: an expired lease must not be revived by the final heartbeat.
+      if (this.focusSupported || current.context.focus) {
+        await this.execute('get_work_item',{work_item_id:task.work_item_id,view:'focus'});
+      }
       const latest=await this.execute('report_work_progress',{run_id},true);
       if(current.handoff) return {saved:false,handoff_requested:latest.handoff_requested,next_step:'release_work_item'};
       if (planning && current.inputs?.length)
@@ -913,6 +921,7 @@ function workCatalog(available,policy) {
   policy.inlineAssessment=true;
   policy.inlineCorrection=available.some(t=>t.name==='steward_review_correction');
   policy.versionedClaims=available.some(t=>t.name==='claim_work_item' && t.inputSchema?.properties?.expected_updated_at);
+  policy.focusSupported=available.some(t=>t.name==='get_work_item' && t.inputSchema?.properties?.view?.enum?.includes('focus'));
   policy.atomicRevision=available.some(t=>t.name===returnTool.name);
   const catalog=available.filter(t=>tools.has(t.name) && t.name!==returnTool.name).map(publicTool);
   const names=new Set(catalog.map(t=>t.name));

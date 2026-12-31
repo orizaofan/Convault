@@ -860,6 +860,7 @@ class UploadSession(Base):
     """
 
     __tablename__ = "upload_sessions"
+    work_run_id: Mapped[str | None] = mapped_column(String(40))  # retain ownership even after run removal
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("ups"))
     token_id: Mapped[str | None] = mapped_column(ForeignKey("api_tokens.id", ondelete="CASCADE"))
     user_id: Mapped[int | None] = mapped_column(ForeignKey("core.users.id", ondelete="CASCADE"))
@@ -980,6 +981,7 @@ class WorkItem(Base):
     """
 
     __tablename__ = "work_items"
+    attachment_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     parallel_group_id: Mapped[str | None] = mapped_column(String(40))
     collaboration: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     id: Mapped[str] = mapped_column(String(40), primary_key=True, default=lambda: new_id("wi"))

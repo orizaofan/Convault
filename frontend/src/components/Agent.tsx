@@ -1,41 +1,68 @@
 import { Profile } from "./AgentProfile";
+import { ChangeLook } from "../characters/AgentChoice";
 import { canAssign } from "../recommendTeam";
 import { DISPATCH_MODE_SHORT } from "./RiskSignals";
 import { useEffect, useState } from "react";
 import { api, getActiveSpaceId, Executor, ExecutorStatusInfo, Presence, spaceHash } from "../api";
-import { Character, type MotionState, personaFor, useAppearance } from "../characters/Character";
+import type { TopologyBranch, WorkSummary } from "../api";
+import { useCues } from "../characters/PlushMotion";
+import { withCue } from "../characters/motion";
+import { Character, hash, memberLooks, useAppearance, type Action, type MotionState } from "../characters/Character";
+import type { Finish } from "../characters/ensemble";
 import { tr, tk, localized } from "../i18n";
 
-// Agent identity: one of the ten approved companions (characters/), chosen per agent in Settings › 外观 or
-// derived from its id, so an agent looks the same in every view whatever model or machine is behind it.
-// The character is appearance only (never access or capability), and every state it expresses is also
-// stated in text next to it.
+// A companion indicates appearance and task state only. Identity and permissions stay with the token.
 
 /** One agent's companion. `live` follows a task; `ambient` gives historical messages idle eyes only. */
 export function AgentAvatar({ seed, size = 28, live = false, ambient = false, state = "idle", priority = 0 }: { seed: string; size?: number; live?: boolean; ambient?: boolean; state?: MotionState; priority?: number }) {
-  const a = useAppearance();
-  return <Character persona={personaFor("agent", seed, a)} who={{ kind: "agent", id: seed }} size={size} live={live} ambient={ambient} state={state} priority={priority} />;
+  return <Character who={{ kind: "agent", id: seed }} size={size} live={live} ambient={ambient} state={state} priority={priority} />;
 }
 
-/** A conversation's own companion, from its id: stable whoever spoke last. Its state comes from the
- *  conversation's real task records (sidebarMotion in Sidebar.tsx), or a demo preview. */
-export function ConversationAvatar({ id, size = 40, live = false, state = "idle", priority = 0 }: { id: string; size?: number; live?: boolean; state?: MotionState; priority?: number }) {
-  const a = useAppearance();
-  return (
-    <span className="conv-avatar">
-      <Character persona={personaFor("conversation", id, a)} who={{ kind: "conversation", id }} size={size} live={live} state={state} priority={priority} />
-    </span>
-  );
+export function TaskAvatar({ work, size, boost = 0 }: { work: WorkSummary | TopologyBranch; size: number; boost?: number }) {
+  const cue = useCues().get(work.work_item_id);
+  if (!work.executor) return null;
+  const motion = withCue(work, cue);
+  return <Character who={{ kind: "agent", id: work.executor.token_id }} size={size}
+    {...motion} priority={motion.priority + boost} />;
+}
+
+/** Keep the same faces as people report or finish. Only the foreground avatar
+ *  plays the conversation cue, so a group still uses one animation slot. */
+export function ConversationAvatar({ id, members = [], suggestion, size = 40, live = false, state = "idle", priority = 0, action }: {
+  id: string; members?: string[]; suggestion?: Finish; action?: Action; size?: number; live?: boolean; state?: MotionState; priority?: number;
+}) {
+  const appearance = useAppearance();
+  const motion = { action, live, state, priority };
+  if (!members.length) return <span className="conv-avatar">
+    <Character who={{ kind: "conversation", id }} size={size}
+      previewFinish={appearance.color === "auto" ? suggestion : undefined} {...motion} />
+  </span>;
+  // A manual choice always gets a place, even when five people share 36px.
+  const faces = [...members].sort((a, b) =>
+    Number(!!(appearance.agentColors[b] || appearance.agents[b])) - Number(!!(appearance.agentColors[a] || appearance.agents[a])) ||
+    hash(id + a) - hash(id + b)).slice(0, 3);
+  const looks = memberLooks(appearance, members);
+  return <span className="conv-avatar" data-faces={faces.length} style={{ width: size, height: size }}>
+    {faces.map((token, i) =>
+      <Character key={token} who={{ kind: "agent", id: token }} previewFinish={looks.get(token)}
+        size={Math.round(size * (faces.length === 1 ? 1 : faces.length === 2 ? .73 : i ? .55 : .64))}
+        {...(i === 0 ? motion : {})} />)}
+  </span>;
 }
 
 /** The Steward role's own companion, the same for whichever agent holds the role. */
-export function StewardAvatar({ size = 34 }: { size?: number }) {
-  return <Character persona="koma" size={size} state="eclipse" />;
+export function StewardAvatar({ size = 34, state = "idle" }: { size?: number; state?: MotionState }) {
+  return <Character persona="koma" size={size} state={state} live={state === "scan" || state === "doubt"} priority={6} />;
 }
 
 /** The welcome companion on the empty page. */
 export function WelcomeAvatar({ size = 96 }: { size?: number }) {
-  return <Character persona="classic" size={size} live priority={1} state="idle" />;
+  const [greeting, setGreeting] = useState(true);
+  useEffect(() => {
+    const timer = setTimeout(() => setGreeting(false), 3400);
+    return () => clearTimeout(timer);
+  }, []);
+  return <Character action={greeting ? "13" : "01"} size={size} live priority={1} />;
 }
 
 export function roleText(permissions: string[]): string {
@@ -224,6 +251,8 @@ export function AgentOptions({
           </span>
         </label>
       ))}
+      {pickedList.length === 1 && <ChangeLook key={pickedList[0].token_id}
+        agent={{ id: pickedList[0].token_id, name: pickedList[0].name }} />}
       {list && shown.length === 0 && (
         <div className="muted small">
           {list.length ? (

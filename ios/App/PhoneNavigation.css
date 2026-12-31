@@ -1,4 +1,15 @@
-/* Only controls created by the native bridge. The web bundle styles its own UI. */
+/* The native dock overlaps the web viewport. Move the refresh prompt into
+   the space already reserved by the list, without shrinking the list again.
+   Preserve the web transform used to center fixed notices on search. */
+html[data-cv-iphone] .layout > .notices:has(> .update-toast) {
+  translate: 0 calc(-1 * var(--cv-dock-space, 88px));
+}
+html[data-cv-iphone] .update-toast > button.btn {
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+/* Controls created by the native bridge. */
 [data-phone-part="message-sheet"][aria-modal=true][data-cv-popup] {
   padding: 0;
   background: transparent;
@@ -149,4 +160,11 @@ html[data-cv-nav] .layout.has-main > .main {
   }
   html[data-cv-ui="1"]:has(.layout[data-motion="full"]) .menu-sheet:not([data-cv-popup]) { animation: fade-in 200ms ease; }
   @keyframes cv-card-in { from { translate: 0 56px; opacity: .3; } }
+}
+
+/* Older servers only expose archive and logout on the sidebar avatar. */
+html[data-cv-ui="1"][data-cv-iphone] .sidebar-mobile-lead:not(:has([data-phone-part="profile"])) .mobile-account-menu {
+  position: static;
+  visibility: visible;
+  pointer-events: auto;
 }

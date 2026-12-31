@@ -24,7 +24,8 @@ const record = () => {
   const animate = Element.prototype.animate;
   Element.prototype.animate = function (frames, options) {
     const row = this.closest('[data-motion-id]');
-    if (row) window.moves.push({ id: row.dataset.motionId, mark: this !== row, props: Object.keys(frames[0]) });
+    // Continuous avatar animation is independent of row movement and status highlights.
+    if (row && (this === row || this.matches('.task-progress'))) window.moves.push({ id: row.dataset.motionId, mark: this !== row, props: Object.keys(frames[0]) });
     return animate.call(this, frames, options);
   };
 };

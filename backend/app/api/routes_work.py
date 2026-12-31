@@ -60,6 +60,7 @@ def unlink_work(work_item_id: str, link_id: str, p: Principal = Depends(require_
 
 
 class WorkIn(BaseModel):
+    attachment_required: bool = Field(default=False, strict=True)
     grant_access: bool = True
     client_message_id: str | None = Field(default=None, min_length=1, max_length=100)
     title: str = Field(min_length=1, max_length=200)
@@ -73,6 +74,7 @@ class WorkIn(BaseModel):
 
 
 class ParallelIn(BaseModel):
+    attachment_required: bool = Field(default=False, strict=True)
     grant_token_ids: list[str] | None = Field(default=None, max_length=5)
     model_config = {"extra": "forbid"}
     client_message_id: str = Field(min_length=1, max_length=100, pattern=r"\S")
@@ -93,6 +95,7 @@ def parallel_work(conversation_id: str, body: ParallelIn, request: Request, p: P
 
 
 class InputIn(BaseModel):
+    attachment_required: bool | None = Field(default=None, strict=True)
     kind: str = Field(pattern="^(follow_up|decision|answer)$")
     text: str = Field(min_length=1, max_length=100_000)
     material_ids: list[str] = Field(default_factory=list, max_length=work_svc.MAX_MATERIALS)
@@ -103,6 +106,7 @@ class InputIn(BaseModel):
 
 
 class ContinueIn(BaseModel):
+    attachment_required: bool | None = Field(default=None, strict=True)
     grant_access: bool = True
     client_message_id: str | None = Field(default=None, min_length=1, max_length=100)
     text: str | None = Field(default=None, max_length=100_000)
@@ -180,6 +184,7 @@ async def create_work(conversation_id: str, body: WorkIn, request: Request, p: P
     try:
         return await run_in_threadpool(work_svc.create, settings_of(request), p, conversation_id=conversation_id,
                                        title=body.title, instructions=body.instructions, objective=body.objective,
+                                       attachment_required=body.attachment_required,
                                        material_ids=body.material_ids, attachment_ids=body.attachment_ids,
                                        executor=body.executor_token_id, client_message_id=body.client_message_id,
                                        grant_private=body.grant_private, grant_access=body.grant_access, requirement_evidence=body.requirement_evidence)
@@ -206,6 +211,7 @@ def work_traces(work_item_id: str, limit: int = 100, latest: bool = False, p: Pr
 async def add_input(work_item_id: str, body: InputIn, request: Request, p: Principal = Depends(require_user)):
     return await run_in_threadpool(work_svc.add_input, settings_of(request), p, work_item_id=work_item_id,
                                    kind=body.kind, text=body.text, material_ids=body.material_ids,
+                                   attachment_required=body.attachment_required,
                                    question_id=body.question_id, attachment_ids=body.attachment_ids,
                                    client_message_id=body.client_message_id,
                                    requirement_evidence=body.requirement_evidence)
@@ -217,6 +223,7 @@ async def continue_work(work_item_id: str, body: ContinueIn, request: Request, p
         return await run_in_threadpool(work_svc.continue_item, settings_of(request), p, work_item_id=work_item_id,
                                        text=body.text, material_ids=body.material_ids,
                                        attachment_ids=body.attachment_ids, executor=body.executor_token_id,
+                                       attachment_required=body.attachment_required,
                                        client_message_id=body.client_message_id, grant_private=body.grant_private, grant_access=body.grant_access,
                                        requirement_evidence=body.requirement_evidence)
     except IdempotencyConflict as exc:

@@ -58,6 +58,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390], [webkit, 320]]) 
     await tabs.getByRole('button',{name:'任务',exact:true}).click();
     const unread = page.locator('.sidebar .work-item-row').filter({hasText:'任务 1'});
     await unread.locator('[data-symbol="check"]').waitFor();
+    await unread.locator('.row-unread').waitFor();
     await tabs.getByRole('button',{name:'会话',exact:true}).click();
     await row.waitFor();
     assert.equal(await check.count(),0,'a visit clears the conversation notice but keeps offscreen tasks unread');

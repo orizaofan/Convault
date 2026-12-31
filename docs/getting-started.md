@@ -49,22 +49,28 @@ docker compose ps -a
 
 在个人空间打开 **设置 → 智能体访问令牌**。创建名为 `review-reader` 的令牌，选 **只读 / 导出** 和 **只限选定的会话**，只勾选「发布复核」。请核对摘要中的会话数量。选择「全部会话，私密的除外」还会包含以后新增的非私密会话。
 
-在源码根目录启动 Bash，逐行运行下列命令。第二行会等待你粘贴令牌，输入不回显。下载目录放在仓库外。
+使用 MCP 客户端时，选择「交给智能体配置」，复制接入说明。密钥只填在本地客户端。智能体核对身份后，会尝试安装任务交付和复核两个 Skill。客户端可能要求重新加载连接或批准写入。没有专用目录或写入权限时，仍可按需读取。已接入的智能体可在「接入自检」里复制 Skill 安装指令，不必重新创建令牌。
+
+若使用命令行检查原件，在源码根目录启动 Bash。整个括号块在子进程内执行，提示时粘贴这个只读连接的令牌。密钥仅提供给本次检查，不修改当前终端、其他智能体或系统配置。
 
 ```bash
-export CONVAULT_URL=http://localhost:8080
-read -r -s -p "Convault token: " CONVAULT_TOKEN
-echo
-export CONVAULT_TOKEN
-python3 agent/convault_workspace.py find --name "发布复核"
-python3 agent/convault_workspace.py find --name "其他资料"
-python3 agent/convault_workspace.py load --name "发布复核" --dest "$HOME/convault-review"
-unset CONVAULT_TOKEN
+(
+  set -e
+  read -r -s -p "review-reader token: " review_key
+  echo
+  review_workspace() {
+    CONVAULT_TOKEN_REVIEW="$review_key" python3 agent/convault_workspace.py "$1" \
+      --server http://localhost:8080 --token-env CONVAULT_TOKEN_REVIEW "${@:2}"
+  }
+  review_workspace find --name "发布复核"
+  review_workspace find --name "其他资料"
+  review_workspace load --name "发布复核" --dest "$HOME/convault-review"
+)
 ```
 
 第一次查询应列出会话 ID，第二次应显示 `no matches`。如果第二次也列出了会话，先检查令牌范围。`load` 通过 MCP 请求快照，校验归档和每个附件的 SHA-256，再解压。打开输出路径中的 `manifest.json` 和 `attachments/` 核对原件。重名时按提示改用 `load --id` 加准确的会话 ID。
 
-`unset` 只清理当前终端变量。用完后在网页吊销测试令牌，并妥善处理本地副本。
+用完后在网页吊销测试令牌，并妥善处理本地副本。
 
 如果你只想整理资料，做到这里就可以了。若想让另一个人使用你接入的 Bot，继续阅读 [ShareBot 与外部协作组](work-organizations.md)。
 

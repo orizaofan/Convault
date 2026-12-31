@@ -22,7 +22,7 @@ import { clearDialogsAndNotices, confirmDialog, DialogHost, notify } from "./com
 import { tr } from "./i18n";
 import { useLocale } from "./i18n";
 import { useAppearance } from "./characters/Character";
-import type { MotionGesture } from "./characters/motion";
+import { PlushMotion } from "./characters/PlushMotion";
 import { restartEvents, setSseReconnectHandler, startEvents, stopEvents } from "./events";
 import { forgetSearchResults } from "./uiState";
 import { AUTH_SYNC_KEY, broadcastAuthChange, clearServiceWorkerShare, clearUserBrowserStorage, setStorageSpaceId, setStorageUserId } from "./storageScope";
@@ -222,7 +222,6 @@ export default function App() {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [workCache, setWorkCache] = useState<WorkCache>({});
   const [loadedWorkConversations, setLoadedWorkConversations] = useState<ReadonlySet<string>>(new Set());
-  const [motionGestures, setMotionGestures] = useState<Record<string, MotionGesture>>({});
   const [listVersion, setListVersion] = useState(0);
   const [messageVersion, setMessageVersion] = useState(0);
   const [deleted, setDeleted] = useState<ReadonlySet<string>>(new Set());
@@ -248,7 +247,6 @@ export default function App() {
     setDeleted(new Set());
     setWorkCache({});
     setLoadedWorkConversations(new Set());
-    setMotionGestures({});
     setAuthed(true);
     if (opts?.broadcast !== false) broadcastAuthChange("login", u.user_id);
   }, []);
@@ -290,7 +288,6 @@ export default function App() {
     setDeleted(new Set());
     setWorkCache({});
     setLoadedWorkConversations(new Set());
-    setMotionGestures({});
     setClipRoute(null);
     setSpaces([]);
     setSpacesChecked(false);
@@ -358,7 +355,6 @@ export default function App() {
     setDeleted(new Set());
     setWorkCache({});
     setLoadedWorkConversations(new Set());
-    setMotionGestures({});
     forgetSearchResults();
     setListVersion((v) => v + 1);
     if (authedRef.current) restartEvents();
@@ -727,6 +723,7 @@ export default function App() {
           sourceFocus.current = target;
         }
       }}>
+      <PlushMotion cache={workCache} conversations={convs} loaded={loadedWorkConversations}>
       <ContinueTasks onLoaded={receiveWork} answer={readOnly ? undefined : answerTask}>
       <DialogHost />
       <OnboardingModal
@@ -774,9 +771,7 @@ export default function App() {
         onSelectSpace={selectSpace}
         onSpacesChanged={() => void loadSpaces()}
         workCache={workCache}
-        loadedWorkConversations={loadedWorkConversations}
         onWorkLoaded={receiveWork}
-        onGesturesChanged={setMotionGestures}
         version={listVersion}
         messageVersion={messageVersion}
         deleted={deleted}
@@ -839,7 +834,6 @@ export default function App() {
                 spaceRole={activeSpace?.archived ? "viewer" : activeSpace?.role}
                 onWorkLoaded={receiveWork}
                 workCache={workCache}
-                motionGesture={motionGestures[activeId]}
                 target={page.target}
                 summary={active}
                 config={config}
@@ -865,6 +859,7 @@ export default function App() {
         </main>
       </RouteVisible.Provider>
       </ContinueTasks>
+      </PlushMotion>
       {route.view === "help" && (
         <main className="main" ref={helpMain} tabIndex={-1}>
           <RouteContent key="help" home={false}>

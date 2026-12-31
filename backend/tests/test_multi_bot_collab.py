@@ -132,6 +132,7 @@ def test_four_bot_full_lifecycle_handoff_sync_and_revisions(client, anon):
     cl2 = tool(anon, codex, "claim_work_item", work_item_id=wid, idempotency_key="mb-claim-0002")
     assert cl2["attempt"] == 2
     run2 = cl2["run_id"]
+    assert tool(anon, codex, "report_work_progress", run_id=run2, inputs_through_seq=cl2["context"]["instructions"][-1]["seq"])["ok"]
     v1_up, _ = upload_file(anon, codex, cid, "helper.py", b"print('v1')\n", "mb-up-v1-0001")
     ho = tool(
         anon,
@@ -189,7 +190,7 @@ def test_four_bot_full_lifecycle_handoff_sync_and_revisions(client, anon):
         anon,
         qlin,
         "submit_work_result",
-        run_id=run3,
+        run_id=run3, inputs_through_seq=cl3["context"]["instructions"][-1]["seq"],
         summary="第二版已完成，补齐了异常处理。",
         upload_ids=[v2_up],
         revisions=[{"upload_id": v2_up, "revises_attachment_id": v1_att_id, "change_note": "增加异常处理"}],

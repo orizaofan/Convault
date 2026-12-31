@@ -124,6 +124,9 @@ def test_planner_must_read_and_pass_on_new_user_input(client,anon):
     assert 'error' in tool(anon,ts[0],'submit_collaboration_plan',**payload)
     progress=tool(anon,ts[0],'report_work_progress',run_id=run['run_id'])
     assert progress.get('new_inputs'),progress
+    assert 'PENDING_INPUTS' in tool(anon,ts[0],'submit_collaboration_plan',**payload)['error']
+    assert tool(anon,ts[0],'report_work_progress',run_id=run['run_id'],
+                inputs_through_seq=progress['new_inputs'][-1]['seq'])['ok']
     final=tool(anon,ts[0],'submit_collaboration_plan',**payload)
     assert final.get('saved'),final
     for b in final['collaboration']['branches']:

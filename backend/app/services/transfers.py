@@ -92,6 +92,8 @@ def _writer(db: Session, token_id: str, conversation_id: str):  # noqa: ANN202
         raise PermissionDenied("this token does not have the 'append_messages' permission, which attaching "
                                "files to the conversation needs. " + rec_svc.NOT_SAVED)
     rec_svc._scoped_conversation(db, tok, conversation_id)
+    from .agent_access import recorder_run
+    recorder_run(db, rec_svc._token_principal(db, tok), conversation_id)
     return tok
 
 

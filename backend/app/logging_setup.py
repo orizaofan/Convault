@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import re
 
+from . import request_trace
+
 _PATTERNS = [
     (re.compile(r"([?&](?:code|state)=)[^&\s\"]+"), r"\1[redacted]"),
     (re.compile(r"/dl/cvd_[A-Za-z0-9_\-]+"), "/dl/[redacted]"),
@@ -33,6 +35,12 @@ def redact(s: str) -> str:
 
 class RedactFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
+        # Uvicorn logs raw paths including query strings, capability suffixes and filenames.
+        if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+            _, method, _, version, status = record.args
+            # Preserve AccessFormatter's five arguments. Use the correlation ID instead of client IP.
+            record.args = (f"request_id={request_trace.request_id()}", request_trace.safe_method(method),
+                           request_trace.route_template(), version, status)
         if isinstance(record.msg, str):
             record.msg = redact(record.msg)
         if record.args:
@@ -43,13 +51,15 @@ class RedactFilter(logging.Filter):
         return True
 
 
+_filter = RedactFilter()
+
+
 def install(level: str = "INFO") -> None:
     logging.basicConfig(level=level.upper(), format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    f = RedactFilter()
     for name in ("", "uvicorn", "uvicorn.access", "uvicorn.error", "app"):
         lg = logging.getLogger(name)
-        lg.addFilter(f)
+        lg.addFilter(_filter)
         for h in lg.handlers:
-            h.addFilter(f)
+            h.addFilter(_filter)
     for h in logging.getLogger().handlers:
-        h.addFilter(f)
+        h.addFilter(_filter)

@@ -133,6 +133,12 @@ def register_identity(body: ConnectionIn, p: Principal = Depends(require_user)):
     return agents.register(p.user_id, body.token_id)
 
 
+@router.delete("/api/agents/{aid}")
+def unregister_identity(aid: str, body: ConnectionIn, p: Principal = Depends(require_user)):
+    from ..services import agents
+    return agents.unregister(p.user_id, aid, body.token_id)
+
+
 @router.patch("/api/agents/{aid}")
 def configure_identity(aid: str, body: AcceptingIn, p: Principal = Depends(require_user)):
     from ..services import agents

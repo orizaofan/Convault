@@ -29,6 +29,8 @@ PUBLIC = {
     ("POST", "/api/auth/login"), ("POST", "/api/auth/login/captcha"), ("POST", "/api/auth/logout"),
     ("GET", "/api/auth/signup-invites/{secret}"), ("POST", "/api/auth/register"),
     ("GET", "/healthz"),
+    ("GET", "/agent/skills"), ("HEAD", "/agent/skills"),
+    ("GET", "/agent/skills/{name}/SKILL.md"), ("HEAD", "/agent/skills/{name}/SKILL.md"),
     ("GET", "/readyz"), ("GET", "/agent/convault_workspace.py"), ("GET", "/agent/executor/{name}"),
     ("GET", "/api/im/webhooks/{connection_id}"), ("POST", "/api/im/webhooks/{connection_id}"),
     ("GET", "/p/{key}"), ("GET", "/p/{key}/images/{index}"), ("POST", "/p/{key}"),
@@ -420,6 +422,24 @@ def test_active_content_is_inert_and_names_are_neutralised(client):
     assert t.headers["content-type"] == "image/webp" and b"<script" not in t.content
     r = client.get(f"/api/attachments/{svg['id']}/content?inline=1")
     assert r.headers["content-type"] == "application/octet-stream"
+
+
+def test_apple_manifest_is_anonymous_and_never_falls_back_to_html(settings, tmp_path):
+    root = tmp_path / "dist"
+    root.mkdir()
+    (root / "index.html").write_text("<html>app</html>")
+    manifest = root / "apple-clients.json"
+    s = settings.model_copy(update={"serve_frontend_dir": root})
+    with TestClient(create_app(s, init_db=False)) as c:
+        missing = c.get("/apple-clients.json", follow_redirects=False)
+        assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
+        assert c.get("/app/").text == "<html>app</html>"
+        manifest.write_text('{"schema":1,"ios":{"version":"0.4.1","build":11}}')
+        for method in ("GET", "HEAD"):
+            r = c.request(method, "/apple-clients.json", follow_redirects=False)
+            assert r.status_code == 200 and r.headers["content-type"].startswith("application/json")
+            assert r.headers["cache-control"] == "no-cache"
+            assert r.content == (manifest.read_bytes() if method == "GET" else b"")
 
 
 def test_spa_static_files_cannot_escape(settings, tmp_path):

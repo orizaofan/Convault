@@ -6,6 +6,9 @@ import { openHelpTopics } from './ui-helpers.mjs';
 
 const base = process.env.BASE_URL ?? 'http://127.0.0.1:5173';
 const mcp = 'https://vault.example.test/tenant/mcp';
+const skills = ['convault-work', 'convault-review'].map((name, index) => ({
+  name, sha256: String(index + 1).repeat(64), uri: 'convault://skills/' + name,
+}));
 const settings = '#/settings/tokens';
 
 async function checkMenu(page, touch) {
@@ -29,6 +32,48 @@ async function checkMenu(page, touch) {
   await editor.press('Escape');
 }
 
+async function checkAgentConnections(page) {
+  const secret = 'synthetic-private-value';
+  const names = new Set(), variables = new Set();
+  let id;
+  await page.route('**/api/tokens', route => route.request().method() === 'POST'
+    ? route.fulfill({ status: 201, json: { id, name: 'Agent', token: secret } }) : route.fallback());
+  await page.goto(base + '/' + settings);
+  for (const digit of ['a', 'b']) {
+    id = 'tok_' + digit.repeat(32);
+    await page.getByRole('button', { name: '创建令牌', exact: true }).click();
+    await page.locator('.token-form input[placeholder]').first().fill('Agent');
+    await page.locator('.token-form').getByRole('button', { name: '创建令牌' }).click();
+    const connect = page.locator('.bot-connect');
+    for (const client of ['prompt', 'openclaw', 'codex', 'claude', 'json']) {
+      await connect.locator('select').selectOption(client);
+      const code = await connect.locator('pre').innerText();
+      assert.ok(code.includes(mcp) && code.includes(id) && code.includes('X-Convault-Identity'));
+      assert.ok(!code.includes(secret) && !/\bCONVAULT_TOKEN\b/.test(code));
+      if (client === 'codex') {
+        names.add(code.match(/mcp_servers\.(\w+)/)[1]);
+        variables.add(code.match(/bearer_token_env_var = "(\w+)"/)[1]);
+      } else if (client === 'json' || client === 'claude') {
+        const servers = JSON.parse(code).mcpServers;
+        const [name] = Object.keys(servers);
+        assert.ok(names.has(name));
+        assert.equal(servers[name].headers['X-Convault-Identity'], id);
+      } else {
+        assert.ok(code.includes('whoami') && code.includes('connection_id'));
+        for (const skill of skills) {
+          const address = 'https://vault.example.test/tenant/agent/skills/' + skill.name + '/SKILL.md';
+          assert.ok(code.indexOf('whoami') < code.indexOf(address));
+          assert.ok(code.includes(skill.sha256) && code.includes(skill.uri) && code.includes("v" + skill.sha256.slice(0, 12)));
+        }
+        assert.ok(code.includes('不同版提示更新') && code.includes('按需读取'));
+      }
+    }
+    await page.getByRole('button', { name: '已保存，隐藏密钥' }).click();
+  }
+  assert.equal(names.size, 2);
+  assert.equal(variables.size, 2);
+}
+
 async function checkHelp(page) {
   await page.goto(base + '/' + settings);
   const guide = page.getByRole('button', { name: /客户端配置指南/ });
@@ -37,8 +82,10 @@ async function checkHelp(page) {
   await drawer.waitFor();
   const commands = await drawer.locator('pre code').allTextContents();
   assert.ok(commands.includes(mcp));
-  assert.ok(commands.some(code => code.startsWith('claude mcp add') && code.includes(mcp)));
-  assert.ok(commands.some(code => code.includes('[mcp_servers.convault]') && code.includes(mcp)));
+  assert.ok(commands.some(code => code.startsWith('{') && JSON.parse(code).mcpServers?.convault_review?.url === mcp));
+  assert.ok(commands.some(code => code.includes('[mcp_servers.convault_review]') && code.includes(mcp) && code.includes('CONVAULT_TOKEN_REVIEW')));
+
+  assert.ok(commands.filter(code => code.includes('convault_review')).every(code => code.includes('X-Convault-Identity')));
 
   for (const key of ['Tab', 'Tab', 'Shift+Tab', 'Shift+Tab', 'Shift+Tab']) {
     await page.keyboard.press(key);
@@ -113,10 +160,11 @@ for (const engine of [webkit, chromium]) {
       try {
         const page = await context.newPage();
         page.setDefaultTimeout(6500);
-        await mockApi(page, { '/api/config': { mcp_url: mcp, max_message_chars: 50000, max_attachments_per_message: 32 } });
+        await mockApi(page, { '/api/config': { mcp_url: mcp, agent_skills: skills, max_message_chars: 50000, max_attachments_per_message: 32 } });
         await checkMenu(page, !!options.hasTouch);
         await checkHelp(page);
         if (label === 'desktop') await expiredNewForm(page);
+        await checkAgentConnections(page);
         console.log('PASS', engine.name(), label);
       } finally {
         await context.close();

@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 import re
 import time
 from contextvars import ContextVar
@@ -24,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from sqlalchemy import select
 
-from . import clock
+from . import agent_skills, clock, request_trace
 from .config import Settings
 from .db import session_scope, get_current_tenant, tenant_context, space_activity, space_context
 from .services import agent_access
@@ -57,22 +56,24 @@ from .services.downloads import issue_download
 _INLINE_BYTES = 24 * 1024
 
 
-def _include_text(store, attachment, entry: dict[str, Any]) -> None:
+def _include_text(store, attachment, entry: dict[str, Any], tool: str = "get_attachment") -> None:
     """Only complete, hash-verified UTF-8. Never pass a truncated preview off as the original."""
     if attachment.size_bytes > _INLINE_BYTES or not conv.readable_as_text(attachment):
         return
     try:
         raw = store.read_head(attachment.storage_key, attachment.size_bytes + 1)
         if len(raw) != attachment.size_bytes or hashlib.sha256(raw).hexdigest() != attachment.sha256:
+            request_trace.mcp_issue(tool, attachment.id, "checksum_mismatch")
             return
         text = raw.decode("utf-8-sig")
         if text.strip() and "\x00" not in text:
             entry["inline_text"] = text
     except UnicodeDecodeError:
         return
-    except Exception:
+    except Exception as exc:
         # A transient storage failure must not strand a committed claim.
-        logging.getLogger(__name__).warning("Could not read attachment %s for MCP", attachment.id)
+        request_trace.fail("read_head", "storage_error", exc)
+        request_trace.mcp_issue(tool, attachment.id, "inline_read_failed")
 
 
 def _collection_text(store, p: Principal, context: dict[str, Any]) -> None:
@@ -94,7 +95,7 @@ def _collection_text(store, p: Principal, context: dict[str, Any]) -> None:
             if a.conversation_id != context["conversation"]["id"] or a.sha256 != item["sha256"]:
                 continue
             db.expunge(a)
-        _include_text(store, a, item)
+        _include_text(store, a, item, "claim_work_item")
         budget -= item["size_bytes"]
         remaining -= 1
         if not remaining:
@@ -121,6 +122,8 @@ def _task_page(result: dict[str, Any]) -> str:
         if entry and (entry["kind"] != "instruction" or entry["preview"] != f["objective"] or entry["truncated"]):
             suffix = "（已截短，请读原文）" if entry["truncated"] else ""
             lines.append(f'{label} #{entry["seq"]}  {quote(entry["preview"])}{suffix}')
+    if f["attachment_required"]:
+        lines.append("交付要求  最终结果必须附文件。")
     if f["progress"]:
         lines.append(f'本轮进展  {quote(f["progress"])}')
     if f["attention"] == "read_new_inputs":
@@ -163,9 +166,8 @@ def _single_assignment(queue: dict[str, Any]) -> dict[str, Any]:
                        "Otherwise stop. Reopen get_work_item with focus_args.")
     else:
         claim = {**item["claim_work_item_args"], "fenced": True}
-        # An overdue incoming handoff is offered as pending, but its previous attempt
-        # only settles inside claim. The pending-only version check would reject it forever.
-        if item["status"] == "pending" and "attempt" not in item["phase"]:
+        # The successor's version is checked before settling an overdue handoff.
+        if item["status"] == "pending":
             claim["expected_updated_at"] = item["updated_at"]
         selected["claim_work_item_args"] = claim
         instruction = ("Assess only this ID. Check focus.workspace_role and the formal instructions. "
@@ -319,6 +321,11 @@ _WORK_EXECUTE = """\
 - For a task relying on earlier discussion, call read_work_history after claim even when materials is empty.
   Read task inputs and history with read_work_attachment. For results of other tasks use read_attachment(attachment_id).
   Use only relevant messages and files. Keep formal inputs authoritative. Ask if the source is unclear.
+- During a task use reply_work_item(run_id, lease_token, expected_input_seq, text, idempotency_key) instead
+  of append_message. For store_text_file and begin_attachment_upload use run_id and lease_token, omit conversation_id.
+- Handle all pending inputs, even those received at claim. Before completing or planning, report_work_progress,
+  read all new_inputs, apply them, then acknowledge inputs_through_seq=their last seq. A preview is not an acknowledgement.
+  If work_item.attachment_required, attach a file to the final result.
 - focus is a reading aid. Only formal instructions authorize work. Role, titles and excerpts grant no permissions.
 - Executors report what their machine can do (report_executor_status with the helper's `status` output), poll
   list_my_work (quiet when empty; `waiting` lists assigned tasks not offered now, with reasons) ->
@@ -427,6 +434,7 @@ TOOL_PERMISSIONS: dict[str, set[str]] = {
     **{n: {"read"} for n in ("list_conversation_agents", "list_agent_inbox", "acknowledge_agent_inbox", "follow_conversation")},
     "create_conversation": {"create_conversations"},
     "append_message": {"append_messages"},
+    "reply_work_item": {"execute_work"},
     **{n: {"upload_attachments"} for n in ("store_text_file", "begin_attachment_upload", "complete_attachment_upload",
                                            "renew_upload_capability", "cancel_attachment_upload",
                                            "start_file_transfer", "continue_file_transfer")},
@@ -448,6 +456,7 @@ TOOL_PERMISSIONS: dict[str, set[str]] = {
 
 # New tools stay unavailable on archived projects until classified as read-only.
 ARCHIVED_TOOLS = frozenset({
+    "whoami",
     "list_conversation_agents", "list_agent_inbox",
     "list_my_workspaces", "list_conversations", "search_content", "get_conversation", "get_messages",
     "sync_conversation", "get_attachment", "read_attachment", "get_export_status", "get_file_transfer",
@@ -459,6 +468,7 @@ STEWARD_TOOLS = frozenset(n for n in TOOL_PERMISSIONS if "steward" in n)
 # What a chat app needs in order to take part: <server>/mcp?tools=core. Only the listing is shorter; permissions,
 # and calls to tools that are not listed, stay the same.
 CORE_TOOLS = frozenset({
+    "whoami",
     "list_my_workspaces", "list_conversations", "search_content", "get_conversation", "get_messages", "get_attachment",
     "read_attachment", "list_conversation_agents", "list_agent_inbox", "acknowledge_agent_inbox", "append_message",
     "store_text_file", "request_work", "find_work_items", "get_work_item", "create_conversation", "create_work_item",
@@ -484,7 +494,8 @@ def _instructions_for(p: Principal, *, core: bool, helper: str) -> str:
         held |= set(SHARED_SPACE_PERMISSIONS)
     steward = personal and "execute_work" in held and _is_steward(p)
     execute, manage = "execute_work" in held and not core, "manage_work" in held
-    parts = [_ABOUT, _SHARED if shared else "", _FIND, _LOAD if personal and not core else "", _DATA,
+    parts = [_ABOUT, agent_skills.instructions(), "Use whoami to verify the authenticated identity and workspace before writing. "
+             "Connection token ID (public identifier): " + str(p.token_id) + "\n", _SHARED if shared else "", _FIND, _LOAD if personal and not core else "", _DATA,
              _RECORD if held & {"create_conversations", "append_messages", "upload_attachments"} else _JOIN,
              _REQUEST if shared else "",
              _ORGANIZE if not core and ("organize" in held or steward) else ""]
@@ -545,6 +556,8 @@ class _PermissionListedServer(MCPServer):
             if projects:
                 shared_tools = SHARED_SPACE_TOOLS if any(not b["archived"] for b in projects) else SHARED_SPACE_TOOLS & ARCHIVED_TOOLS
             res.tools = [t for t in res.tools if t.name in shared_tools or t.name not in TOOL_PERMISSIONS or TOOL_PERMISSIONS[t.name] & held]
+            if "reply_work_item" not in shared_tools and "append_messages" not in held:
+                res.tools = [t for t in res.tools if t.name != "reply_work_item"]
         res.tools = [t.model_copy(deep=True) for t in res.tools]
         for tool in res.tools:
             tool.input_schema.setdefault("properties", {})["space_id"] = {
@@ -561,6 +574,13 @@ class _PermissionListedServer(MCPServer):
         args = dict(params.arguments or {})
         workspace = req.headers.get("X-Convault-Workspace")
         try:
+            expected = req.headers.get("X-Convault-Identity")
+            # The public connection ID survives registering an existing token as an agent.
+            # A stable agent pin also works across credential rotations. Check before routing.
+            if expected is not None and expected != p.token_id:
+                actual = await anyio.to_thread.run_sync(lambda: agent_access.identity(p))
+                if expected != actual["identity_id"]:
+                    raise PermissionDenied("IDENTITY_MISMATCH: check this connection before continuing.")
             # Opt-in runner scope is a restriction of the existing credential, never a grant.
             # Keep it fixed for this poll even when another runner consumes its preflight task.
             if workspace is not None:
@@ -672,7 +692,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
 
     store = store if store is not None else build_blob_store(settings)
     mcp = _PermissionListedServer(
-        name="convault", title="Convault work materials", version="0.1.0", instructions=INSTRUCTIONS + helper_section(settings),
+        name="convault", title="Convault work materials", version="0.1.0", instructions=INSTRUCTIONS + agent_skills.instructions() + helper_section(settings),
         extensions=[mcp_events.Events()],
     )
     mcp._lowlevel_server.middleware.append(_TokenInstructions(settings))
@@ -887,7 +907,9 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
 
         return await _run(go)
 
-    def _file_reading(data: dict[str, Any]) -> CallToolResult:
+    def _file_reading(data: dict[str, Any], tool: str) -> CallToolResult:
+        if data.get("issue"):
+            request_trace.mcp_issue(tool, data["attachment_id"], data["issue"])
         image = data.pop("image", None)
         blocks = [TextContent(type="text", text=json.dumps(data, ensure_ascii=False))]
         if image:
@@ -908,7 +930,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         p = _principal(ctx)
         return _file_reading(await _run(lambda: work_attachments.read_shared(
             settings, store, p, attachment_id, page=page, sheet=sheet, cell_range=cell_range,
-            text_offset=text_offset, view=view, section=section)))
+            text_offset=text_offset, view=view, section=section)), "read_attachment")
 
     def _status(export_id: str, p: Principal, ttl: int | None) -> dict[str, Any]:
         from .api.routes_exports import export_filename
@@ -976,6 +998,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
 
     # ------------------------------------------------------------ Recorder (writes)
     # Authorization happens inside services/recorder.py on every call; annotations only inform clients.
+    READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
     WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Accept a collaboration invitation")
@@ -1033,6 +1056,26 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         return await _run(lambda: rec_svc.create_conversation(settings, p.token_id, title=title, description=description,
                                                               idempotency_key=idempotency_key))
 
+    @mcp.tool(structured_output=True, annotations=READ_ONLY, title="Authenticated identity")
+    async def whoami(ctx: Context) -> dict[str, Any]:
+        """Current identity_id, original connection_id, workspace-specific token_id, name, owner when known, workspace and permissions.
+        Compare identity_id with your independently configured identity before writing. No credential is returned."""
+        identity = await _run(lambda: agent_access.identity(_principal(ctx)))
+        origin = ctx.request_context.request.scope["state"]["cv_principal"]
+        result = {**identity, "connection_id": origin.token_id}
+        if agent_skills.CATALOG:
+            result["skill_guidance"] = agent_skills.guidance()
+        return result
+
+    @mcp.tool(structured_output=True, annotations=WRITE, title="Reply to the current task")
+    async def reply_work_item(ctx: Context, run_id: str, lease_token: str, expected_input_seq: int,
+                              text: str, idempotency_key: str) -> dict[str, Any]:
+        """Reply in your claimed task's conversation to its latest formal input, using that input's seq.
+        Use report_work_progress first if it changed. This does not acknowledge inputs, deliver or end the run."""
+        p = _principal(ctx)
+        return await _run(lambda: work_svc.reply(settings, p, run_id=run_id, lease_token=lease_token,
+            expected_input_seq=expected_input_seq, text=text, idempotency_key=idempotency_key))
+
     @mcp.tool(structured_output=True, annotations=WRITE, title="Append a note (Recorder)")
     async def append_message(ctx: Context, conversation_id: str, text: str, idempotency_key: str,
                              attachment_upload_ids: list[str] | None = None, author_label: str | None = None,
@@ -1062,22 +1105,27 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                                                          reference_message_ids=reference_message_ids))
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Save text as a file (Recorder)")
-    async def store_text_file(ctx: Context, conversation_id: str, filename: str, text: str,
-                              idempotency_key: str) -> dict[str, Any]:
-        """Turn text you wrote into a file without a shell or HTTP (needs upload_attachments). filename ends in .md,
+    async def store_text_file(ctx: Context, filename: str, text: str, idempotency_key: str,
+                              conversation_id: str | None = None, run_id: str | None = None,
+                              lease_token: str | None = None) -> dict[str, Any]:
+        """For task outputs send run_id and lease_token instead of conversation_id.
+        Turn text you wrote into a file without a shell or HTTP (needs upload_attachments). filename ends in .md,
         .txt, .csv, .tsv, .json, .html, .xml, .yaml, .srt, .vtt or .ics; up to 512 KiB, stored as UTF-8 exactly as given.
         Not for Word, Excel, PDF or images. Then attach it: append_message with attachment_upload_ids=[upload_id], or
         submit_work_result with upload_ids=[upload_id] for a claimed task (never both). Until then it is not part of
         the conversation. Retry with the same idempotency_key."""
         p = _principal(ctx)
         return await _run(lambda: rec_svc.store_text_file(settings, store, p.token_id, conversation_id=conversation_id,
-                                                          filename=filename, text=text, idempotency_key=idempotency_key))
+                                                          filename=filename, text=text, idempotency_key=idempotency_key,
+                                                          run_id=run_id, lease_token=lease_token))
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Begin a file upload (Recorder)")
-    async def begin_attachment_upload(ctx: Context, conversation_id: str, filename: str, size_bytes: int,
-                                      idempotency_key: str, sha256: str | None = None,
-                                      mime_type: str | None = None) -> dict[str, Any]:
-        """Start a resumable upload of one original file into a conversation (needs upload_attachments).
+    async def begin_attachment_upload(ctx: Context, filename: str, size_bytes: int, idempotency_key: str,
+                                      sha256: str | None = None, mime_type: str | None = None,
+                                      conversation_id: str | None = None, run_id: str | None = None,
+                                      lease_token: str | None = None) -> dict[str, Any]:
+        """For task outputs send run_id and lease_token instead of conversation_id.
+        Start a resumable upload of one original file into a conversation (needs upload_attachments).
         size_bytes is the whole file (per-file limit in the error if exceeded); sha256 (recommended) is checked
         at completion. Returns upload_id and `upload`. Send the file in chunks: each an HTTP PUT of the next bytes
         (raw, with Content-Length, at most upload.max_chunk_bytes; recommended_chunk_bytes) to upload.chunk_url
@@ -1094,7 +1142,8 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         p = _principal(ctx)
         return await _run(lambda: rec_svc.begin_upload(settings, p.token_id, conversation_id=conversation_id,
                                                        filename=filename, size_bytes=size_bytes, sha256=sha256,
-                                                       mime_type=mime_type, idempotency_key=idempotency_key))
+                                                       mime_type=mime_type, idempotency_key=idempotency_key,
+                                                       run_id=run_id, lease_token=lease_token))
 
     @mcp.tool(structured_output=True, title="Upload progress (Recorder)",
               annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False))
@@ -1175,7 +1224,6 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
 
     # ------------------------------------------------------------ work items
     # Authorization and state rules live in services/work.py (shared with the web API).
-    READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
 
     @mcp.tool(structured_output=True, annotations=READ_ONLY, title="Find work items")
     async def find_work_items(ctx: Context, query: str | None = None, status: str | None = None,
@@ -1211,9 +1259,10 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
     async def create_work_item(ctx: Context, conversation_id: str, title: str, instructions: str, idempotency_key: str,
                                material_ids: list[str] | None = None, executor: str | None = None,
                                objective: str | None = None, requires: dict[str, Any] | None = None,
+                               attachment_required: bool = False,
                                requirement_evidence: dict[str, str] | None = None) -> dict[str, Any]:
         """Create a task ONLY when the user explicitly asks for work to be done (notes and files are records).
-        instructions: what the user asked, in their words. material_ids: existing message ids (msg_...) and/or
+        Set attachment_required=true when the user requires a file back. Instructions: what they asked, in their words. material_ids: existing message ids (msg_...) and/or
         attachment ids (att_...) of THIS conversation to work on (store new material first with append_message;
         never upload a file twice). executor: the executor the user named (token name or id; list_executors shows
         them); assigning adds this conversation to that executor's access. requires (optional): what the task needs
@@ -1223,7 +1272,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         Returns the work item overview."""
         p = _principal(ctx)
         return await _run(lambda: work_svc.create(settings, p, conversation_id=conversation_id, title=title,
-                                                  instructions=instructions, objective=objective,
+                                                  instructions=instructions, objective=objective, attachment_required=attachment_required,
                                                   material_ids=material_ids, executor=executor,
                                                   idempotency_key=idempotency_key, requires=requires, requirement_evidence=requirement_evidence))
 
@@ -1256,30 +1305,35 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Add to a work item (needs manage_work)")
     async def add_work_input(ctx: Context, work_item_id: str, kind: str, text: str, idempotency_key: str,
+                             attachment_required: bool | None = None,
                              material_ids: list[str] | None = None,
                              requirement_evidence: dict[str, str] | None = None) -> dict[str, Any]:
         """Add a follow_up (new requirement or material), decision (something the user confirmed) or answer (to
         the executor's question). It is a message in the conversation; an attempt in progress sees it as not yet
-        incorporated until the executor takes it into account. An answer makes a waiting item claimable again.
+        incorporated until the executor takes it into account. Change attachment_required only on explicit user request. An answer makes a waiting item claimable again.
         When material_ids references a Requirement Brief message, it must be locked and requirement_evidence must
         map {brief_message_id: evidence}."""
         p = _principal(ctx)
         return await _run(lambda: work_svc.add_input(settings, p, work_item_id=work_item_id, kind=kind, text=text,
+                                                     attachment_required=attachment_required,
                                                      material_ids=material_ids, idempotency_key=idempotency_key,
                                                      requirement_evidence=requirement_evidence))
 
     @mcp.tool(structured_output=True, annotations=WRITE, title="Continue or reassign a work item (needs manage_work)")
     async def continue_work_item(ctx: Context, work_item_id: str, idempotency_key: str, text: str | None = None,
+                                 attachment_required: bool | None = None,
                                  material_ids: list[str] | None = None, executor: str | None = None,
                                  requires: dict[str, Any] | None = None,
                                  requirement_evidence: dict[str, str] | None = None) -> dict[str, Any]:
         """Reopen a completed, failed, cancelled or waiting item as pending (text: the follow-up instructions;
         earlier results are kept), and/or reassign it to another executor (this ends an attempt in progress). Use
         it when work_item.waiting says the executor cannot do it: reassign only to an executor the user chose.
+        Change attachment_required only on explicit user request and describe it in text.
         requires replaces the task's requirements ({} clears them). When material_ids references a Requirement
         Brief message, it must be locked and requirement_evidence must map {brief_message_id: evidence}."""
         p = _principal(ctx)
         return await _run(lambda: work_svc.continue_item(settings, p, work_item_id=work_item_id, text=text,
+                                                         attachment_required=attachment_required,
                                                          material_ids=material_ids, executor=executor,
                                                          idempotency_key=idempotency_key, requires=requires,
                                                          requirement_evidence=requirement_evidence))
@@ -1317,16 +1371,20 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                        "steward": steward_svc.due_for(db, p) if steward else [],
                        "requests": org_svc.pending_for_steward(db, p) if steward else [],
                        "requirement_briefs": [] if single else req_svc.pending_for_token(db, p)}
+
+            def offerable(item: dict[str, Any]) -> bool:
+                return item["status"] == "pending" or bool((item.get("current_run") or {}).get("lease_expired"))
+
+            # Defer the shared limit scan until we know which scopes need a hint.
+            needs_capacity = []
+            if not out.get("capacity") and any(map(offerable, out["items"])):
+                needs_capacity.append(out)
             if not _call_explicit_space.get() and get_current_tenant().space_id is None:
                 projects = agent_access.bindings(p)
                 if not projects:
                     p.require("execute_work")
                 if projects:
                     out["project_workspaces"] = []
-                # Defer the shared limit scan until we know which scopes need a hint.
-                needs_capacity = []
-                if not out.get("capacity") and any(i["status"] == "pending" for i in out["items"]):
-                    needs_capacity.append(out)
                 for b in projects:
                     if b["archived"]:
                         continue
@@ -1347,20 +1405,20 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                             workspace = {**meta, "steward": [], "requests": [],
                                          "requirement_briefs": proj_briefs, "capacity": project.get("capacity")}
                             out["project_workspaces"].append(workspace)
-                            if not workspace["capacity"] and any(i["status"] == "pending" for i in project["items"]):
+                            if not workspace["capacity"] and any(map(offerable, project["items"])):
                                 needs_capacity.append(workspace)
-                if projects and needs_capacity:
-                    cross_busy = agent_access.shared_agent_busy_problem(p)
-                    if cross_busy:
-                        for scope in needs_capacity:
-                            scope["capacity"] = cross_busy + ". Do not claim more now."
                 out["count"] = len(out["items"])
             else:
                 p.require("execute_work")
-                # Scoped runners use this map to validate space IDs and respect per-space capacity.
-                if p.space_id is not None and out["items"]:
-                    out["project_workspaces"] = [{"space_id": p.space_id, "capacity": out.get("capacity"),
-                                                  "steward": [], "requests": [], "requirement_briefs": []}]
+            if needs_capacity:
+                cross_busy = agent_access.shared_agent_busy_problem(p)
+                if cross_busy:
+                    for scope in needs_capacity:
+                        scope["capacity"] = cross_busy + ". Do not claim more now."
+            # Scoped runners use this map to validate space IDs and respect per-space capacity.
+            if p.space_id is not None and out["items"]:
+                out["project_workspaces"] = [{"space_id": p.space_id, "capacity": out.get("capacity"),
+                                              "steward": [], "requests": [], "requirement_briefs": []}]
             # Only suggest claims after workspace capacity checks. Polls can come from
             # different devices, so never share a retry key derived from the task ID.
             capacity = {ws["space_id"]: ws["capacity"] for ws in out.get("project_workspaces", [])}
@@ -1369,7 +1427,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                     item["space_id"] = p.space_id
                 if capacity.get(item.get("space_id"), out.get("capacity")):
                     continue
-                if item["status"] == "pending" or item.get("current_run", {}).get("lease_expired"):
+                if offerable(item):
                     item["claim_work_item_args"] = {
                         "work_item_id": item["work_item_id"], "idempotency_key": new_id("claim"),
                         "context_mode": "focused",
@@ -1610,7 +1668,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         data = await _run(lambda: work_attachments.read(
             settings, store, p, run_id, lease_token, attachment_id, page=page,
             sheet=sheet, cell_range=cell_range, text_offset=text_offset, view=view, section=section))
-        return _file_reading(data)
+        return _file_reading(data, "read_work_attachment")
 
     @mcp.tool(structured_output=True, title="Heartbeat / progress (needs execute_work)",
               annotations=ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True,
@@ -1720,10 +1778,12 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
         uploaded file is a new version of an existing file in this conversation (use the attachment_id of the
         exact version you started from; do not upload the old file again); without it no relationship is
         recorded. outcome: completed | failed. next_step: what remains after this result, if anything; omitted, the
-        earlier next step is cleared. Only once per attempt; retry with the same key. not_incorporated
-        lists inputs added after your watermark that this result did not take into account."""
+        earlier next step is cleared. Only once per attempt; retry with the same key. Before completion handle all
+        new_inputs (including pre-claim decisions) and acknowledge their last seq with inputs_through_seq.
+        When attachment_required is true include the output upload_ids. Pending inputs or changed dependencies
+        block completion, leaving the attempt open."""
         p = _principal(ctx)
-        return await _run(lambda: work_svc.submit(settings, p, run_id=run_id, summary_text=summary,
+        return await _run(lambda: work_svc.submit(settings, p, store=store, run_id=run_id, summary_text=summary,
                                                   changes=changes, read_attachment_ids=read_attachment_ids,
                                                   idempotency_key=idempotency_key, upload_ids=upload_ids, outcome=outcome,
                                                   next_step=next_step, inputs_through_seq=inputs_through_seq,
@@ -1958,6 +2018,14 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
                         "version": (m.requirement_brief or {}).get("version")}
         return await _run(go)
 
+    def register_skill(skill: agent_skills.Skill) -> None:
+        @mcp.resource(skill.uri, name=skill.name, mime_type="text/markdown")
+        def skill_document() -> str:
+            return skill.body
+
+    for skill in agent_skills.CATALOG.values():
+        register_skill(skill)
+
     @mcp.resource("convault://agent-instructions", name="agent-instructions", mime_type="text/markdown")
     def agent_instructions() -> str:
         """How an agent should load a conversation into a local workspace."""
@@ -1965,7 +2033,7 @@ def build_mcp(settings: Settings, store: Any | None = None) -> MCPServer:
             doc = AGENT_DOC.read_text(encoding="utf-8")
         except OSError:
             doc = INSTRUCTIONS
-        return doc + "\n## Helper for this server\n\n```text" + helper_section(settings) + "```\n"
+        return doc + "\n" + agent_skills.instructions() + "\n## Helper for this server\n\n```text" + helper_section(settings) + "```\n"
 
     @mcp.prompt(name="load_conversation_workspace")
     def load_conversation_workspace(conversation_name: str, conversation_id: str | None = None) -> str:

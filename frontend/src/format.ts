@@ -56,31 +56,29 @@ export function listTime(iso: string | null | undefined): string {
   return d.toDateString() === new Date().toDateString() ? formatTime(iso) : `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
-export type KindCat = "pdf" | "doc" | "sheet" | "slides" | "archive" | "image" | "audio" | "video" | "text" | "other";
+export type KindCat = "pdf" | "doc" | "sheet" | "slides" | "archive" | "image" | "audio" | "video" | "web" | "code" | "text" | "other";
 
 export interface Kind {
   cat: KindCat;
-  label: string; // short label shown on the file icon: the extension (MP4, PDF, …) when there is one
-  name: string; // in words: PDF 文档, 表格, …
-  color: string; // the icon's glyph and label
+  name: string;
 }
 
 export function fileKind(name: string, mime: string | null): Kind {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
-  const m = mime ?? "";
-  const label = (fallback: string) => (ext ? ext.slice(0, 4).toUpperCase() : fallback);
-  const k = (cat: KindCat, fallback: string, words: string, color: string): Kind => ({ cat, label: label(fallback), name: words, color });
-  if (m === "application/pdf" || ext === "pdf") return k("pdf", "PDF", tr("PDF 文档"), "#d0342c");
-  if (["doc", "docx", "odt", "rtf", "pages"].includes(ext)) return k("doc", "DOC", tr("Word 文档"), "#2a63c9");
-  if (["xls", "xlsx", "csv", "ods", "numbers"].includes(ext)) return k("sheet", "XLS", tr("表格"), "#1d8148");
-  if (["ppt", "pptx", "key", "odp"].includes(ext)) return k("slides", "PPT", tr("演示文稿"), "#cf5a14");
-  if (["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].includes(ext)) return k("archive", "ZIP", tr("压缩包"), "#6b6b70");
-  if (m.startsWith("image/") || ["svg", "heic", "tif", "tiff"].includes(ext)) return k("image", "IMG", tr("图片"), "#1f7fb5");
-  if (m.startsWith("audio/") || ["mp3", "wav", "m4a", "flac", "ogg", "amr"].includes(ext)) return k("audio", "AUD", tr("音频"), "#c9305f");
-  if (m.startsWith("video/") || ["mp4", "mov", "mkv", "avi", "webm"].includes(ext)) return k("video", "VID", tr("视频"), "#6a45d8");
-  if (m.startsWith("text/") || ["txt", "md", "json", "py", "ts", "js", "java", "go", "rs", "c", "h", "cpp", "sh", "yaml", "yml", "xml", "html", "css", "sql"].includes(ext))
-    return k("text", "TXT", ext === "md" ? "Markdown" : tr("文本"), "#5f5f64");
-  return k("other", "FILE", tr("文件"), "#6b6b70");
+  const m = mime?.split(";")[0].trim().toLowerCase() ?? "";
+  if (m === "application/pdf" || ext === "pdf") return { cat: "pdf", name: tr("PDF 文档") };
+  if (["doc", "docx", "odt", "rtf", "pages"].includes(ext)) return { cat: "doc", name: tr("Word 文档") };
+  if (["xls", "xlsx", "csv", "ods", "numbers"].includes(ext) || m === "text/csv") return { cat: "sheet", name: tr("表格") };
+  if (["ppt", "pptx", "key", "odp"].includes(ext)) return { cat: "slides", name: tr("演示文稿") };
+  if (["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz"].includes(ext) || m === "application/zip") return { cat: "archive", name: tr("压缩包") };
+  if (m.startsWith("image/") || ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "svg", "heic", "heif", "tif", "tiff"].includes(ext)) return { cat: "image", name: tr("图片") };
+  if (m.startsWith("audio/") || ["mp3", "wav", "m4a", "flac", "ogg", "amr"].includes(ext)) return { cat: "audio", name: tr("音频") };
+  if (m.startsWith("video/") || ["mp4", "mov", "mkv", "avi", "webm"].includes(ext)) return { cat: "video", name: tr("视频") };
+  if (["html", "htm", "xhtml"].includes(ext) || m === "text/html" || m === "application/xhtml+xml") return { cat: "web", name: "HTML" };
+  if (["json", "py", "ts", "js", "tsx", "jsx", "mjs", "java", "go", "rs", "c", "h", "cpp", "sh", "yaml", "yml", "xml", "css", "sql"].includes(ext)
+    || ["application/json", "application/xml", "application/javascript", "text/javascript", "text/css"].includes(m)) return { cat: "code", name: tr("文本") };
+  if (m.startsWith("text/") || ["txt", "md"].includes(ext)) return { cat: "text", name: ext === "md" ? "Markdown" : tr("文本") };
+  return { cat: "other", name: tr("文件") };
 }
 
 export function uuid(): string {

@@ -1,4 +1,6 @@
 import { AgentAvatar } from "./Agent";
+import { ChangeLook } from "../characters/AgentChoice";
+import { inheritAgentLook } from "../characters/Character";
 import { ProfileEditor, WorkspaceRole, type Card } from "./AgentProfile";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { RouteVisible } from "../layout";
@@ -45,6 +47,7 @@ type Task = {
 };
 type Activity = { tasks: Task[]; presence: string };
 type Participation = Activity & {
+  token_id?: string;
   space_id: number;
   space_kind?: SpaceKind;
   name: string;
@@ -264,8 +267,21 @@ function AgentCard({
     <AgentAvatar seed={a.token_id} size={36} />
     <div className="agent-head-text"><h4>{a.name}</h4>
       <span className="muted small">{a.active ? (a.accepting_work ? tr("可接新任务") : tr("已暂停接新任务")) : tr("连接已失效")}</span></div>
-    <button className="btn small" disabled={busy} onClick={() => void run(() => api("PATCH", `/api/agents/${a.id}`, { accepting_work: !a.accepting_work }))}>{a.accepting_work ? tr("暂停接新任务") : tr("恢复接新任务")}</button>
+    {a.active ? (
+      <button className="btn small" disabled={busy} onClick={() => void run(() => api("PATCH", `/api/agents/${a.id}`, { accepting_work: !a.accepting_work }))}>{a.accepting_work ? tr("暂停接新任务") : tr("恢复接新任务")}</button>
+    ) : (
+      <button type="button" className="btn small danger ghost" disabled={busy} onClick={async () => {
+        if (await confirmDialog({
+          title: tr("删除「{name}」的登记？", { name: a.name }),
+          body: tr("历史消息和任务会保留。删除后无法为这个身份更换连接。若要继续使用它，请选择「更换连接」。"),
+          confirmLabel: tr("删除登记"),
+          danger: true,
+        })) await run(() => api("DELETE", `/api/agents/${a.id}`, { token_id: a.token_id }), tr("已删除智能体登记"));
+      }}>{tr("删除登记")}</button>
+    )}
   </div>
+    {a.active && <ChangeLook key={a.token_id} agent={{ id: a.token_id, name: a.name,
+      linkedIds: a.spaces.flatMap(s => s.active && s.member !== false && s.token_id ? [s.token_id] : []) }} />}
     <ProfileEditor id={a.id} card={a.card} active={a.active} busy={busy} run={run} />
     <div className="agent-home"><strong>{tr("我的空间")}</strong>{a.personal && tasks(a.personal, null)}</div>
     {a.spaces.map(s => {
@@ -412,7 +428,7 @@ function AgentCard({
         </div>
       );
     })}
-    {joinable.length > 0 && <form
+    {a.active && joinable.length > 0 && <form
       className="org-row"
       onSubmit={e => {
         e.preventDefault();
@@ -424,12 +440,14 @@ function AgentCard({
         void (async () => {
           if (!(await ensureBotRiskAcknowledged())) return;
           await run(
-            () =>
-              api("POST", `/api/spaces/${targetId}/participants`, {
+            async () => {
+              const joined = await api<{ token_id: string }>("POST", `/api/spaces/${targetId}/participants`, {
                 agent_id: a.id,
                 policy: { dispatch_mode: targetMode },
                 ...leaseArgs,
-              }),
+              });
+              inheritAgentLook(a.token_id, joined.token_id);
+            },
             tr("已将智能体加入空间"),
           );
           setJoinId("");
@@ -525,7 +543,14 @@ function AgentCard({
     )}
     {a.active && <Attention key={`${a.id}:${a.token_id}:${a.spaces.filter(s => s.active).map(s => s.space_id).join(",")}`} agent={a} />}
     <details><summary>{tr("更换连接")}</summary><p className="muted small">{tr("空间中的身份和任务记录保留；旧连接不再代表此智能体访问共享空间。个人连接权限保持原样。")}</p>
-      <form className="org-row" onSubmit={e => { e.preventDefault(); void run(() => api("PUT", `/api/agents/${a.id}/connection`, { token_id: replacement })); setReplacement(""); }}>
+      <form className="org-row" onSubmit={e => {
+        e.preventDefault();
+        void run(async () => {
+          await api("PUT", `/api/agents/${a.id}/connection`, { token_id: replacement });
+          inheritAgentLook(a.token_id, replacement);
+          setReplacement("");
+        });
+      }}>
         <label className="field"><span>{tr("替代连接")}</span><select aria-label={tr("替代连接")} required value={replacement} onChange={e => setReplacement(e.target.value)}><option value="">{tr("请选择")}</option>{connections.map(c => <option key={c.token_id} value={c.token_id}>{c.name}{c.has_webhook && " · Webhook"}</option>)}</select></label>
         <button className="btn" disabled={busy || !replacement}>{tr("更换连接")}</button>
       </form>

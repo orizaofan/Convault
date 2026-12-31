@@ -94,13 +94,9 @@ Create a conversation, upload a file, and try search and export. The [getting st
 
 ### Connect your first agent
 
-Create an agent access token in **Settings**. Start with the **Read-only / export** preset and select only the conversation you just made. For Claude Code:
+Create an agent access token in **Settings**. Start with the **Read-only / export** preset and select only the conversation you just made. Copy the connection-specific instructions from the creation page and enter the secret privately in the client.
 
-```bash
-export CONVAULT_TOKEN=your-token
-claude mcp add --transport http --scope user convault http://localhost:8080/mcp \
-  --header "Authorization: Bearer $CONVAULT_TOKEN"
-```
+Give each agent its own connection name and credential. If an environment variable is required, inject a unique one only into that agent process. Check the public connection ID with `whoami` and stop on mismatch.
 
 Ask it to list your Convault conversations. It should see only the one you selected. To let an agent take on tasks, create a separate token with the **Executor** preset. See [MCP setup](docs/mcp.md) for Codex and other clients.
 

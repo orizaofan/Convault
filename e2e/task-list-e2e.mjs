@@ -11,6 +11,8 @@ const make = (id, title) => ({
   executor: { token_id: "dot", name: "Dot" }, phase: { code: "running" }, action: "follow",
 });
 const work = Array.from({ length: 62 }, (_, i) => make(i + 1, "整理下季度项目试运行反馈与改进意见 · " + (i + 1)));
+work[1] = { ...work[1], executor: null, status: "pending", phase: { code: "unassigned" } };
+const cancelled = { ...make("cancel", "暂停整理各项目试运行反馈与改进意见"), status: "cancelled", phase: { code: "cancelled" } };
 const recent = ["深圳", "苏州", "广州", "成都", "杭州"].map((city, i) => ({
   ...make("city" + i, "整理各项目试运行改进意见 · " + city), status: "completed",
   phase: { code: "delivered", new_result: false },
@@ -64,7 +66,7 @@ for (const [engine, width, pane] of [
         { key: "needs_you", items: [question] },
         { key: "reviews", items: [{ ...recent[0], work_item_id: "wi_review", title: "复核试运行报告" }] },
         { key: "in_motion", page: pg, page_size: 30, total: tasks.length, items: tasks.slice((pg - 1) * 30, pg * 30) },
-        { key: "recent", items: recent },
+        { key: "recent", items: [cancelled, ...recent] },
       ] } });
     });
     const queries = [];
@@ -92,9 +94,26 @@ for (const [engine, width, pane] of [
     const input = sidebar.locator('input[type="search"]');
     await input.fill(" ");
     await row(nav, 1).waitFor();
-    assert.equal(await nav.locator(".work-item-row").count(), 37);
-    assert.equal(await nav.locator(".work-row-excerpt.compact").count(), 5);
-    for (const id of ["ask", "review"]) {
+    assert.equal(await nav.locator(".work-item-row").count(), 38);
+    assert.equal(await row(nav, "city0").locator(".task-progress").getAttribute("data-symbol"), "check");
+    assert.equal(await row(nav, "city0").locator(".row-unread").count(), 0);
+    assert.equal(await row(nav, "cancel").locator("[data-phone-status]").getAttribute("data-phone-status"), "已取消");
+    assert.equal(await row(nav, 2).locator(".work-row-where").innerText(), "未指定执行者 · 发布准备");
+    for (const id of [1, 2, "ask", "cancel", "city0"]) {
+      const aligned = await row(nav, id).evaluate(el => {
+        const box = selector => el.querySelector(selector).getBoundingClientRect();
+        const title = box(".conv-title");
+        const mark = box(".task-progress");
+        const source = box(".conv-sub");
+        const button = el.nextElementSibling?.matches("button") ? el.nextElementSibling.getBoundingClientRect() : null;
+        if (button && (button.top < box(".work-row-excerpt").bottom || button.left < source.right)) return false;
+        return mark.width === 14 && mark.right < title.left && title.right <= box(".conv-time").left &&
+          Math.abs(source.left - title.left) < 1 && getComputedStyle(el, "::before").borderLeftWidth === "1px" &&
+          (!el.querySelector(".work-row-excerpt") || Math.abs(box(".work-row-excerpt").left - title.left) < 1);
+      });
+      assert(aligned, "status, title, summary, source and action fit in their columns: " + id);
+    }
+    for (const id of ["ask", "review", "city0"]) {
       assert.equal(await row(nav, id).locator(".work-row-excerpt").evaluate(el => getComputedStyle(el).webkitLineClamp), "2");
     }
     assert.equal(await nav.locator(".task-title-split > span:last-child").evaluateAll(els =>

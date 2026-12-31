@@ -23,7 +23,8 @@ def setup(client, *, shared=False, reviewer=None):
 def deliver(anon, token, wid, key):
     claimed = tool(anon, token, 'claim_work_item', work_item_id=wid, idempotency_key=key+'-claim')
     assert claimed.get('claimed'), claimed
-    result = tool(anon, token, 'submit_work_result', run_id=claimed['run_id'], summary='Report '+key, idempotency_key=key+'-result')
+    result = tool(anon, token, 'submit_work_result', run_id=claimed['run_id'], summary='Report '+key,
+                  inputs_through_seq=claimed['context']['instructions'][-1]['seq'], idempotency_key=key+'-result')
     assert result.get('result_message_id'), result
     return result
 

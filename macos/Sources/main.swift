@@ -1,5 +1,7 @@
 import AppKit
 import WebKit
+import SwiftUI
+import Combine
 
 @MainActor
 final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, WKHTTPCookieStoreObserver {
@@ -7,6 +9,54 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         .flatMap(ServerLocation.init(address:)) ?? .production
     private var browsers: [BrowserWindow] = []
     private var settingsWindow: SettingsWindow?
+    private lazy var updates = ClientUpdates(server: server)
+    private var updateWindow: NSWindow?
+    private var updateItem: NSMenuItem?
+    private var updateCheck: Task<Void, Never>?
+    private var updateObserver: AnyCancellable?
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        scheduleUpdateCheck()
+    }
+
+    private func scheduleUpdateCheck() {
+        updateCheck?.cancel()
+        updateCheck = Task { [weak self] in
+            do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+            await self?.updates.check()
+        }
+    }
+
+    private func observeUpdates() {
+        updateObserver = updates.$latest.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.displayUpdate() }
+        }
+    }
+
+    private func displayUpdate() {
+        let available = updates.update
+        updateItem?.title = available.map { "查看新版 " + $0.label + "…" } ?? "检查更新…"
+        for browser in browsers {
+            browser.window?.subtitle = available.map { "可更新至 " + $0.label } ?? ""
+        }
+    }
+
+    @objc private func checkUpdates() {
+        if let window = updateWindow, window.isVisible {
+            window.makeKeyAndOrderFront(nil)
+            Task { await updates.check(manual: true) }
+            return
+        }
+        let controller = NSHostingController(rootView: ClientUpdateView(updates: updates)
+            .frame(width: 380, height: 360))
+        let window = NSWindow(contentViewController: controller)
+        window.title = "检查更新"
+        window.styleMask = [.titled, .closable]
+        window.isReleasedWhenClosed = false
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        updateWindow = window
+    }
     private let webProcessPool = WKProcessPool()
     private var desktopAccess: DesktopAccess?
     private var quickSearch: QuickSearchPanel?
@@ -15,6 +65,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         buildMenus()
+        observeUpdates()
         relay.start(server)
         NSApp.servicesProvider = self
         WKWebsiteDataStore.default().httpCookieStore.add(self)
@@ -70,9 +121,10 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
             window.setFrameAutosaveName("ConvaultBrowser")
         }
         browsers.append(browser)
+        displayUpdate()
         browser.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
-        if supplied == nil { browser.webView.load(URLRequest(url: initialURL ?? server.url)) }
+        if supplied == nil { browser.loadEntry(initialURL ?? server.url) }
         return browser
     }
 
@@ -146,7 +198,7 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         if let browser = existing, let window = browser.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
-            if case .search = destination, browser.webView.url != url { browser.webView.load(URLRequest(url: url)) }
+            if case .search = destination, browser.webView.url != browser.entryURL(url) { browser.loadEntry(url) }
         } else {
             _ = newWindow(initialURL: url)
         }
@@ -247,7 +299,13 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
                 self.quickSearch?.close()
                 self.quickSearch = nil
                 self.relay.stop()
+                self.updateCheck?.cancel()
+                self.updateWindow?.close()
+                self.updateWindow = nil
                 self.server = next
+                self.updates = ClientUpdates(server: next)
+                self.observeUpdates()
+                self.scheduleUpdateCheck()
                 self.relay.start(next)
                 self.desktopAccess?.resetTasks()
                 UserDefaults.standard.set(next.url.absoluteString, forKey: ServerLocation.defaultsKey)
@@ -288,6 +346,8 @@ final class DesktopApp: NSObject, NSApplicationDelegate, NSMenuItemValidation, W
         }
         let application = menu("Convault")
         item(application, "关于 Convault", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), "", [], NSApp)
+        item(application, "检查更新…", #selector(checkUpdates), "", [], self)
+        updateItem = application.items.last
         application.addItem(.separator())
         item(application, "服务器设置…", #selector(settings), ",", [.command], self)
         application.addItem(.separator())

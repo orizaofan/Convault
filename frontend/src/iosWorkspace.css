@@ -209,7 +209,7 @@ html:where([data-cv-ui="1"]) {
   /* Landscape has room for five previews above the bar at the default size.
      Keep text sizes and the row's tap target intact. */
   @media (orientation: landscape) and (max-height: 500px) {
-    &[data-cv-iphone] .sidebar > .conv-list .conv-item {
+    &[data-cv-iphone] .sidebar > .conv-list .conv-item:not(.answer-task > *) {
       padding-block: 7.5px;
       min-height: 44px;
     }
@@ -569,7 +569,8 @@ html:where([data-cv-ui="1"]) {
   .list-tabs button { min-height: 44px; font-size: 15px; }
   .list-tabs button.active { color: var(--accent-text); }
   .attention-row { border-radius: 16px; }
-  .conv-list .conv-item { padding-block: 10px; }
+  /* Rows with a reply button reserve extra space for its touch target. */
+  .conv-list .conv-item:not(.answer-task > *) { padding-block: 10px; }
   .library-view { background: var(--sidebar); }
   .library-head { min-height: 44px; }
   .library-head h1 { font-size: 18px; margin: 0; }

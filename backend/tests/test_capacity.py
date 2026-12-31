@@ -173,7 +173,7 @@ def test_revoked_host_report_does_not_limit_a_replacement(client, anon):
         assert claim(anon, new, task(anon, intake, cid, title, "New"))["claimed"]
 
 
-def test_helper_measures_and_enforces(client, anon, tmp_path):
+def test_helper_measures_and_enforces(client, anon, tmp_path, monkeypatch):
     """The helper's status output is accepted as is; its run command applies the limits it reports."""
     import json
     import subprocess
@@ -189,6 +189,11 @@ def test_helper_measures_and_enforces(client, anon, tmp_path):
     assert "usable_memory_bytes" in m or "usable_memory_bytes" in m["unavailable"]
     ex = make_token(client, "本机", [], permissions=EXECUTOR)
     assert tool(anon, ex, "report_executor_status", status=status)["status"]["capabilities"] == ["text", "python"]
+    monkeypatch.setenv("CONVAULT_TOKEN_REVIEW", "test-only")
+    isolated = subprocess.run([sys.executable, "-I", str(helper), "run", "--slot-dir", str(tmp_path / "slots"),
+                               "--", sys.executable, "-c", "import os; assert 'CONVAULT_TOKEN_REVIEW' not in os.environ"],
+                              capture_output=True, timeout=60)
+    assert isolated.returncode == 0
     run = subprocess.run([sys.executable, "-I", str(helper), "run", "--slot-dir", str(tmp_path / "slots"),
                           "--mem-mb", "150", "--timeout", "20", "--", sys.executable, "-c",
                           "x = bytearray(400 * 1024 * 1024)"], capture_output=True, text=True, timeout=60)

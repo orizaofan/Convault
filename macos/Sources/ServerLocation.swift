@@ -66,6 +66,15 @@ struct ServerLocation: Equatable {
         }
     }
 
+    #if os(macOS)
+    // Only rewrite desktop page entries. API and upload paths stay on the configured base.
+    func desktopEntry(_ target: URL) -> URL {
+        guard contains(target), url.path.isEmpty || url.path == "/",
+              target.path.isEmpty || target.path == "/" else { return target }
+        return target.appendingPathComponent("app", isDirectory: true)
+    }
+    #endif
+
     func url(for destination: Destination) -> URL {
         let parameter: (String, String)?
         switch destination {

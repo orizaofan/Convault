@@ -46,6 +46,8 @@ for product, ref in targets.items():
     expected = set((root / subdir).glob("*.swift")) | set((root / "Shared").glob("*.swift"))
     expected.update(root.parent / "macos" / "Sources" / (n + ".swift")
                     for n in ("ServerLocation", "DesktopSession", "BatchCaptureAPI"))
+    if not extension:
+        expected.add(root.parent / "macos/Sources/ClientUpdates.swift")
     assert len(actual) == len(source_refs) and actual == expected, actual ^ expected
     for config_id in objects[target["buildConfigurationList"]]["buildConfigurations"]:
         settings = objects[config_id]["buildSettings"]

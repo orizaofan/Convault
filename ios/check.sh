@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+python3 scripts/apple-versions.py
 python3 ios/Tests/ProjectChecks.py
 mac=(macos/Sources/{ServerLocation,DesktopSession,BatchCaptureAPI}.swift)
 common=("${mac[@]}" ios/Shared/*.swift)
@@ -12,9 +13,9 @@ old_sdk=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
 if [[ $(xcode-select -p) == /Library/Developer/CommandLineTools && -d "$old_sdk" ]]; then
     opts+=(-sdk "$old_sdk")
 fi
-swiftc -frontend -parse -target arm64-apple-ios17.0 -suppress-warnings "${common[@]}" ios/App/*.swift
+swiftc -frontend -parse -target arm64-apple-ios17.0 -suppress-warnings "${common[@]}" macos/Sources/ClientUpdates.swift ios/App/*.swift
 swiftc -frontend -parse -target arm64-apple-ios17.0 -suppress-warnings -D CONVAULT_SHARE "${common[@]}" ios/Share/*.swift
-swiftc "${opts[@]}" -typecheck "${common[@]}" ios/App/*.swift
+swiftc "${opts[@]}" -typecheck "${common[@]}" macos/Sources/ClientUpdates.swift ios/App/*.swift
 swiftc "${opts[@]}" -typecheck -application-extension -D CONVAULT_SHARE "${common[@]}"
 echo "PASS  iOS syntax, macOS SwiftUI and shared extension type checks"
 swiftc "${opts[@]}" -D CONVAULT_SHARE -D CAPTURE_TEST "${mac[@]}" \

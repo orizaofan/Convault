@@ -3,7 +3,7 @@ import { KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from "rea
 import { api, Conversation, FileItem, getActiveSpaceId, spaceHash, UserRole, WorkSummary } from "../api";
 import { prefersFullMotion, Spring, SPRING_PRESETS } from "../spring";
 import { formatBytes, listTime } from "../format";
-import { AgentAvatar } from "./Agent";
+import { TaskAvatar } from "./Agent";
 import Icon, { IconName } from "./Icon";
 import { ADMIN_ONLY_TABS, SETTINGS_TABS, SPACE_TABS } from "./settingsTabs";
 import { PhaseChip } from "./WorkPanel";
@@ -351,7 +351,7 @@ export default function CommandPalette({
                     onClick={() => open(it)}
                   >
                     {it.work ? (
-                      it.work.executor ? <AgentAvatar seed={it.work.executor.token_id} size={24} /> : <span className="agent-avatar empty" aria-hidden />
+                      it.work.executor ? <TaskAvatar work={it.work} size={24} boost={4} /> : <span className="agent-avatar empty" aria-hidden />
                     ) : (
                       <span className="cmd-item-icon" aria-hidden="true">
                         <Icon name={it.icon ?? "search"} size={16} />

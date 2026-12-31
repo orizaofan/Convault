@@ -24,6 +24,8 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
+from .. import request_trace
+
 if TYPE_CHECKING:
     from ..config import Settings
 
@@ -524,6 +526,7 @@ class MinioBlobStore(BlobStore):
                         and (self.read_only or not self.auto_create_bucket)
                     )
                     if permanent or time.monotonic() >= deadline:
+                        request_trace.s3_failure("bucket_check", e, status, code)
                         raise self._to_os_error(f"bucket check ({self.bucket})", e) from e
                     time.sleep(min(1.0, 0.25 * attempt))
 
@@ -618,6 +621,7 @@ class MinioBlobStore(BlobStore):
         try:
             resp = self.client.get_object(Bucket=self.bucket, Key=obj_key)
         except Exception as e:  # noqa: BLE001
+            request_trace.s3_failure("get_object", e, *self._status_and_code(e))
             if self._is_not_found(e):
                 raise BlobMissing(key) from e
             raise self._to_os_error(f"get_object {obj_key}", e) from e
@@ -631,6 +635,7 @@ class MinioBlobStore(BlobStore):
         try:
             resp = self.client.get_object(Bucket=self.bucket, Key=obj_key, Range=f"bytes={start}-{end}")
         except Exception as e:  # noqa: BLE001
+            request_trace.s3_failure("get_range", e, *self._status_and_code(e))
             if self._is_not_found(e):
                 raise BlobMissing(key) from e
             raise self._to_os_error(f"get_object range {obj_key}", e) from e
@@ -662,18 +667,21 @@ class MinioBlobStore(BlobStore):
         try:
             resp = self.client.get_object(Bucket=self.bucket, Key=obj_key, Range=f"bytes=0-{max_bytes - 1}")
         except Exception as e:  # noqa: BLE001
-            if self._is_not_found(e):
-                raise BlobMissing(key) from e
             status, code = self._status_and_code(e)
+            if self._is_not_found(e):
+                request_trace.s3_failure("read_head", e, status, code)
+                raise BlobMissing(key) from e
             # A 0-byte object returns 416 InvalidRange for Range: bytes=0-N on S3/MinIO.
             if status == 416 or code == "InvalidRange":
                 if self.size(key) == 0:
                     return b""
+            request_trace.s3_failure("read_head", e, status, code)
             raise self._to_os_error(f"read_head {obj_key}", e) from e
         body = resp["Body"]
         try:
             return body.read(max_bytes)
         except Exception as e:  # noqa: BLE001
+            request_trace.s3_failure("read_head_body", e, *self._status_and_code(e))
             raise self._to_os_error(f"read_head {obj_key}", e) from e
         finally:
             try:
@@ -817,6 +825,7 @@ class MinioBlobStore(BlobStore):
         try:
             head = self.client.head_object(Bucket=self.bucket, Key=obj_key)
         except Exception as e:  # noqa: BLE001
+            request_trace.s3_failure("head_object", e, *self._status_and_code(e))
             if self._is_not_found(e):
                 raise BlobMissing(key) from e
             raise self._to_os_error(f"head_object {obj_key}", e) from e
@@ -862,6 +871,7 @@ class MinioBlobStore(BlobStore):
             self._probe_bucket()
         except Exception as e:  # noqa: BLE001
             self._bucket_ready = False
+            request_trace.s3_failure("head_bucket", e, *self._status_and_code(e))
             raise self._to_os_error(f"head_bucket {self.bucket}", e) from e
         self._ready_checked_at = now
 

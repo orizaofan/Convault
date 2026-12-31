@@ -1,4 +1,6 @@
 import { observeResults } from "./visibleResults";
+import LiveNote, { LastContact, waitingForProgress } from "./LiveNote";
+import TeamProgress, { useCompactTeam } from "./TeamProgress";
 import ComposerFeedback from "./ComposerFeedback";
 import { useContinueTasks } from "./ContinueTasks";
 import { clearReadingPositions, useReadingPosition } from "../readingPosition";
@@ -33,10 +35,10 @@ import { Resizer, usePaneWidth } from "./Resizer";
 import ContextBar, { useContextPanel } from "./ContextBar";
 import { ConversationQrModal } from "./QrCode";
 import TopologyFlow from "./TopologyFlow";
-import WorkPanel, { ACTION_LABEL, isOpen, PhaseChip, WorkListState, liveProgress, progressLine, needsMyApproval } from "./WorkPanel";
+import WorkPanel, { ACTION_LABEL, isOpen, PhaseChip, phaseBadge, WorkListState, liveProgress, progressLine, needsMyApproval } from "./WorkPanel";
 import { DISPATCH_MODE_SHORT } from "./RiskSignals";
 import { dispatchScope } from "./DispatchReview";
-import { AgentAvatar, ConversationAvatar, NoExecutors, canDispatch, presenceText } from "./Agent";
+import { AgentAvatar, TaskAvatar, ConversationAvatar, NoExecutors, canDispatch, presenceText } from "./Agent";
 import { ForwardDialog } from "./Forward";
 import { RequirementBriefDialog } from "./RequirementBrief";
 import WebClipModal from "./WebClipModal";
@@ -44,8 +46,10 @@ import { tr } from "../i18n";
 import { getStorageUserId, scopedPrefix } from "../storageScope";
 import { onExternalDraftChange, readDraft, readDraftEntry, updateDraftList, writeDraft } from "../drafts";
 import { emptyWorkDraft, hasWorkDraft, pendingWork, submitWorkDraft, type WorkDraft, workDraftKey } from "../newWorkDraft";
-import { useMotionPreview } from "../characters/Character";
-import { conversationMotion, phaseOf, taskMotion, type MotionGesture } from "../characters/motion";
+import { TeamLooks, conversationMembers } from "../characters/ensemble";
+import { useAppearance, useMotionPreview, memberLooks } from "../characters/Character";
+import { useCues } from "../characters/PlushMotion";
+import { conversationMotion, phaseOf } from "../characters/motion";
 import { forgetSearchResults, requestInviteFocus, takeComposerFocus } from "../uiState";
 import { isSseLive, subscribeEvents } from "../events";
 import { deleteLocalCacheByConversation, removeAttachmentFromLocal } from "../localFileCache";
@@ -152,7 +156,6 @@ interface Props {
   externalRoom?: boolean;
   onWorkLoaded: WorkRead;
   workCache: WorkCache;
-  motionGesture?: MotionGesture;
   target?: LocateTarget;
   summary: Conversation | null;
   config: AppConfig | null;
@@ -542,7 +545,7 @@ function useMaterialDraft(key: string, scope: string) {
   return [entries.current.get(key)!, set] as const;
 }
 
-export default function ConversationView({ conversationId, currentUserId = null, spaceName = null, canManageSpace = true, projectArchived, spaceRole, externalRoom, target, summary, config, role = "user", onChanged, onMessagePosted, onDeleted, onWorkLoaded, workCache, motionGesture }: Props) {
+export default function ConversationView({ conversationId, currentUserId = null, spaceName = null, canManageSpace = true, projectArchived, spaceRole, externalRoom, target, summary, config, role = "user", onChanged, onMessagePosted, onDeleted, onWorkLoaded, workCache }: Props) {
   const readOnly = !!projectArchived || spaceRole === "viewer";
   const [qrOpen, setQrOpen] = useState(false);
   const mountedRef = useRef(true);
@@ -613,6 +616,9 @@ export default function ConversationView({ conversationId, currentUserId = null,
     .filter(w => w.conversation_id === conversationId)
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || a.work_item_id.localeCompare(b.work_item_id)),
     [workCache, conversationId]);
+  const appearance = useAppearance();
+  const avatarMembers = useMemo(() => conversationMembers(summary ?? conv, work), [summary, conv, work]);
+  const looks = useMemo(() => memberLooks(appearance, avatarMembers, work), [work, appearance, avatarMembers]);
   const dispatches = useMemo(() => collectDispatches(messages, work), [messages, work]);
   const results = useMemo(() => collectResults(messages, work), [messages, work]);
   // A continuation can outlive the detail pane. Suspend approval in both
@@ -632,6 +638,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const routeVisible = useContext(RouteVisible);
   const webPhone = useWebPhone();
   const phone = usePhone(); // the header and the message box have less room
+  const compactTeam = useCompactTeam();
   const [workSel, setWorkSel] = useState<string | null>(target?.work ?? null);
   const [workListState, setWorkListState] = useState<WorkListState>("loading");
   const workListRequest = useRef(0);
@@ -1452,19 +1459,22 @@ export default function ConversationView({ conversationId, currentUserId = null,
     }
   }, [conversationId]);
   const hasWork = work.length > 0;
+  const hasLiveWork = work.some(w => phaseOf(w) === "running" || phaseOf(w) === "waiting_claim");
   useEffect(() => {
     if (!hasWork) return;
     let last = Date.now();
     const t = setInterval(() => {
       if (document.hidden) return;
-      const gap = isSseLive() ? 45000 : 15000;
+      // Active conversations recover missed notifications sooner. Idle history
+      // keeps its relaxed cadence and hidden tabs don't poll.
+      const gap = hasLiveWork ? (isSseLive() ? 15000 : 5000) : (isSseLive() ? 45000 : 15000);
       if (Date.now() - last >= gap - 400) {
         last = Date.now();
         loadWork();
       }
     }, 5000);
     return () => clearInterval(t);
-  }, [hasWork, loadWork]);
+  }, [hasWork, hasLiveWork, loadWork]);
 
   const [attempt, setAttempt] = useState(0); // 重试 after a failed first load
   const [messagesError, setMessagesError] = useState("");
@@ -1708,7 +1718,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
         }
       } else if (ev.kind === "work") {
         needWork = true;
-        needCheck = true;
+        // These events change the task record without appending a message.
+        if (ev.action !== "progress" && ev.action !== "claimed" && ev.action !== "trace") needCheck = true;
       } else if (ev.kind === "conversation") {
         needConv = true;
       }
@@ -1724,13 +1735,15 @@ export default function ConversationView({ conversationId, currentUserId = null,
         needCheck = false;
         needWork = false;
         needConv = false;
-        lastPoll = Date.now();
-        if (doCheck) void check(true, true);
+        if (doCheck) {
+          lastPoll = Date.now();
+          void check(true, true);
+        }
         if (doWork) loadWork();
         else if (needReview) setResultRevision(n => n + 1);
         needReview = false;
         if (doConv) reloadConv();
-      }, Math.max(60, nextBatchAt - performance.now()));
+      }, Math.max(ev.kind === "work" ? 0 : 60, nextBatchAt - performance.now()));
     });
     const onVisible = () => {
       if (document.hidden) return;
@@ -3428,6 +3441,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
   // A dispatch card already says what its agents are doing. While selecting, the cards give way to messages.
   const onCards = new Set(selecting ? [] : [...dispatches.values()].flatMap(d => d.branches.map(w => w.work_item_id)));
   const liveBelow = runningWork.filter(w => !onCards.has(w.work_item_id));
+  const compactProgress = compactTeam && liveBelow.some(w => w.parallel_group_id &&
+    activeOrDoneWork.filter(s => s.parallel_group_id === w.parallel_group_id && s.executor).length >= 3);
   const hasTopologyEntry =
     dagMode ||
     openWorkItems.length > 0 ||
@@ -3438,7 +3453,16 @@ export default function ConversationView({ conversationId, currentUserId = null,
     if (mountedRef.current) { void loadWork(); onChanged(); }
   });
   const workTitles = new Map(work.map((w) => [w.work_item_id, w.title]));
-  const headerMotion = motionPreview?.target === conversationId ? motionPreview.state : conversationMotion(work.filter(showNotice), motionGesture).state;
+  const cues = useCues();
+  // Keep the group together through the final delivery gesture, without reopening a finished task.
+  const stripItems = openWorkItems.length ? openWorkItems : activeOrDoneWork.filter(w =>
+    w.parallel_group_id && w.status === "completed" && cues.get(w.work_item_id)?.beat === "delivery");
+  const archived = !!conv?.archived || projectArchived;
+  const arrival = archived ? undefined : cues.get("msg:" + conversationId);
+  const headerMotion = motionPreview?.target === conversationId
+    ? { state: motionPreview.state, live: true, priority: 12 }
+    : archived ? { state: "idle" as const, live: false, priority: 0 }
+    : conversationMotion(work.filter(showNotice), cues, arrival);
   // Each loaded question: open (its task waits on it), answered (a later answer or requirement for the same
   // task), or superseded (a later question). Unknown otherwise: nothing is shown rather than a guess.
   const questionState = new Map<string, "open" | "answered" | "superseded" | "expired">();
@@ -3512,6 +3536,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
   const locateInPanel = phone && (panelMode === "files" || panelMode === "work");
   let lastDate = "";
   return (
+    <TeamLooks.Provider value={looks}>
     <div
       className="conversation"
       data-phone-conversation={routeVisible ? conversationId : undefined}
@@ -3603,7 +3628,8 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 }
                 onClick={() => context.setOpen((v) => !v)}
               >
-                <ConversationAvatar id={conversationId} size={28} live state={headerMotion} priority={6} />
+                <ConversationAvatar id={conversationId} members={avatarMembers} suggestion={summary?.suggestedFinish}
+                  size={28} {...headerMotion} priority={headerMotion.priority + 4} />
                 <span className="conv-title-text">{conv?.title ?? "…"}</span>
                 {conv?.private && !spaceRole && (
                   <span className="private-mark" title={tr("私密：只有单独授权的智能体能访问")}>
@@ -3810,11 +3836,11 @@ export default function ConversationView({ conversationId, currentUserId = null,
             onUnpin={togglePin}
           />
         )}
-        {!chatHidden && panelMode !== "work" && openWorkItems.length > 0 && (() => {
+        {!chatHidden && panelMode !== "work" && stripItems.length > 0 && (() => {
           const seenParallel = new Set<string>();
           const viewOnly = readOnly || !!conv?.archived;
-          const groupedOpen: { item: WorkSummary; parallelRunning: number; parallelTotal: number }[] = [];
-          for (const w of openWorkItems) {
+          const groupedOpen: { item: WorkSummary; parallelRunning: number; parallelTotal: number; seats?: WorkSummary[] }[] = [];
+          for (const w of stripItems) {
             if (w.parallel_group_id) {
               if (seenParallel.has(w.parallel_group_id)) continue;
               seenParallel.add(w.parallel_group_id);
@@ -3823,28 +3849,68 @@ export default function ConversationView({ conversationId, currentUserId = null,
               const priority = siblings.find(s => needsMyApproval(s, viewOnly)) ??
                 siblings.find(s => s.status === "waiting_for_user") ??
                 siblings.find(s => s.phase?.code === "stalled" || s.phase?.code === "executor_revoked");
-              groupedOpen.push({ item: priority ?? w, parallelRunning: runningCnt, parallelTotal: siblings.length });
+              // Polls reorder work by last update. Keep each executor in its original seat.
+              const seats = siblings.length >= 2 && siblings.every(s => s.executor)
+                ? siblings.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.work_item_id.localeCompare(b.work_item_id))
+                : undefined;
+              groupedOpen.push({ item: priority ?? w, parallelRunning: runningCnt, parallelTotal: siblings.length, seats });
             } else {
               groupedOpen.push({ item: w, parallelRunning: 0, parallelTotal: 1 });
             }
           }
           // An approval or a question must not disappear behind the two-card limit.
           const needsMe = (item: WorkSummary) => !viewOnly && (item.status === "waiting_for_user" || needsMyApproval(item));
+          const viewed = (item: WorkSummary) => item.status === "pending" && item.phase?.assessed_at &&
+            item.phase.wake_receipt?.ok !== false && <span className="live-note-text small">{tr("已查看任务")}</span>;
           groupedOpen.sort((a, b) => Number(needsMe(b.item)) - Number(needsMe(a.item)));
-          const room = phone ? 1 : 2; // on a phone one card fits the width; the panel lists the rest
+          const room = phone ? 1 : 2;
+          const selectTask = (item: WorkSummary, target: HTMLButtonElement) =>
+            !viewOnly && item.status === "waiting_for_user" ? beginReply(item.work_item_id) : openWork(item.work_item_id, target);
           return (
             <div className="work-strip" role="region" aria-label={tr("进行中的任务")}>
-              {groupedOpen.slice(0, room).map(({ item: w, parallelRunning, parallelTotal }) => (
+              {groupedOpen.slice(0, room).map(({ item: w, parallelRunning, parallelTotal, seats }) => seats ? (
+                <div key={w.parallel_group_id} className={seats.length > 2 ? "work-pair work-team" : "work-pair"}
+                  data-compact={compactTeam && seats.length > 2 ? (reply ? "reply" : "team") : undefined}
+                  data-count={seats.length} role="group" aria-label={seats[0].title}>
+                  <div className="work-pair-title">{seats[0].title}</div>
+                  <div className="work-pair-seats" style={seats.length > 2 ? { gridTemplateColumns: `repeat(${seats.length}, minmax(0, 1fr))` } : undefined}>
+                    {seats.map(item => {
+                      const [label, tone] = phaseBadge(item, viewOnly);
+                      const team = seats.length > 2;
+                      const answer = !viewOnly && item.status === "waiting_for_user";
+                      const short = team && answer ? ACTION_LABEL.answer : phaseOf(item) === "running" ? tr("进行中") :
+                        item.phase?.assessed_at && tone === "pending" ? (team ? tr("已查看") : tr("待领取")) : label;
+                      return (
+                        <button key={item.work_item_id} type="button" className="work-seat" data-tone={tone}
+                          title={[item.executor?.name, liveProgress(item) || progressLine(item, viewOnly)].join(" · ")}
+                          onClick={e => selectTask(item, e.currentTarget)}>
+                          <TaskAvatar work={item} size={team && compactTeam && reply ? 32 : 40} boost={team ? 24 : 10} />
+                          <span className="work-seat-info">
+                            <bdi>{item.executor?.name}</bdi>
+                            {!team && viewed(item)}
+                            {!team && item.status === "in_progress" && phaseOf(item) === "running" &&
+                              <span key={liveProgress(item) || waitingForProgress(item)} className="live-note-text">{liveProgress(item) || waitingForProgress(item)}</span>}
+                          </span>
+                          <span className="work-seat-state">
+                            <PhaseChip w={item} readOnly={viewOnly} />
+                            <span aria-hidden="true" key={short} className={team ? "live-note-text" : undefined}>{short}</span>
+                          </span>
+                          {needsMe(item) && <span className="sr-only">{item.status === "waiting_for_user" ? ACTION_LABEL.answer : ACTION_LABEL.approve_execution}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ) : (
                 <button
                   key={w.work_item_id}
                   className="work-card"
                   title={liveProgress(w) || progressLine(w, viewOnly)}
-                  onClick={(e) =>
-                    !viewOnly && w.status === "waiting_for_user" ? beginReply(w.work_item_id) : openWork(w.work_item_id, e.currentTarget)
-                  }
+                  onClick={e => selectTask(w, e.currentTarget)}
                 >
-                  {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live priority={taskMotion(w).priority} />}
+                  <TaskAvatar work={w} size={20} />
                   <span className="work-card-title">{w.title}</span>
+                  {viewed(w)}
                   {parallelTotal > 1 && (
                     <span className="topo-parallel-pill" title={parallelRunning >= 2
                       ? tr("{n} 台并行中", { n: parallelRunning })
@@ -4007,6 +4073,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
                   {!folded && <MessageItem
                     synthesis={!!final}
                     message={m}
+                    speaking={arrival?.key === String(m.seq) && !m.work && !chatHidden}
                     conversationTitle={conv?.title}
                     onOpenImage={openViewer}
                     onDeleteAttachment={deleteAttachment}
@@ -4078,11 +4145,13 @@ export default function ConversationView({ conversationId, currentUserId = null,
                 <div className="muted small" style={{ marginTop: 2 }}>{tr("发送中…")}</div>
               </div>
             )}
-            {liveBelow.length > 0 && (
+            {compactProgress ? (
+              <TeamProgress key={JSON.stringify([conversationId, reply?.workId])} items={liveBelow} onOpen={openWork} />
+            ) : liveBelow.length > 0 && (
               <div className="live-work-stack" role="status" aria-live="polite">
-                {liveBelow.map((w, index) => {
+                {liveBelow.map(w => {
                   const label = tr("查看进行中的任务：{title}", { title: w.title });
-                  const note = liveProgress(w) || tr("已签收，等待首条进展");
+                  const note = liveProgress(w) || waitingForProgress(w);
                   const hint = [w.executor?.name, label, note].filter(Boolean).join(" · ");
                   return (
                     <button
@@ -4093,12 +4162,14 @@ export default function ConversationView({ conversationId, currentUserId = null,
                       title={hint} aria-label={hint}
                     >
                       {w.executor
-                        ? <AgentAvatar seed={w.executor.token_id} size={26} state="orbit" live={index === 0} priority={8} />
+                        ? <TaskAvatar work={w} size={26} boost={5} />
                         : <PhaseChip w={w} readOnly={readOnly || !!conv?.archived} />}
                       <span className="live-work-copy">
-                        {liveBelow.length > 1 && <bdi className="live-work-title">{w.title}</bdi>}
-                        <bdi>{note}</bdi>
+                        {(liveBelow.length > 1 || w.parallel_group_id) &&
+                          <bdi className="live-work-title">{w.parallel_group_id && w.executor?.name || w.title}</bdi>}
+                        <LiveNote text={note} />
                       </span>
+                      <LastContact key={note} at={w.phase?.heartbeat_at} />
                     </button>
                   );
                 })}
@@ -4905,6 +4976,7 @@ export default function ConversationView({ conversationId, currentUserId = null,
         />
       )}
     </div>
+    </TeamLooks.Provider>
   );
 }
 

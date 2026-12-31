@@ -479,7 +479,7 @@ export default function FileDrawer({ conversationId, version, readOnly = false, 
                   </button>
                 ) : a.preview === "video" ? (
                   <button className="file-thumb video" onClick={(e) => { e.currentTarget.focus({ preventScroll: true }); onOpenImage(a, previewNav); }} aria-label={tr("播放视频 {original_name}", { original_name: a.original_name })}>
-                    <FileBadge name={a.original_name} mime={a.detected_mime ?? a.reported_mime} className="small-badge" />
+                    <FileBadge video name={a.original_name} mime={a.detected_mime ?? a.reported_mime} className="small-badge" />
                   </button>
                 ) : (
                   <FileBadge name={a.original_name} mime={a.detected_mime ?? a.reported_mime} className="small-badge" />

@@ -1,6 +1,6 @@
 """A → B → A continuation (2026-11-14, acceptance scenario 3), with scripted executors (not models): A
 delivers; the user adds a requirement and reassigns to B; B claims and gets the requirement and A's result;
-an input arrives while B works and B's result says it did not take it into account; the task goes back to
+an input arrives while B works and blocks completion until handled; the task goes back to
 A, who sees it. Materials are neither lost nor duplicated; no next step outlives the work it described."""
 
 from __future__ import annotations
@@ -47,19 +47,20 @@ def test_a_to_b_to_a(client, anon):
     client.post(f"/api/work-items/{wid}/inputs", json={"kind": "follow_up", "text": "标题用中文"})
     res = tool(anon, b, "submit_work_result", run_id=cb["run_id"], summary="第二稿：加了趋势图", idempotency_key=next(KEY),
                inputs_through_seq=seen)
-    assert [x["kind"] for x in res["not_incorporated"]] == ["follow_up"], res["not_incorporated"]
-    o = ov()
-    assert o["work_item"]["next_step"] is None  # B's result replaced A's next step and gave none
-    assert o["work_item"]["phase"]["code"] == "additions_pending" and o["work_item"]["outstanding_inputs"] == 1
+    assert "PENDING_INPUTS" in res["error"]
+    assert ov()["work_item"]["status"] == "in_progress"
+    pending = tool(anon, b, "report_work_progress", run_id=cb["run_id"])["new_inputs"]
+    assert [x["text"] for x in pending] == ["加一张趋势图", "标题用中文"]
+    saved = tool(anon, b, "submit_work_result", run_id=cb["run_id"], summary="第二稿：加了中文趋势图",
+                 inputs_through_seq=pending[-1]["seq"], idempotency_key=next(KEY))
+    assert saved["saved"] and not saved["not_incorporated"]
+    assert ov()["work_item"]["next_step"] is None
 
-    # Back to A: before it claims, the record says the input is not in any result; A's claim carries it,
-    # and both rounds; still no stale next step.
-    pending = ov()["not_yet_incorporated_seqs"]
-    assert len(pending) == 1, pending
+    # A receives the complete, acknowledged record.
     assert client.post(f"/api/work-items/{wid}/continue", json={"executor_token_id": a["id"]}).status_code == 200
     ca = tool(anon, a, "claim_work_item", work_item_id=wid, idempotency_key=next(KEY))
-    assert any(i["seq"] == pending[0] and i["text"] == "标题用中文" for i in ca["context"]["instructions"])
-    assert [r["text"] for r in ca["context"]["results"]] == ["第一稿", "第二稿：加了趋势图"], ca["context"]["results"]
+    assert any(i["seq"] == pending[-1]["seq"] and i["text"] == "标题用中文" for i in ca["context"]["instructions"])
+    assert [r["text"] for r in ca["context"]["results"]] == ["第一稿", "第二稿：加了中文趋势图"], ca["context"]["results"]
     ids = [m.get("id") or m.get("message_id") or m.get("attachment_id") for m in ca["context"]["materials"]]
     assert len(ids) == len(set(ids)) and note["message_id"] in ids, ca["context"]["materials"]
     assert ov()["work_item"]["next_step"] is None

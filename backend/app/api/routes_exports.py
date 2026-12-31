@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from .. import clock
+from .. import clock, request_trace
 from ..db import DB
 from ..models import (
     ExecutorStatus,
@@ -141,6 +141,7 @@ def capability_download(token: str, request: Request, filename: str | None = Non
             in_scope(e.conversation_id)
         db.commit()
         if e is None or e.status != "ready":
+            request_trace.fail("export_download", "export_not_ready")
             raise HTTPException(status_code=410, detail="export is no longer available; prepare a new export")
         return file_download(exp_svc.archive_path(settings_of(request), e.id), export_filename(e), e.archive_sha256)
     db.commit()
@@ -150,6 +151,7 @@ def capability_download(token: str, request: Request, filename: str | None = Non
         ctx = get_current_tenant()
         o = db.get(StagedObject, g.scope_id)
         if o is None or o.state != "active" or o.expires_at <= clock.now():
+            request_trace.fail("staged_download", "copy_unavailable")
             raise HTTPException(status_code=410, detail="staged copy is no longer available")
         if o.space_id is not None:
             if ctx is None or o.space_id != ctx.space_id:

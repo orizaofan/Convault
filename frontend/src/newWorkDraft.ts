@@ -17,6 +17,7 @@ export interface WorkDraft {
   grantTokenIds?: string[];
   collaboration?: CollaborationDraft;
   grantPrivate?: boolean;
+  attachmentRequired?: boolean;
   materials: { id: string; seq: number; excerpt: string; attachments: number; requirementEvidence?: string }[];
 }
 
@@ -48,6 +49,7 @@ export function submitWorkDraft(conversationId: string, draft: WorkDraft, savedR
     client_message_id: draft.revision,
     title: draft.title.trim() || Array.from(draft.instructions.trim().split(/\r?\n/)[0]).slice(0, 60).join(""),
     instructions: draft.instructions,
+    ...(draft.attachmentRequired ? { attachment_required: true } : {}),
     material_ids: draft.materials.map(material => material.id),
     ...(draft.materials.some(m => m.requirementEvidence) ? {
       requirement_evidence: Object.fromEntries(draft.materials.filter(m => m.requirementEvidence).map(m => [m.id, m.requirementEvidence])),

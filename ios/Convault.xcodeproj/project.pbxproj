@@ -26,6 +26,7 @@
 		3AAA97488DE5331A49B0DE92 /* CaptureModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68AFED06270B1B5AC88082EC /* CaptureModel.swift */; };
 		4133E763660C50833A5CC11D /* CaptureAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD99BD53AA35052C8EF1F764 /* CaptureAccess.swift */; };
 		51124F505BDF52AE1595F13C /* ServerLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 96B52CA3324301FD4E304107 /* ServerLocation.swift */; };
+		725A8100BB11000000000001 /* ClientUpdates.swift in Sources */ = {isa = PBXBuildFile; fileRef = 725A8100BB11000000000002 /* ClientUpdates.swift */; };
 		58AF2F583E8C5FD10358B778 /* DesktopSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82BC745EC273ED343843E2D7 /* DesktopSession.swift */; };
 		5CB325C5A2B5204CE04A48B7 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3055A54FF1FA07BFAC97E137 /* ShareViewController.swift */; };
 		618C4D7A5B61C6D879B2F012 /* BatchCaptureAPI.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */; };
@@ -89,6 +90,7 @@
 		870C37D7DFFD5DBD984391BF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		9178FB535C2296E11FD4CB14 /* ConvaultShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = ConvaultShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		96B52CA3324301FD4E304107 /* ServerLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServerLocation.swift; sourceTree = "<group>"; };
+		725A8100BB11000000000002 /* ClientUpdates.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientUpdates.swift; sourceTree = "<group>"; };
 		456FDAAB0000000000000002 /* Notices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Notices.swift; sourceTree = "<group>"; };
 		456FDAAC0000000000000002 /* LaunchRequests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LaunchRequests.swift; sourceTree = "<group>"; };
 		456FDDAC0000000000000002 /* PhoneNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneNavigation.swift; sourceTree = "<group>"; };
@@ -156,6 +158,7 @@
 				FD6871EC01AC9518363ADD4C /* BatchCaptureAPI.swift */,
 				82BC745EC273ED343843E2D7 /* DesktopSession.swift */,
 				96B52CA3324301FD4E304107 /* ServerLocation.swift */,
+				725A8100BB11000000000002 /* ClientUpdates.swift */,
 			);
 			name = "Mac client";
 			path = ../macos/Sources;
@@ -332,6 +335,7 @@
 				2F62B949EB1E992CBC36F1DE /* BatchCaptureAPI.swift in Sources */,
 				DCF13FC95FF476EF61E47E2F /* DesktopSession.swift in Sources */,
 				51124F505BDF52AE1595F13C /* ServerLocation.swift in Sources */,
+				725A8100BB11000000000001 /* ClientUpdates.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -374,12 +378,12 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = Shared/Capture.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 11;
 				CV_BUNDLE_ID = io.github.orizaofan.convault.mobile;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				GENERATE_INFOPLIST_FILE = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.4.1;
 				ONLY_ACTIVE_ARCH = YES;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -447,12 +451,12 @@
 				CLANG_ENABLE_OBJC_ARC = YES;
 				CODE_SIGN_ENTITLEMENTS = Shared/Capture.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 11;
 				CV_BUNDLE_ID = io.github.orizaofan.convault.mobile;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				GENERATE_INFOPLIST_FILE = NO;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
-				MARKETING_VERSION = 0.1.0;
+				MARKETING_VERSION = 0.4.1;
 				SDKROOT = iphoneos;
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;

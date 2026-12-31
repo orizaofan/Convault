@@ -23,3 +23,11 @@
 ## 公开核对
 
 核对目标仓库、分支和提交。公开后使用未登录环境检查访问、克隆与下载，核对持续集成结果。对外提供的校验值需对应实际分发的文件。
+
+## Apple 客户端更新
+
+- 在 [apple-clients.json](../frontend/public/apple-clients.json) 修改对应平台的三段版本号和正整数构建号，保留另一个平台当前已发布值。仅网页变化时无需提升原生版本。
+- 在仓库根目录运行 `python3 scripts/apple-versions.py --sync`，检查 Mac 的 Info.plist、Xcode 的 Debug 和 Release 配置。主应用和分享扩展共用项目版本。运行 `python3 scripts/apple-versions.py` 验证一致性，Apple CI 也会检查。
+- 运行 `bash macos/check.sh` 和 `bash ios/check.sh`，核对签名、应用标识与应用组。在已登录的设备上覆盖安装并验证旧版本数据仍可访问。准备好相应安装包后再随网页发布清单。
+- 核对当前服务器根路径 `/apple-clients.json` 匿名 GET 返回 200、JSON 类型和正确内容，避免代理返回首页或重定向。两端使用不带 Cookie 的独立请求，未识别的清单或请求失败不会判为最新版。Mac 应用菜单和 iOS「我的」均可主动重新检查。
+- 自动检查使用上次成功时间限频，成功后 12 小时内复用结果，同一进程内失败后 15 分钟再试。时间间隔届满后随下次启动或进入前台触发。更新提示仅用于提醒，不读取下载地址或执行远端脚本。

@@ -40,6 +40,31 @@ def result(anon, token, run, key="result"):
     return tool(anon, token, "submit_work_result", run_id=run, summary="A result", idempotency_key="collab-" + key)
 
 
+def test_scoped_offers_respect_cross_workspace_capacity(client, anon):
+    token, _, sid, cid, headers, grant = setup(client)
+    personal = task(client, token["conversations"][0]["id"], token["id"])
+    shared = task(client, cid, grant["token_id"], headers)
+    run = claim(anon, token, personal)
+    for args in ({"space_id": sid}, {}):
+        poll = tool(anon, token, "list_my_work", **args)
+        workspace, = poll["project_workspaces"]
+        assert workspace["capacity"] and "dispatch" not in poll
+        item = next(i for i in poll["items"] if i["work_item_id"] == shared)
+        assert "claim_work_item_args" not in item
+        if args:
+            assert poll["capacity"] == workspace["capacity"]
+    assert result(anon, token, run["run_id"])["saved"]
+    poll = tool(anon, token, "list_my_work", space_id=sid)
+    assert poll["items"][0]["claim_work_item_args"]["work_item_id"] == shared
+    assert "dispatch" in poll and not poll.get("capacity")
+    assert claim(anon, token, shared, "shared-slot")["claimed"]
+    task(client, token["conversations"][0]["id"], token["id"], title="Next")
+    anon.headers["X-Convault-Workspace"] = "personal"
+    poll = tool(anon, token, "list_my_work")
+    assert poll["capacity"] and "dispatch" not in poll
+    assert "claim_work_item_args" not in poll["items"][0]
+
+
 def test_executor_focus_tracks_the_assignment_not_the_token(client, anon):
     token, aid, sid, cid, headers, grant = setup(client)
     path = f"/api/spaces/{sid}/participants/{aid}"
@@ -137,7 +162,7 @@ def test_single_session_follows_one_assignment_across_refresh_and_release(client
     assert next_run["run_id"] != run and next_run["context"]["focus"]["progress"] is None
     assert "error" in tool(anon, token, "get_work_item", **check)
     assert tool(anon, token, "submit_work_result", **next_run["submit_work_result_args"],
-                lease_token=next_run["lease_token"], summary="核对完成")["saved"]
+                lease_token=next_run["lease_token"], inputs_through_seq=addition["seq"], summary="核对完成")["saved"]
     assert poll()["work_item_id"] == sibling
 
 
@@ -289,6 +314,8 @@ def test_task_dependencies_review_versions_and_cycles(client, anon):
     assert result(anon, token, run2["run_id"], "review-result")["saved"]
     ok(client.post(f"/api/work-items/{source}/continue", headers=headers, json={"text": "Update draft"}))
     run3 = claim(anon, token, source, "source-second")
+    assert tool(anon, token, "report_work_progress", run_id=run3["run_id"],
+                inputs_through_seq=run3["context"]["instructions"][-1]["seq"])["ok"]
     updated = result(anon, token, run3["run_id"], "source-second-result")
     ok(link(target, source, "review", updated["result_message_id"]))
     ov = ok(client.get(f"/api/work-items/{target}", headers=headers))
@@ -619,8 +646,17 @@ def test_output_already_posted_as_a_note_can_still_be_submitted(client, anon):
 
     upload, done = upload_file(anon, token, c["id"], "agenda.md", b"agenda", "agenda-upload-1")
     assert "submit_work_result" in done["next_step"]
-    note = tool(anon, token, "append_message", conversation_id=c["id"], text="Here is the agenda",
+    # Modern clients cannot post this output as a chat note. Simulate a historical note
+    # created before the guard was deployed to exercise recovery of an in-flight upload.
+    from unittest.mock import patch
+    args = dict(conversation_id=c["id"], text="Here is the agenda",
                 attachment_upload_ids=[upload], idempotency_key="agenda-note-1")
+    assert "TASK_SCOPE" in tool(anon, token, "append_message", **args)["error"]
+    from app.models import UploadSession
+    with session_scope() as db:
+        db.get(UploadSession, upload).work_run_id = None
+    with patch("app.services.agent_access.recorder_run", return_value=None):
+        note = tool(anon, token, "append_message", **args)
     delivered = tool(anon, token, "submit_work_result", run_id=run, summary="Done", upload_ids=[upload],
                      idempotency_key="deliver-agenda-1")
     assert delivered["saved"] and delivered["work_item"]["status"] == "completed", delivered
@@ -645,3 +681,45 @@ def test_focus_timestamp_is_stable_across_database_time_zones():
     stored = datetime(2026, 12, 27, 11, 16, 39, 831759, tzinfo=timezone(timedelta(hours=8)))
     assert iso(stored) == iso(stored.astimezone(UTC)) == "2026-12-27T03:16:39.831759Z"
     assert iso(None) is None
+
+
+def test_remove_expired_registration_keeps_task_history(client, anon, app, settings):
+    from datetime import timedelta
+    from app import clock
+
+    token, aid, sid, cid, headers, grant = setup(client)
+    path = f"/api/agents/{aid}"
+    binding = {"token_id": token["id"]}
+    assert ok(client.get("/api/agents"))["items"][0]["spaces"][0]["token_id"] == grant["token_id"]
+    wid = task(client, cid, grant["token_id"], headers)
+    run = claim(anon, token, wid)
+    assert result(anon, token, run["run_id"])["saved"]
+    ok(client.patch(path, json={"accepting_work": False}))
+    assert client.request("DELETE", path, json=binding).status_code in (400, 422)
+    with session_scope() as db:
+        db.get(ApiToken, token["id"]).expires_at = clock.now() - timedelta(minutes=1)
+    assert not ok(client.get("/api/agents"))["items"][0]["active"]
+    provision_user(settings.database_url, "other", "partner-pass-123")
+    other = login(TestClient(app), username="other", password="partner-pass-123")
+    assert other.request("DELETE", path, json=binding).status_code == 404
+    assert ok(client.request("DELETE", path, json=binding))["ok"]
+    assert not ok(client.get("/api/agents"))["items"]
+    assert client.patch(path, json={"accepting_work": True}).status_code == 404
+    assert client.put(path + "/connection", json=binding).status_code == 404
+    assert client.request("DELETE", path, json=binding).status_code == 404
+    assert any(t["id"] == token["id"] for t in ok(client.get("/api/tokens"))["items"])
+    messages = ok(client.get(f"/api/conversations/{cid}/messages", headers=headers))["items"]
+    assert any("A result" in (m["text"] or "") for m in messages)
+    assert ok(client.get(f"/api/work-items/{wid}", headers=headers))["work_item"]["status"] == "completed"
+
+
+def test_remove_revoked_registration_rechecks_binding(client):
+    token, aid, *_ = setup(client)
+    path = f"/api/agents/{aid}"
+    ok(client.delete("/api/tokens/" + token["id"]))
+    replacement = make_token(client, "Other", [token["conversations"][0]["id"]], permissions=PERMS)
+    ok(client.put(path + "/connection", json={"token_id": replacement["id"]}))
+    ok(client.delete("/api/tokens/" + replacement["id"]))
+    assert client.request("DELETE", path, json={"token_id": token["id"]}).status_code in (400, 422)
+    assert ok(client.get("/api/agents"))["items"][0]["token_id"] == replacement["id"]
+    assert ok(client.request("DELETE", path, json={"token_id": replacement["id"]}))["ok"]

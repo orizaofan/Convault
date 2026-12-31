@@ -11,6 +11,8 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDe
     private let errorPanel = NSStackView()
     private let errorDetail = NSTextField(wrappingLabelWithString: "")
     private var retryURL: URL
+    private var pendingRootEntry: URL?
+    private var rootOnly = false
     private var failed = false
     private var hasCommittedPage = false
     private var retryButton: NSButton?
@@ -215,7 +217,17 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDe
     // The "+" button of the system tab bar.
     override func newWindowForTab(_ sender: Any?) { appOwner?.openTab(beside: self) }
 
-    func home() { webView.load(URLRequest(url: server.url)) }
+    func entryURL(_ target: URL) -> URL {
+        rootOnly ? target : server.desktopEntry(target)
+    }
+
+    func loadEntry(_ target: URL) {
+        let page = entryURL(target)
+        pendingRootEntry = page == target ? nil : target
+        webView.load(URLRequest(url: page))
+    }
+
+    func home() { loadEntry(server.url) }
     @objc func goBack() { webView.goBack() }
     @objc func goForward() { webView.goForward() }
     @objc func reloadPage() {
@@ -298,6 +310,19 @@ final class BrowserWindow: NSWindowController, NSWindowDelegate, NSSearchFieldDe
         guard let url = response.response.url,
               files.accepts(url) || (!response.isForMainFrame && ["about:blank", "about:srcdoc"].contains(url.absoluteString))
         else { decisionHandler(.cancel); return }
+        if response.isForMainFrame, let root = pendingRootEntry {
+            // A transient error followed by Retry still belongs to the same entry.
+            // Response URLs omit fragments. Keep the original target for a root-only server.
+            let status = (response.response as? HTTPURLResponse)?.statusCode ?? 0
+            let matches = server.contains(url) && url.path == "/app" && url.query == root.query
+            if !matches || status < 500 { pendingRootEntry = nil }
+            if matches && status == 404 {
+                rootOnly = true
+                decisionHandler(.cancel)
+                loadEntry(root)
+                return
+            }
+        }
         if let http = response.response as? HTTPURLResponse {
             if response.isForMainFrame && http.statusCode >= 500 {
                 decisionHandler(.cancel)

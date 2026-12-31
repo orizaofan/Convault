@@ -93,6 +93,8 @@ struct Welcome: View {
 @MainActor
 struct WorkspaceView: View {
     @StateObject private var workspace: Workspace
+    @StateObject private var updates: ClientUpdates
+    @ViewState private var showingUpdates = false
     #if os(iOS)
     @ObservedObject private var center = TransferCenter.shared
     @ViewState private var transfers = false
@@ -105,7 +107,7 @@ struct WorkspaceView: View {
         guard let request = requests.pending else { return }
         // Asking again for the page already on screen needs no second copy after it closes.
         if (request == .capture && capture) || (request == .tasks && inbox) { requests.pending = nil; return }
-        guard workspace.loggedIn, !capture, !transfers, !inbox, workspace.download == nil else { return }
+        guard workspace.loggedIn, !capture, !transfers, !inbox, !showingUpdates, workspace.download == nil else { return }
         switch request {
         case .capture: capture = true
         case .tasks: inbox = true
@@ -118,7 +120,7 @@ struct WorkspaceView: View {
     }
 
     private func showPendingNotice() {
-        guard workspace.loggedIn, !capture, !transfers, !inbox, workspace.download == nil,
+        guard workspace.loggedIn, !capture, !transfers, !inbox, !showingUpdates, workspace.download == nil,
               let target = notices.pending else { return }
         notices.pending = nil
         if target == .tasks { inbox = true } else { transfers = true }
@@ -127,12 +129,12 @@ struct WorkspaceView: View {
     private struct Opening: Equatable {
         let notice: NoticeCenter.Destination?
         let request: LaunchRequests.Request?
-        let loading, capture, transfers, inbox: Bool
+        let loading, capture, transfers, inbox, showingUpdates: Bool
         let download: UUID?
     }
     private var opening: Opening {
         Opening(notice: notices.pending, request: requests.pending, loading: workspace.loading,
-                capture: capture, transfers: transfers, inbox: inbox, download: workspace.download?.id)
+                capture: capture, transfers: transfers, inbox: inbox, showingUpdates: showingUpdates, download: workspace.download?.id)
     }
     private func showPending() {
         showPendingNotice()
@@ -149,6 +151,7 @@ struct WorkspaceView: View {
 
     init(server: ServerLocation, disconnected: @escaping () -> Void) {
         _workspace = StateObject(wrappedValue: Workspace(server: server))
+        _updates = StateObject(wrappedValue: ClientUpdates(server: server))
         self.disconnected = disconnected
     }
 
@@ -181,6 +184,9 @@ struct WorkspaceView: View {
             Menu {
                 Button("回到工作空间", systemImage: "house") { workspace.load() }
                 Button("重新载入", systemImage: "arrow.clockwise") { workspace.web.reload() }
+                Button(updates.update == nil ? "检查更新" : "有新版本可用", systemImage: "arrow.down.circle") {
+                    showingUpdates = true
+                }
                 Button("切换服务器", systemImage: "arrow.left.arrow.right", role: .destructive) { reset = true }
             } label: {
                 HStack(spacing: 7) {
@@ -267,6 +273,7 @@ struct WorkspaceView: View {
                                     PhoneDock(workspace: workspace, center: center, notices: notices,
                                               capture: { capture = true }, transfers: { transfers = true },
                                               inbox: { inbox = true }, switchServer: { reset = true },
+                                              update: updates.update, showUpdates: { showingUpdates = true },
                                               bottomInset: frame.safeAreaInsets.bottom, page: $phonePage)
                                 }
                                 .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity.combined(with: .offset(y: 24)))
@@ -324,6 +331,22 @@ struct WorkspaceView: View {
         .modifier(OpeningCover(shown: workspace.opening))
         #endif
         .onAppear { workspace.start() }
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            do { try await Task.sleep(nanoseconds: 8_000_000_000) } catch { return }
+            await updates.check()
+        }
+        .sheet(isPresented: $showingUpdates) {
+            NavigationStack {
+                ClientUpdateView(updates: updates)
+                    .navigationTitle("检查更新")
+                    .toolbar { Button("完成") { showingUpdates = false } }
+            }
+            #if os(iOS)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            #endif
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { workspace.refreshLogin() }
             #if os(iOS)
@@ -342,8 +365,8 @@ struct WorkspaceView: View {
         }
         #if os(iOS)
         .onChange(of: workspace.phone) { old, new in
-            let inSettings = new.mode == .settings && phonePage == .profile
-            if (!new.visible && !inSettings) || old.scope != new.scope { phonePage = nil }
+            let inProfile = phonePage == .profile && (new.mode == .settings || new.profileDetail)
+            if (!new.visible && !inProfile) || old.scope != new.scope { phonePage = nil }
         }
         .sensoryFeedback(.selection, trigger: inbox) { _, new in new }
         .sensoryFeedback(.selection, trigger: transfers) { _, new in new }

@@ -82,7 +82,7 @@ for (const [engine, width] of [[chromium, 1280], [webkit, 390]]) {
         assert.equal(body.permissions, undefined);
         assert.equal(body.conversation_ids, undefined);
         created = true;
-        await route.fulfill({ status: 201, json: { token: 'cvt_synthetic_test_only', name: body.name } });
+        await route.fulfill({ status: 201, json: { id: 'tok_new_shared', token: 'cvt_synthetic_test_only', name: body.name } });
       } else await route.fulfill({ json: { items: [legacy] } });
     });
     await page.goto(base + '/#/w/7/settings/tokens', { waitUntil: 'domcontentloaded' });

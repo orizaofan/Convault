@@ -28,7 +28,13 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         var taskLoading = false
         var canCreate = false
         var canClip = false
-        var accountDot = false
+        var canArchive = false
+        var canLogout = false
+        var stewardNeeds = 0
+        var stewardPending = false
+        var backupDue = false
+        var profileDetail = false
+        var hasStewardReminder: Bool { stewardNeeds > 0 || stewardPending }
         var profileRevision = 0
         var chat = false
         var thread: String?
@@ -43,8 +49,9 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
         var visible: Bool { mode == .chats || mode == .tasks || mode == .search }
     }
     enum Action: String {
-        case chats, tasks, home, account, space, search, create, clip, collect, notices
+        case chats, tasks, home, space, search, create, clip, collect, notices
         case profile, agents, tokens, appearance, members, directory
+        case library, archive, help, logout, steward, backup
     }
 
     private weak var workspace: Workspace?
@@ -347,7 +354,14 @@ final class PhoneNavigation: NSObject, WKScriptMessageHandler, UIGestureRecogniz
             state.count = min(9999, max(0, body["count"] as? Int ?? 0))
             state.canCreate = body["canCreate"] as? Bool == true
             state.canClip = body["canClip"] as? Bool == true
-            state.accountDot = body["accountDot"] as? Bool == true
+            state.canArchive = body["canArchive"] as? Bool == true
+            state.canLogout = body["canLogout"] as? Bool == true
+            state.profileDetail = mode == .detail && body["profileDetail"] as? Bool == true
+            if state.personal {
+                state.stewardNeeds = min(9999, max(0, body["stewardNeeds"] as? Int ?? 0))
+                state.stewardPending = body["stewardPending"] as? Bool == true
+                state.backupDue = body["backupDue"] as? Bool == true
+            }
             if state.personal { state.profileRevision = body["profileRevision"] as? Int ?? 0 }
             if mode == .detail && body["chat"] as? Bool == true {
                 state.chat = true
@@ -723,6 +737,8 @@ struct PhoneDock: View {
     let transfers: () -> Void
     let inbox: () -> Void
     let switchServer: () -> Void
+    let update: ClientRelease?
+    let showUpdates: () -> Void
     let bottomInset: CGFloat
     @Binding var page: PhonePage?
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -732,6 +748,7 @@ struct PhoneDock: View {
     @Namespace private var highlight
     @ScaledMetric(relativeTo: .caption2) private var textSize = 11.5
     @ViewState private var measured: CGFloat = 88
+    @ViewState private var confirmLogout = false
     private var state: PhoneNavigation.State { workspace.phone }
     private var compact: Bool { vertical == .compact }
     private var showTransfer: Bool { state.personal && center.count > 0 }
@@ -790,7 +807,7 @@ struct PhoneDock: View {
         return Button {
             if current.mode == .search {
                 // Restore the sidebar controls behind the new page. Search
-                // does not mount the clip action or the account sheet anchor.
+                // does not mount every sidebar action.
                 workspace.navigation.perform(.home, scope: current.scope)
             }
             page = destination
@@ -919,6 +936,19 @@ struct PhoneDock: View {
                         }
                     }
                     group {
+                        if current.hasStewardReminder {
+                            row("管家", "sparkles", detail: current.stewardNeeds > 0
+                                ? "\(current.stewardNeeds) 项待决定" : "有整理待处理") {
+                                workspace.navigation.perform(.steward, scope: current.scope)
+                            }
+                            Divider().padding(.leading, 54)
+                        }
+                        if current.backupDue {
+                            row("备份提醒", "externaldrive", detail: "查看服务器状态") {
+                                workspace.navigation.perform(.backup, scope: current.scope)
+                            }
+                            Divider().padding(.leading, 54)
+                        }
                         row("任务提醒", "bell", detail: current.personal
                             ? (notices.count > 0 ? "\(notices.count) 项" : "") : "仅限我的空间") {
                             workspace.navigation.perform(.notices, scope: current.scope, accepted: inbox)
@@ -926,14 +956,41 @@ struct PhoneDock: View {
                         Divider().padding(.leading, 54)
                         transferRow
                         Divider().padding(.leading, 54)
-                        row("更多选项", "ellipsis.circle", detail: current.accountDot ? "待查看" : "文件、归档与帮助") {
-                            workspace.navigation.perform(.account, scope: current.scope)
+                        row("全部文件", "folder") {
+                            workspace.navigation.perform(.library, scope: current.scope)
+                        }
+                        if current.canArchive {
+                            Divider().padding(.leading, 54)
+                            row("已归档的会话", "archivebox") {
+                                workspace.navigation.perform(.archive, scope: current.scope, accepted: { page = nil })
+                            }
                         }
                     }
                     group {
+                        row("使用帮助", "questionmark.circle") {
+                            workspace.navigation.perform(.help, scope: current.scope)
+                        }
+                        Divider().padding(.leading, 54)
+                        row("检查更新", "arrow.down.circle",
+                            detail: update.map { "新版 " + $0.label } ?? ClientRelease.installed?.version ?? "",
+                            action: showUpdates)
+                        Divider().padding(.leading, 54)
                         row("重新载入", "arrow.clockwise", detail: workspace.server.url.host ?? "Convault") { workspace.web.reload() }
                         Divider().padding(.leading, 54)
                         row("切换服务器", "arrow.left.arrow.right", action: switchServer)
+                    }
+                    if current.canLogout {
+                        group {
+                            Button(role: .destructive) { confirmLogout = true } label: {
+                                Text("退出登录").frame(maxWidth: .infinity, minHeight: 54).contentShape(Rectangle())
+                            }
+                            .confirmationDialog("退出当前账户？", isPresented: $confirmLogout, titleVisibility: .visible) {
+                                Button("退出登录", role: .destructive) {
+                                    workspace.navigation.perform(.logout, scope: current.scope, accepted: { page = nil })
+                                }
+                                Button("取消", role: .cancel) {}
+                            }
+                        }
                     }
                 }
             }
@@ -958,7 +1015,7 @@ struct PhoneDock: View {
             webTab(.tasks, .tasks, title: "任务", icon: "checklist", badge: current.count)
             webTab(.search, .search, title: "搜索", icon: "magnifyingglass")
             nativeTab(.collect, "tray.and.arrow.down.fill", dot: current.personal && center.count > 0)
-            nativeTab(.profile, "person.fill", dot: current.accountDot || (current.personal && notices.count > 0))
+            nativeTab(.profile, "person.fill", dot: update != nil || current.hasStewardReminder || current.backupDue || (current.personal && notices.count > 0))
         }
         .buttonStyle(DockPress(still: still))
         .animation(still ? nil : .spring(response: 0.36, dampingFraction: 0.76), value: page?.rawValue ?? current.mode.rawValue)

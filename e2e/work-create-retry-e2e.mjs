@@ -55,6 +55,7 @@ async function run(browser) {
         const response = await route.fetch();
         assert.equal(response.status(), 201);
         overview = await response.json();
+        assert.equal(overview.work_item.attachment_required, true);
       } else {
         overview = fixture.tasks.get(body.client_message_id);
         if (!overview) {
@@ -84,6 +85,7 @@ async function run(browser) {
       await panel.getByRole('button', { name: '新建任务', exact: true }).click();
       await form.getByLabel('任务名称').fill(title);
       await form.getByLabel('要做什么').fill(instructions);
+      await form.getByLabel('最终结果必须附文件').check();
     };
     const create = form.getByRole('button', { name: '创建任务' });
     await openList();
@@ -91,6 +93,7 @@ async function run(browser) {
     await create.click();
     await form.getByRole('alert').waitFor();
     assert.equal(records.length, 1);
+    assert.equal(records[0].body.attachment_required, true);
     assert.ok(records[0].body.client_message_id, 'the original create needs a retry key');
 
     await page.reload();
@@ -100,7 +103,8 @@ async function run(browser) {
     await panel.getByRole('button', { name: '继续编辑任务草稿' }).click();
     assert.equal(await form.getByLabel('任务名称').inputValue(), title);
     assert.equal(await form.getByLabel('要做什么').inputValue(), instructions);
-    await create.click();
+    assert.ok(await form.getByLabel('最终结果必须附文件').isChecked());
+    await form.getByRole('button', { name: '原样重试' }).click();
     await panel.locator('.work-detail').waitFor();
     assert.deepEqual(records[1], records[0], 'retry sends the same payload and opens the same task');
     assert.equal(records[1].instructions, 1);

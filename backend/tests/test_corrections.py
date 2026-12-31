@@ -141,7 +141,7 @@ def test_time_and_linked_work_result(client, anon):
     assert client.post(f"/api/work-items/{wid}/continue", json={"text": "补充时间说明"}).is_success
     next_run = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key="correction-claim2")
     assert tool(anon, ex, "submit_work_result", run_id=next_run["run_id"], summary="周五 22 点开始割接。",
-                idempotency_key="correction-result2")["saved"]
+                inputs_through_seq=next_run["context"]["instructions"][-1]["seq"], idempotency_key="correction-result2")["saved"]
     assert not any(m.get("correction_check") or m.get("previous_correction") for m in messages(client, cid))
 
 

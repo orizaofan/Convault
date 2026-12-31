@@ -5,6 +5,7 @@ import { BEFORE_HELP } from "../help/bus";
 import { api, Conversation, getActiveSpaceId, SearchPage, SearchResult, SearchType, spaceHash, url } from "../api";
 import { formatBytes, formatDateTime } from "../format";
 import Icon from "./Icon";
+import { Character } from "../characters/Character";
 import BreakableName from "./BreakableName";
 import { HelpButton } from "./FeatureHelp";
 import { RouteVisible } from "../layout";
@@ -487,7 +488,10 @@ export default function SearchView({ query, conversations, readOnly = false }: {
       >
         {status === "idle" && <div className="stream-state">{tr("输入关键词开始搜索。")}</div>}
         {status === "loading" && (
-          <div className="stream-state" role="status">{tr("搜索中…")}</div>
+          <div className="stream-state" role="status">
+            <Character state="comet" live priority={7} size={56} />
+            {tr("搜索中…")}
+          </div>
         )}
         {status === "done" && incomplete && (
           <div className="inline-alert warn" role="status">
@@ -506,6 +510,7 @@ export default function SearchView({ query, conversations, readOnly = false }: {
         )}
         {status === "done" && items.length === 0 && (
           <div className="stream-state">
+            <Character action="04" size={56} />
             <div className="stream-state-title">{tr("没有找到匹配的结果")}</div>
             <div>{tr("试试减少关键词或放宽筛选条件。")}</div>
           </div>

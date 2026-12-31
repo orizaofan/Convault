@@ -1,9 +1,10 @@
 import { useRef } from "react";
 import type { Message, WorkSummary } from "../api";
-import { phaseOf, taskMotion } from "../characters/motion";
+import { phaseOf } from "../characters/motion";
 import { formatTime } from "../format";
 import { tr } from "../i18n";
-import { AgentAvatar } from "./Agent";
+import LiveNote, { waitingForProgress } from "./LiveNote";
+import { TaskAvatar } from "./Agent";
 import { PhaseChip, liveProgress, phaseBadge, progressLine } from "./WorkPanel";
 
 interface Dispatch {
@@ -65,7 +66,7 @@ const brief = (text: string) => {
 // id. A record carrying a safety notice is read in the stream, beside that notice, never quoted here.
 function branchNote(w: WorkSummary, messages: Message[], readOnly: boolean): { state: string | null; detail: string | null } {
   const code = phaseOf(w);
-  if (code === "running") return { state: null, detail: liveProgress(w) || tr("已签收，等待首条进展") };
+  if (code === "running") return { state: null, detail: liveProgress(w) || waitingForProgress(w) };
   const record = code === "needs_answer"
     ? messages.filter(m => m.work?.work_item_id === w.work_item_id && m.work.kind === "question").pop()
     : w.status === "completed" || w.status === "failed" ? messages.find(m => m.id === w.latest_result_message_id) : undefined;
@@ -86,15 +87,13 @@ function Branch({ w, messages, readOnly, onOpen }: {
   const note = [state, detail].filter(Boolean).join(" · ");
   // Only a change seen while the card is open moves. Opening a conversation replays nothing.
   const opened = useRef({ note, status: w.status });
-  const motion = taskMotion(w);
   const tone = phaseBadge(w, readOnly)[1];
   return (
     <button type="button" className="dispatch-branch" title={progressLine(w, readOnly)}
       data-delivered={w.status === "completed" && opened.current.status !== "completed" ? "now" : undefined}
       onClick={e => onOpen(w.work_item_id, e.currentTarget)}>
       <span className="dispatch-avatar">
-        {w.executor && <AgentAvatar seed={w.executor.token_id} size={30} state={motion.state} priority={motion.priority}
-          live={phaseOf(w) === "running"} />}
+        <TaskAvatar work={w} size={30} />
       </span>
       <span className="dispatch-title">{w.title}</span>
       {/* The note already says every state but running, so the mark is not read out twice. */}
@@ -104,7 +103,7 @@ function Branch({ w, messages, readOnly, onOpen }: {
         <span key={note} className={note !== opened.current.note ? "dispatch-said fresh" : "dispatch-said"}>
           {state && <span className={`dispatch-state ${tone}`}>{state}</span>}
           {state && detail && " · "}
-          {detail && <bdi>{detail}</bdi>}
+          {detail && (state ? <bdi>{detail}</bdi> : <LiveNote text={detail} />)}
         </span>
       </span>
     </button>

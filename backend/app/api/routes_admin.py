@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from .. import clock
+from .. import agent_skills, clock, request_trace
 from ..db import DB, control_session, session_scope
 from ..messaging.base import AdapterNotImplemented, WebhookRejected
 from ..messaging.ingest import bind_chat, connection_context
@@ -38,6 +38,23 @@ router = APIRouter()
 @router.get("/healthz")
 def healthz():
     return {"status": "ok"}
+
+
+@router.api_route("/agent/skills", methods=["GET", "HEAD"], include_in_schema=False)
+def skill_catalog(response: Response):
+    response.headers["Cache-Control"] = "no-cache"
+    return agent_skills.manifest()
+
+
+@router.api_route("/agent/skills/{name}/SKILL.md", methods=["GET", "HEAD"], include_in_schema=False)
+def skill_document(name: str):
+    skill = agent_skills.CATALOG.get(name)
+    if not skill:
+        raise HTTPException(status_code=404, detail="not found")
+    return Response(skill.body, media_type="text/plain", headers={
+        "Cache-Control": "no-cache", "ETag": f'"{skill.digest}"', "X-Content-Type-Options": "nosniff",
+        "X-Convault-Skill-Version": skill.version,
+    })
 
 
 @router.get("/agent/convault_workspace.py", include_in_schema=False)
@@ -72,11 +89,13 @@ def readyz(request: Request):
         with session_scope() as db:
             db.execute(text("SELECT 1"))
     except Exception as e:  # noqa: BLE001
-        raise HTTPException(status_code=503, detail=f"database unavailable: {type(e).__name__}")
+        request_trace.fail("database_check", "database_unavailable", e)
+        raise HTTPException(status_code=503, detail="database unavailable")
     try:
         store_of(request).check_ready()
     except OSError as e:
-        raise HTTPException(status_code=503, detail=str(e) or "storage unavailable") from None
+        request_trace.fail("storage_check", "storage_unavailable", e)
+        raise HTTPException(status_code=503, detail="storage unavailable") from None
     return {"status": "ready"}
 
 
@@ -97,6 +116,7 @@ def public_config(request: Request, p: Principal = Depends(require_reader), db: 
         "export_ttl_hours": s.export_ttl_hours,
         "public_base_url": s.public_base_url,
         "mcp_url": f"{s.public_base_url}/mcp",
+        "agent_skills": agent_skills.manifest(),
         "staging_default_ttl_hours": s.staging_default_ttl_hours,
         "staging_max_ttl_hours": s.staging_max_ttl_hours,
         "outbound_messaging_enabled": s.outbound_messaging_enabled,
@@ -283,6 +303,7 @@ def staged_download(staged_id: str, request: Request, p: Principal = Depends(req
 def staged_content(staged_id: str, request: Request, p: Principal = Depends(require_admin), db: Session = DB):
     o = _staged(db, staged_id, p.user_id)
     if o.state != "active" or o.expires_at <= clock.now():
+        request_trace.fail("staged_download", "copy_unavailable")
         raise HTTPException(status_code=410, detail="staged copy is no longer available")
     prov = staging_of(request).get(o.provider)
     return stream_download(prov.open_stream(stg.ref_for(o)), o.object_name, o.size_bytes, o.sha256)

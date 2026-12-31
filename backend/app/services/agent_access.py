@@ -228,6 +228,62 @@ def route_bearer(origin, raw, sid, path):
         return None
 
 
+def identity(p):
+    from .agent_identity import identities
+    ctx = get_current_tenant()
+    with session_scope() as db:
+        cred = credential_for(db, p)
+        info = identities(db, [p.token_id]).get(p.token_id, {})
+        space = db.get(Space, ctx.space_id) if ctx.is_space else None
+        return {"identity_id": cred.agent_id if cred else p.token_id,
+                "agent_id": cred.agent_id if cred else None, "token_id": p.token_id,
+                "name": p.token_name, "owner": info.get("owner"),
+                "space_id": ctx.space_id, "space_name": space.name if space else None,
+                "workspace": f"space_{ctx.space_id}" if ctx.is_space else "personal",
+                "permissions": sorted(p.permissions)}
+
+
+def recorder_run(db, p, conversation_id, *, upload=False):
+    """An unbound Recorder write must not escape a current assignment, including via a project alias.
+    Legacy file clients can still address the sole current conversation. Never guess between runs.
+    Only use internal IDs for comparison; do not disclose another workspace in a refusal.
+    """
+    ctx = get_current_tenant()
+    cred = credential_for(db, p)
+    if cred:
+        if not db.scalar(text("SELECT pg_try_advisory_xact_lock_shared(hashtext('convault.agent_claim'), hashtext(:id))"),
+                         {"id": cred.agent_id}):
+            raise PermissionDenied("Assignment is changing. Check list_my_work before writing.")
+        owner = db.get(User, cred.owner_user_id)
+        rows = db.execute(select(Space.id, Space.tenant_schema, ProjectAgent.project_token_id, ProjectAgent.retired_token_ids)
+                          .join(ProjectAgent, ProjectAgent.space_id == Space.id)
+                          .where(ProjectAgent.agent_id == cred.agent_id, ProjectAgent.revoked_at.is_(None),
+                                 Space.status == "active")).all()
+        pinned = _pin_projects(db, (r[0] for r in rows))
+        if any(r[0] not in pinned for r in rows):
+            raise PermissionDenied("Workspace is changing. Retry after refreshing the assignment.")
+        ids = _agent_tokens(owner.tenant_schema, cred.token_id, cred.retired_token_ids or [], rows)
+    else:
+        if not db.scalar(text("SELECT pg_try_advisory_xact_lock_shared(hashtext('convault.token_claim'), hashtext(:id))"),
+                         {"id": p.token_id}):
+            raise PermissionDenied("Assignment is changing. Check list_my_work before writing.")
+        ids = {ctx.schema: {p.token_id}}
+    selected = None
+    for schema, tokens in ids.items():
+        sc = validate_tenant_schema(schema)
+        runs = db.execute(text(
+            f"SELECT r.id, r.executor_token_id, w.conversation_id, r.lease_expires_at "
+            f"FROM {sc}.work_runs r JOIN {sc}.work_items w ON w.current_run_id=r.id "
+            "WHERE r.executor_token_id=ANY(:ids) AND r.status='active' LIMIT 2"), {"ids": list(tokens)})
+        for run in runs:
+            if (not upload or selected or sc != ctx.schema or run.executor_token_id != p.token_id
+                    or run.conversation_id != conversation_id or run.lease_expires_at <= clock.now()):
+                raise PermissionDenied("TASK_SCOPE: use reply_work_item or upload with run_id and lease_token "
+                                       "from your claim. Deliver via submit_work_result. Nothing was saved.")
+            selected = run.id
+    return selected
+
+
 def workspace_list(p):
     ctx = get_current_tenant()
     projects = []

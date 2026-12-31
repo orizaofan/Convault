@@ -332,8 +332,8 @@ def waiting_view(db: Session, w: WorkItem) -> dict[str, Any] | None:
 # ------------------------------------------------------------------ assess / decline (executor)
 
 
-def _assigned(db: Session, p: Principal, work_item_id: str, *, lock: bool = False) -> tuple[ApiToken, WorkItem]:
-    from .work import _agent_executor_ids, _handoff_deadline_passed, _settle_expired_handoff
+def _assigned(db: Session, p: Principal, work_item_id: str, *, lock: bool = False) -> tuple[ApiToken, WorkItem, bool]:
+    from .work import _agent_executor_ids, _handoff_due_for, _settle_expired_handoff
 
     if p.kind != "token":
         raise PermissionDenied("only an executor token can do this")
@@ -345,24 +345,29 @@ def _assigned(db: Session, p: Principal, work_item_id: str, *, lock: bool = Fals
     if lock:
         _settle_expired_handoff(db, w, clock.now())
     my_ids = _agent_executor_ids(db, tok.id)
-    overdue_incoming = _handoff_deadline_passed(w, clock.now()) and (w.handoff_request or {}).get("to_token_id") in my_ids
-    if w.executor_token_id not in my_ids and not overdue_incoming:
+    incoming = w.executor_token_id not in my_ids
+    if incoming and not _handoff_due_for(w, my_ids, clock.now()):
         raise PermissionDenied("this work item is not assigned to this executor")
-    return tok, w
+    return tok, w, incoming
 
 
 def assess(settings, p: Principal, work_item_id: str) -> dict[str, Any]:  # noqa: ANN001
     """Read-only: what a task asks and which files it involves (metadata only, nothing downloaded), its declared
     requirements, and whether this executor fits and has a free slot, so it can decide before claiming."""
-    from .work import executor_focus, overview
+    from .work import _handoff_offer, executor_focus, overview
 
     with session_scope() as db:
-        tok, w = _assigned(db, p, work_item_id)
+        tok, w, incoming = _assigned(db, p, work_item_id)
         ov = overview(db, settings, w)
+        if incoming:
+            ov["work_item"] = _handoff_offer(db, ov["work_item"], tok.id)
+            ov["work_item"].pop("excerpt", None)
+            ov["current_run"] = None
+        status = ov["work_item"]["status"]
         files = [m for m in ov["materials"] if m["type"] == "attachment" and m.get("available")]
         row = db.get(ExecutorStatus, tok.id)
         reasons = fit(row, w.requirements)
-        busy = capacity_problem(db, tok.id) if w.status == "pending" else None
+        busy = capacity_problem(db, tok.id) if status == "pending" else None
         # A bridge may summarize this fixed, text-only assignment before the
         # first model turn. Never infer its type from a user-supplied title.
         instructions = ov["instructions"]
@@ -374,7 +379,7 @@ def assess(settings, p: Principal, work_item_id: str) -> dict[str, Any]:  # noqa
             and instructions[0].get("consultation")
         )
         return {
-            "focus": executor_focus(db, p, ov), "work_item": ov["work_item"], "status": w.status,
+            "focus": executor_focus(db, p, ov), "work_item": ov["work_item"], "status": status,
             **({"text_consultation": True} if consultation else {}),
             "instructions": [{k: i[k] for k in ("seq", "kind", "text")} for i in ov["instructions"]],
             "files": [{k: f.get(k) for k in ("attachment_id", "original_name", "size_bytes", "mime")} for f in files],
@@ -423,7 +428,7 @@ def decline(p: Principal, *, work_item_id: str, reason: str, needs: dict[str, An
             if w0 is None or not rec._in_scope(db, tok0.id, w0.conversation_id):
                 raise NotFound(f"work item {replayed_wid} not found")
             return {"saved": True, "replayed": True, "work_item": summary(db, w0)}
-        tok, w = _assigned(db, p, work_item_id, lock=True)
+        tok, w, _ = _assigned(db, p, work_item_id, lock=True)
         if rec._replay(db, tok, key, "decline_work_item", digest) is not None:
             return {"saved": True, "replayed": True, "work_item": summary(db, w)}
         if w.status != "pending":

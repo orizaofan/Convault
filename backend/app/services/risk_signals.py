@@ -122,7 +122,7 @@ _SENSITIVE_PATH_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?:~|\$HOME|/root|/Users/[^\s/]+)/\.ssh\b|\bid_(?:rsa|ed25519|ecdsa)\b", re.I), "~/.ssh 或 SSH 私钥路径"),
     (re.compile(r"(?:^|[\s'\"`/])(?:\.aws/credentials|\.kube/config|\.npmrc|\.netrc|\.pypirc|\.docker/config\.json)\b", re.I), "本机凭据配置文件"),
     (re.compile(r"/etc/(?:passwd|shadow|sudoers)\b", re.I), "/etc 系统敏感文件"),
-    (re.compile(r"\bCONVAULT_TOKEN\b|\bCONVAULT_TOKEN_FILE\b", re.I), "CONVAULT_TOKEN 环境变量"),
+    (re.compile(r"\bCONVAULT_TOKEN(?:_[A-Z0-9_]+)?\b", re.I), "CONVAULT_TOKEN 环境变量"),
     (re.compile(r"(?:^|[\s'\"`])(?:\.\./){2,}", re.I), "多级父目录穿越 (../)"),
     (re.compile(r"(?:^|[\s'\"`/])\.env(?:\.(?:local|prod|production))?(?=$|[\s'\"`])", re.I), ".env 环境配置文件"),
 )

@@ -89,7 +89,7 @@ async function tokenForm(page) {
   assert.equal(await form.locator('.form-grid select').inputValue(), '90');
 
   await page.route('**/api/tokens', r => r.request().method() === 'POST'
-    ? r.fulfill({ json: { token: secret, name: 'Runner fixture' } }) : r.fallback());
+    ? r.fulfill({ json: { id: 'tok_new_personal', token: secret, name: 'Runner fixture' } }) : r.fallback());
   const issued = page.waitForRequest(r => r.method() === 'POST' && new URL(r.url()).pathname === '/api/tokens');
   await form.getByRole('button', { name: '创建令牌', exact: true }).click();
   assert.ok((await issued).postDataJSON().permissions.includes('execute_work'));

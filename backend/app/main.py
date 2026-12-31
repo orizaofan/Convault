@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 from starlette.routing import Route
 
-from . import logging_setup
+from . import logging_setup, request_trace
 from .security.login_admission import LoginAdmission
 from .api import routes_boards
 from .api import routes_consultations
@@ -472,6 +472,7 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
     app.add_middleware(TenantMiddleware, settings=settings)
     app.add_middleware(SelectiveGZipMiddleware)
     app.add_middleware(BodyLimit, settings=settings)
+    app.add_middleware(request_trace.RequestTrace)
 
     if settings.serve_frontend_dir and Path(settings.serve_frontend_dir).is_dir():
         root = Path(settings.serve_frontend_dir).resolve()
@@ -496,7 +497,7 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
                 return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"Cache-Control": "no-store"})
             candidate = (root / path).resolve()
             if path and candidate.is_file() and root in candidate.parents:
-                headers = {"Cache-Control": "no-cache"} if path in ("sw.js", "manifest.json") else {}
+                headers = {"Cache-Control": "no-cache"} if path in ("sw.js", "manifest.json", "apple-clients.json") else {}
                 if path == "html-sandbox.html":
                     # Fixed shell only. Attachment routes and the app retain their independent policies.
                     headers = {
@@ -509,6 +510,9 @@ def create_app(settings: Settings | None = None, *, staging: StagingRegistry | N
                         ),
                     }
                 return FileResponse(candidate, headers=headers)
+            if path == "apple-clients.json":
+                # A missing native release manifest must never look like a successful SPA response.
+                return JSONResponse({"detail": "Not Found"}, status_code=404, headers={"Cache-Control": "no-store"})
             return FileResponse(root / "index.html", headers={"Content-Security-Policy": SPA_CSP, "Cache-Control": "no-cache"})
 
     return app

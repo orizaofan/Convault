@@ -2,6 +2,10 @@
 
 Convault for Mac 使用系统 WebKit 连接已有的 Convault 服务。Mac 无需安装 Docker、Python 或 PostgreSQL。应用使用服务器提供的界面，会话、附件、导出和任务保存在所选服务器上。
 
+## 检查更新
+
+选择「Convault → 检查更新…」查看本机版本、构建号和上次检查时间。检测到新版后，应用菜单与窗口副标题会显示可用版本。网页重新加载后会采用服务器提供的界面。原生功能需退出应用并替换安装包，检查过程不会自动下载安装包。
+
 ## 安装与登录
 
 1. 打开 `Convault.dmg`，将 **Convault** 拖入 **Applications**。在构建机器上也可以直接打开 `macos/dist/Convault.app`。

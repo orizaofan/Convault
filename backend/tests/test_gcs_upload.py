@@ -74,7 +74,7 @@ def pilot(tmp_path, monkeypatch):
     part.touch()
     cloud = Cloud()
     principal = Principal("user", user_id=42)
-    cloud.row = SimpleNamespace(id=UPLOAD, status="pending", user_id=42, conversation_id="conv_1",
+    cloud.row = SimpleNamespace(id=UPLOAD, work_run_id=None, status="pending", user_id=42, conversation_id="conv_1",
         received_bytes=0, expires_at=clock.now() + timedelta(minutes=10), declared_size=len(BODY),
         error=None, original_name="private.mp4", declared_sha256=None, writer_lease=None, writer_lease_at=None,
         token_id=None, ingest_stream_id=None)

@@ -204,7 +204,7 @@ def test_full_journey(client, anon):
     assert cont["work_item"]["status"] == "pending"
     cl2 = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key="claim-key-03")
     assert cl2["attempt"] == 2 and len(cl2["context"]["results"]) == 1
-    assert cl2["context"]["instructions"][-1]["incorporated"] is True  # taken into account at claim
+    assert cl2["context"]["instructions"][-1]["incorporated"] is False
 
 
 def test_unauthorized_actors(client, anon):
@@ -364,19 +364,18 @@ def test_requirement_arriving_just_before_the_result(client, anon):
                idempotency_key="race-res-000")
     assert "last input shown" in bad["error"]
     res = tool(anon, ex, "submit_work_result", run_id=run, summary="A 完成", idempotency_key="race-res-001")
-    assert res["outcome"] == "completed" and res["not_incorporated"] == [{"seq": seq, "kind": "follow_up"}]
+    assert "PENDING_INPUTS" in res["error"]
     ov = tool(anon, intake, "get_work_item", work_item_id=wid)
-    assert ov["work_item"]["status"] == "completed" and ov["work_item"]["outstanding_inputs"] == 1
-    assert ov["not_yet_incorporated_seqs"] == [seq] and any("OUTSTANDING" in a for a in ov["next_actions"])
-    assert ov["latest_result"]["text"] == "A 完成"
+    assert ov["work_item"]["status"] == "in_progress" and ov["work_item"]["outstanding_inputs"] == 1
+    assert ov["not_yet_incorporated_seqs"] == [seq] and not ov["latest_result"]
     assert tool(anon, intake, "find_work_items", query="竞态")["items"][0]["outstanding_inputs"] == 1
-    # Continuing without new text hands the outstanding requirement to a new attempt; the old result stays.
-    tool(anon, intake, "continue_work_item", work_item_id=wid, idempotency_key="race-cont-01")
-    cl = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key="race-cl-002")
-    assert cl["context"]["instructions"][-1]["seq"] == seq and cl["context"]["instructions"][-1]["incorporated"]
-    tool(anon, ex, "submit_work_result", run_id=cl["run_id"], summary="B 完成", idempotency_key="race-res-002")
-    ov = tool(anon, intake, "get_work_item", work_item_id=wid)
-    assert [r["text"] for r in ov["results"]] == ["A 完成", "B 完成"] and ov["work_item"]["outstanding_inputs"] == 0
+    update = tool(anon, ex, "report_work_progress", run_id=run)
+    assert update["new_inputs"][0]["seq"] == seq
+    retry = tool(anon, ex, "submit_work_result", run_id=run, summary="A 和 B 完成",
+                 inputs_through_seq=seq, idempotency_key="race-res-001")
+    assert retry["saved"] and retry["work_item"]["outstanding_inputs"] == 0
+    assert len(tool(anon, intake, "get_work_item", work_item_id=wid)["results"]) == 1
+
 
 
 def test_materials_list_each_attachment_once(client, anon):

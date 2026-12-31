@@ -25,6 +25,9 @@ def svg(color: str) -> bytes:
 
 def run_and_upload(anon, ex, cid, wid, key, files):  # noqa: ANN001
     cl = tool(anon, ex, "claim_work_item", work_item_id=wid, idempotency_key=f"claim-{key}-000")
+    if cl["context"]["not_yet_incorporated_seqs"]:
+        assert tool(anon, ex, "report_work_progress", run_id=cl["run_id"],
+                    inputs_through_seq=cl["context"]["instructions"][-1]["seq"])["ok"]
     ups = [upload_file(anon, ex, cid, name, data, f"upload-{key}-{i:03d}")[0] for i, (name, data) in enumerate(files)]
     return cl["run_id"], ups
 

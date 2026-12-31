@@ -576,6 +576,7 @@ export interface StuckInfo {
 }
 
 export interface WorkSummary {
+  attachment_required?: boolean;
   stuck?: StuckInfo; // 任务 view only
   grouped_results?: { work_item_id: string; title: string }[];
   dispatch?: { branch_ids: string[]; planner_id: string | null };
@@ -639,6 +640,7 @@ export interface WorkPhase {
   executor_last_seen_at?: string | null;
   executor_wake?: "webhook" | null;
   wake_receipt?: { ok: boolean; at: string };
+  assessed_at?: string;
   claimed_at?: string;
   attempt?: number;
   question_expires_at?: string | null;
@@ -1008,6 +1010,10 @@ export interface FileItem extends Attachment {
 }
 
 export interface Conversation {
+  /** Recent participants, independent of unread results and active leases. */
+  avatar_token_ids?: string[];
+  /** Local suggestion for an ordinary chat. Never sent to the server. */
+  suggestedFinish?: import("./characters/ensemble").Finish;
   can_check_correction?: boolean;
   id: string;
   title: string;
@@ -1048,6 +1054,7 @@ export interface ExportStatus {
 }
 
 export interface AppConfig {
+  agent_skills?: { name: string; version: string; sha256: string; uri: string }[];
   max_upload_bytes: number; // per file
   upload_chunk_bytes: number; // per request (chunked uploads)
   upload_max_chunk_bytes: number;

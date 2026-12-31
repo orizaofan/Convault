@@ -23,14 +23,16 @@ import Menu from "./Menu";
 import Clamp from "./Clamp";
 import { RunnerSetup } from "./RunnerSetup";
 import { recommendTeam } from "../recommendTeam";
-import { AgentAvatar, AgentPicker, AgentOptions, canDispatch, useExecutors, presenceText } from "./Agent";
+import { TaskAvatar, AgentPicker, AgentOptions, canDispatch, useExecutors, presenceText } from "./Agent";
 import { highestRiskSeverity, RiskSignalCallout, severityTagClass } from "./RiskSignals";
 import { tr, tk, localized, localizeServerText } from "../i18n";
 import { getStorageUserId, scopedPrefix } from "../storageScope";
 import { readDraftEntry, writeDraft } from "../drafts";
 import type { WorkDraft } from "../newWorkDraft";
-import { dominantTask, phaseOf, taskMotion } from "../characters/motion";
+import { useTraceMotion } from "../characters/PlushMotion";
+import { dominantTask, phaseOf } from "../characters/motion";
 import ScheduleSection from "./ScheduleSection";
+import LiveNote, { LastContact, waitingForProgress } from "./LiveNote";
 import WorkProgress, { type PhaseItem, type ProgressVariant, progressStamp, withLatestReceipt } from "./WorkProgress";
 import TraceWaterfall from "./TraceWaterfall";
 import { isSseLive, subscribeEvents } from "../events";
@@ -211,6 +213,7 @@ export function phaseBadge(w: PhaseItem, readOnly: boolean): [string, WorkStatus
   if (w.status === "waiting_for_user" && readOnly) return [tr("等待成员回答"), "pending"];
   if (!ph || !Array.isArray(PHASE[ph.code])) return [STATUS_LABEL[w.status], w.status];
   if (ph.code === "waiting_claim" || ph.code === "waiting_executor") {
+    if (ph.assessed_at && ph.wake_receipt?.ok !== false) return [tr("已查看 · 待领取"), "pending"];
     if (ph.wake_receipt) return ph.wake_receipt.ok
       ? [tr("通知已送达 · 待领取"), "pending"] : [tr("唤醒失败 · 待领取"), "failed"];
   }
@@ -308,6 +311,7 @@ export function progressLine(w: WorkSummary, readOnly = false, round: number | n
   }
   if (ph.code === "waiting_executor" || ph.code === "waiting_claim") {
     const n = executor ?? tr("执行者");
+    if (ph.assessed_at && ph.wake_receipt?.ok !== false) return tr("「{n}」已查看任务，等待领取。", { n });
     if (ph.wake_receipt) return ph.wake_receipt.ok
       ? tr("「{n}」的唤醒通知已送达，等待执行端领取任务。", { n })
       : tr("「{n}」唤醒失败，尚未领取任务。", { n });
@@ -382,15 +386,14 @@ function FileRow({ f, onOpen, nav }: { f: WorkFile; onOpen?: (id: string, nav?: 
       {f.preview && f.preview !== "video" ? (
         <img className="work-file-thumb" src={url(`/api/attachments/${f.attachment_id}/thumbnail`)} alt="" loading="lazy" />
       ) : (
-        <span className={`work-file-icon${f.preview === "video" ? " video" : ""}`}>
-          <FileBadge name={f.original_name} mime={f.mime} />
-          {f.preview === "video" && <Icon name="play" size={12} />}
-        </span>
+        <FileBadge name={f.original_name} mime={f.mime} video={f.preview === "video"} />
       )}
       <span className="work-file-name">{f.original_name}</span>
-      <span className="muted small">{formatBytes(f.size_bytes)}</span>
-      {f.revision?.revises_attachment_id && <span className="tag">{tr("新版本")}</span>}
-      {f.role === "generated" && <span className="tag generated">{tr("生成")}</span>}
+      <span className="work-file-meta">
+        <span>{formatBytes(f.size_bytes)}</span>
+        {f.revision?.revises_attachment_id && <span className="tag">{tr("新版本")}</span>}
+        {f.role === "generated" && <span className="tag generated">{tr("生成")}</span>}
+      </span>
     </>
   );
   return (
@@ -405,7 +408,7 @@ function FileRow({ f, onOpen, nav }: { f: WorkFile; onOpen?: (id: string, nav?: 
         </a>
       )}
       <a className="icon-btn work-file-dl" href={url(`/api/attachments/${f.attachment_id}/content`)} download={f.original_name} aria-label={tr("下载 {original_name}", { original_name: f.original_name })} title={tr("下载原文件")}>
-        <Icon name="download" size={16} />
+        <Icon name="download" size={18} />
       </a>
     </div>
   );
@@ -551,6 +554,11 @@ function CreateForm({ uploadSection, uploadsBlocked, conversationId, isPrivate, 
       <label className="field">
         <span>{tr("要做什么")}</span>
         <textarea autoFocus aria-label={tr("要做什么")} rows={3} maxLength={automatic ? 9000 : undefined} value={instructions} onChange={(e) => onDraft({ ...draft, instructions: e.target.value })} onKeyDown={onCreateKey} placeholder={tr("说明目标和要求。")} />
+      </label>
+      <label className="row small">
+        <input type="checkbox" checked={!!draft.attachmentRequired}
+          onChange={e => onDraft({ ...draft, attachmentRequired: e.target.checked })} />
+        {mode === "parallel" ? tr("每份结果都必须附文件") : tr("最终结果必须附文件")}
       </label>
       {!automatic && <label className="field">
         <span>{tr("任务名称")}</span>
@@ -701,7 +709,7 @@ function ResultEntry({ r, onLocate, onOpen, latest }: { r: WorkEntry; latest?: b
 // What is being typed for a task: polling, switching tasks, closing the panel and reloading the page keep
 // it (drafts.ts); sending clears it.
 type TaskRequest = { key: string; signature: string; action: "inputs" | "continue" };
-type TaskDraft = { text: string; decision: boolean; retry?: TaskRequest };
+type TaskDraft = { text: string; decision: boolean; attachmentRequired?: boolean; retry?: TaskRequest };
 
 // Phases where the task cannot move until the user changes something about the executor.
 const BLOCKED = ["waiting_executor", "executor_unavailable", "executor_revoked", "waiting_capability", "unassigned", "stalled"];
@@ -717,6 +725,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
   const revision = useRef(initial?.revision);
   const retry = useRef(initial?.value.retry);
   const [text, setTextState] = useState(initial?.value.text ?? "");
+  const [attachmentRequired, setAttachmentRequired] = useState(initial?.value.attachmentRequired);
   const [decision, setDecisionState] = useState(initial?.value.decision ?? false);
   // null: just the next step; compose: the text box; switch: choose another executor; help: how to connect it.
   const [mode, setMode] = useState<null | "compose" | "switch" | "help">(() => (initial?.value.text ? "compose" : null));
@@ -727,18 +736,20 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
 
   function editDraft(next: TaskDraft) {
     retry.current = undefined;
-    revision.current = writeDraft(draftKey, next.text || next.decision ? next : null) ?? undefined;
+    revision.current = writeDraft(draftKey, next.text || next.decision || next.attachmentRequired != null ? next : null) ?? undefined;
   }
   function setText(v: string) {
     setTextState(v);
-    editDraft({ text: v, decision });
+    editDraft({ text: v, decision, attachmentRequired });
   }
   function setDecision(v: boolean) {
     setDecisionState(v);
-    editDraft({ text, decision: v });
+    editDraft({ text, decision: v, attachmentRequired });
   }
 
-  const [traces, setTraces] = useState<ToolTraceItem[]>([]);
+  const [tracePage, setTraces] = useState<ToolTraceItem[] | null>(null);
+  useTraceMotion(ov, tracePage);
+  const traces = tracePage ?? [];
   const traceReq = useRef(0);
   const refreshDetail = useLatestRefresh();
 
@@ -771,7 +782,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
   }
   useEffect(() => {
     setOv(null);
-    setTraces([]);
+    setTraces(null);
     // Coalesce passive refreshes. A slow first read must not be discarded
     // by every subsequent poll. Explicit writes still force a fresh read.
     const refresh = () => void refreshDetail(load);
@@ -800,8 +811,10 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
       if (ev.kind === "work" && (!ev.work_item_id || ev.work_item_id === id)) {
         if (ev.action === "trace") needTraces = true;
         else needLoad = true;
-        clearTimeout(sseTimer);
+        // A stream of trace notifications must never postpone a progress update.
+        if (sseTimer !== undefined) return;
         sseTimer = window.setTimeout(() => {
+          sseTimer = undefined;
           const doLoad = needLoad;
           const doTraces = needTraces;
           needLoad = false;
@@ -809,7 +822,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
           lastPoll = Date.now();
           if (doLoad) refresh();
           else if (doTraces) loadTraces();
-        }, 120);
+        }, ev.action === "progress" || ev.action === "claimed" ? 0 : 120);
       }
     });
     document.addEventListener("visibilitychange", onVisible);
@@ -931,6 +944,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
           revision.current = undefined;
           setTextState("");
           setDecisionState(false);
+          setAttachmentRequired(undefined);
           setMode(null);
         }
         if (attach.length) onAttach(current => current.filter(m => !attach.includes(m)));
@@ -1004,6 +1018,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
     }
     // Preserve the version selected by the user; never silently fetch and approve a newer brief.
     const materials = {
+      ...(attachmentRequired == null ? {} : { attachment_required: attachmentRequired }),
       material_ids: attach.map(m => m.id),
       requirement_evidence: Object.fromEntries(attach
         .filter(m => m.requirement_brief?.evidence)
@@ -1026,7 +1041,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
       retry.current = { action, signature, key: uuid() };
       // Keep the retry key through a reload without replacing another tab's edits.
       if (revision.current && readDraftEntry(draftKey)?.revision === revision.current) {
-        revision.current = writeDraft(draftKey, { text, decision, retry: retry.current }) ?? revision.current;
+        revision.current = writeDraft(draftKey, { text, decision, attachmentRequired, retry: retry.current }) ?? revision.current;
       }
     }
     const client_message_id = retry.current.key;
@@ -1072,7 +1087,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
       {/* 1. What is happening */}
       <header className="work-head">
         <div className="work-title-row">
-          {w.executor && <AgentAvatar seed={w.executor.token_id} size={36} state={taskMotion(w).state} live priority={8} />}
+          <TaskAvatar work={w} size={36} boost={8} />
           <div className="work-heading">
             <h4 data-phone-preview="title">{w.title}</h4>
             <div className="work-subline">
@@ -1105,7 +1120,12 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
         </div>
       </header>
       {!progressOpen && !planned && declined(w) && <div className="small work-activity" role="status">{nowLine}</div>}
-      {!progressOpen && activity && <div className="muted small work-activity" role="status">{activity}</div>}
+      {!progressOpen && w.status === "in_progress" && w.phase?.code === "running" && (
+        <div className="muted small work-activity" role="status">
+          <LiveNote text={activity || waitingForProgress(w)} />
+          <LastContact key={activity} at={w.phase.heartbeat_at} />
+        </div>
+      )}
       <div id={progressId} className="work-next work-status-card" hidden={!progressOpen} role="status">
         <p className="work-now">{nowLine}</p>
         {stamp && <p className="small muted">{stamp}</p>}
@@ -1271,6 +1291,14 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
               <span>{tr("记为已确认的决定")}</span>
             </label>
           )}
+          <label className="work-decision small">
+            <input type="checkbox" className="apple-switch" checked={attachmentRequired ?? !!w.attachment_required}
+              onChange={e => {
+                setAttachmentRequired(e.target.checked);
+                editDraft({ text, decision, attachmentRequired: e.target.checked });
+              }} />
+            <span>{tr("最终结果必须附文件")}</span>
+          </label>
           {attach.map((m) => (
             <div key={m.id} className="work-material">
               <span>#{m.seq}</span> <span className="work-excerpt">{m.text ? m.text.slice(0, 80) : tr("{n} 个附件", { n: m.attachments.length })}</span>
@@ -1365,6 +1393,7 @@ function Detail({ canWake, readOnly, isPrivate, id, summary, synthesis, conversa
       })()}
       {!composing && error && <div className="error-text small" role="alert">{error}</div>}
 
+      {!composing && w.attachment_required && <p className="small">{tr("最终结果必须附文件")}</p>}
       {/* 3. Where the result and the materials are */}
       {latest && (
         <section aria-label={planned ? tr("分工安排") : tr("最新结果")} className="work-sec">
@@ -1611,7 +1640,7 @@ export default function WorkPanel({ conversationId, isPrivate, canWake, readOnly
                     <time className="work-row-time" dateTime={w.updated_at} title={formatDateTime(w.updated_at)}>{listTime(w.updated_at)}</time>
                     {progress && <span className="work-row-progress">{progress}</span>}
                     <span className="work-row-sub">
-                      {w.executor && <AgentAvatar seed={w.executor.token_id} size={20} state={taskMotion(w).state} live={taskMotion(w).state !== "idle"} priority={taskMotion(w).priority} />}
+                      <TaskAvatar work={w} size={20} />
                       <span className="muted">
                         {/* The mark already names the state for screen readers. */}
                         {taskGroup(w, viewOnly) !== "done" && !progress && <><span className={`work-row-state ${tone}`} aria-hidden="true">{state}</span> · </>}

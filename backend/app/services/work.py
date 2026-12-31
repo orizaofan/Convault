@@ -37,7 +37,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import case, func, or_, select, text as sql_text
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
@@ -411,6 +411,17 @@ def _post(db: Session, settings: Settings, w: WorkItem, tok: ApiToken | None, ki
                                  max_attachments=settings.max_attachments_per_message)
     w.updated_at = clock.now()
     return m
+
+
+def _claim_baseline(db: Session, w: WorkItem) -> int:
+    """Only the initial brief and previously delivered inputs form the starting scope.
+    Receiving a decision, answer or follow-up does not acknowledge it."""
+    previous = db.scalar(select(func.max(WorkRun.inputs_through_seq)).where(
+        WorkRun.work_item_id == w.id, WorkRun.status == "completed"))
+    if previous is not None:
+        return previous
+    return db.scalar(select(func.min(Message.seq)).where(
+        Message.work_item_id == w.id, Message.work["kind"].astext == "instruction")) or 0
 
 
 def _latest_input_seq(db: Session, w: WorkItem) -> int:
@@ -810,6 +821,7 @@ def summary(db: Session, w: WorkItem, *, batch: _ContinueBatch | None = None) ->
     return {**dispatch, "work_item_id": w.id, "title": w.title, "status": w.status, "executor": executor,
             "conversation_id": w.conversation_id, "conversation_title": title,
             "created_at": iso(w.created_at), "updated_at": iso(w.updated_at), "next_step": w.next_step,
+            "attachment_required": w.attachment_required,
             "parallel_group_id": w.parallel_group_id, "outstanding_inputs": outstanding, "requirements": w.requirements, "waiting": waiting,
             "handoff_request": w.handoff_request if w.status == "in_progress" else None,
             "latest_result_message_id": w.latest_result_message_id,
@@ -960,27 +972,32 @@ def _attach_wake_receipts(db: Session, rows: list[dict[str, Any]]) -> None:
                if r["phase"]["code"] in ("waiting_claim", "waiting_executor")}
     if not waiting:
         return
-    # Neither a working webhook nor another task's successful notification proves delivery.
-    q = (select(ToolTrace.work_item_id, ToolTrace.created_at, ToolTrace.ok,
+    # A successful assessment means the assigned executor fetched the brief.
+    # Keep it independent of webhook delivery and of the later claim.
+    wake = (ToolTrace.source == "webhook") & ToolTrace.tool_name.in_(
+        ("webhook:work_assigned", "webhook:work_answered", "webhook:manual"))
+    inspected = (ToolTrace.source == "mcp") & (ToolTrace.tool_name == "assess_work_item") & ToolTrace.ok
+    q = (select(ToolTrace.work_item_id, ToolTrace.created_at, ToolTrace.ok, ToolTrace.source,
                 ToolTrace.summary["occurred_at"].astext, WorkItem.updated_at)
          .join(WorkItem, WorkItem.id == ToolTrace.work_item_id)
-         .where(ToolTrace.work_item_id.in_(waiting), ToolTrace.source == "webhook",
-                ToolTrace.tool_name.in_(("webhook:work_assigned", "webhook:work_answered", "webhook:manual")),
+         .where(ToolTrace.work_item_id.in_(waiting), or_(wake, inspected),
                 ToolTrace.conversation_id == WorkItem.conversation_id,
                 ToolTrace.token_id == WorkItem.executor_token_id, WorkItem.status == "pending",
                 ToolTrace.created_at >= WorkItem.updated_at,
                 ToolTrace.created_at >= clock.now() - timedelta(days=RETENTION_DAYS))
          .order_by(ToolTrace.created_at.desc(), ToolTrace.id.desc()))
-    for wid, at, ok, occurred_at, since in db.execute(q):
-        if wid not in waiting:
+    for wid, at, ok, source, occurred_at, since in db.execute(q):
+        phase = waiting[wid]
+        if source == "mcp":
+            phase.setdefault("assessed_at", iso(at))
+            continue
+        if "wake_receipt" in phase:
             continue
         # Older traces only have the delivery timestamp.
         sent = _parse_iso(occurred_at) if occurred_at else at
         if sent is None or sent.tzinfo is None or sent < since:
             continue
-        waiting.pop(wid)["wake_receipt"] = {"at": iso(at), "ok": ok}
-        if not waiting:
-            break
+        phase["wake_receipt"] = {"at": iso(at), "ok": ok}
 
 
 CONTINUE_PAGE_SIZE = 30
@@ -1200,12 +1217,18 @@ def overview(db: Session, settings: Settings, w: WorkItem) -> dict[str, Any]:
         for r in (m.work or {}).get("refs", []):
             refs.append(({"type": r["type"], "id": r["id"]}, m.seq))
         if kind in INPUT_KINDS:
+            if "attachment_required" in m.work:
+                e["attachment_required"] = m.work["attachment_required"]
             if (m.work or {}).get("consultation"):
                 e["consultation"] = m.work["consultation"]
             if (m.work or {}).get("collection"):
                 e["collection"] = {"previous": m.work["collection"]["previous"]}
             e["material_ids"] = [r["id"] for r in (m.work or {}).get("refs", [])]
             e["incorporated"] = None if watermark is None else m.seq <= watermark
+            if current:
+                e["delivered_to_run"] = m.seq <= current.inputs_seen_seq
+                if kind == "instruction" and not w.latest_result_message_id:
+                    e["incorporated"] = None  # initial scope, no result yet
             inputs.append(e)
         elif kind == "question":
             e["run_id"] = (m.work or {}).get("run_id")
@@ -1561,7 +1584,7 @@ def _receipt_message_dict(db: Session, w: WorkItem, message_id: str | None) -> d
 def create_parallel(settings: Settings, p: Principal, *, conversation_id: str, title: str, instructions: str,
                     material_ids: list[str], executor_token_ids: list[str], client_message_id: str,
                     grant_private: bool = False, requirement_evidence: dict[str, str] | None = None,
-                    grant_token_ids: list[str] | None = None):
+                    grant_token_ids: list[str] | None = None, attachment_required: bool = False):
     ids = sorted(set(executor_token_ids))
     grants = set(ids if grant_token_ids is None else grant_token_ids)
     if grants.difference(ids):
@@ -1570,6 +1593,8 @@ def create_parallel(settings: Settings, p: Principal, *, conversation_id: str, t
         raise Invalid("Choose 2–5 distinct executors.")
     task = dict(conversation_id=conversation_id, title=title, instructions=instructions, material_ids=material_ids,
                 grant_private=grant_private)
+    if attachment_required:
+        task["attachment_required"] = True
     if requirement_evidence:
         task["requirement_evidence"] = requirement_evidence
     with session_scope() as db:
@@ -1598,6 +1623,7 @@ class ScheduledExecutorUnavailable(Invalid):
 
 
 def create(settings: Settings, p: Principal, *, conversation_id: str, title: str, instructions: str,
+           attachment_required: bool = False,
            collection: dict[str, Any] | None = None, consultation: dict[str, Any] | None = None,
            objective: str | None = None, material_ids: list[str] | None = None, executor: str | None = None,
            idempotency_key: str | None = None, requires: dict[str, Any] | None = None,
@@ -1614,6 +1640,8 @@ def create(settings: Settings, p: Principal, *, conversation_id: str, title: str
     payload = {"conversation_id": conversation_id, "title": title, "instructions": instructions,
                "objective": objective, "material_ids": material_ids or [], "executor": executor,
                "requires": requires or {}}
+    if attachment_required:
+        payload["attachment_required"] = True
     if consultation:
         payload["consultation"] = consultation
     if requirement_evidence:
@@ -1657,7 +1685,7 @@ def create(settings: Settings, p: Principal, *, conversation_id: str, title: str
         from .requirements import validate_dispatch
         validate_dispatch(db, refs, requirement_evidence)
         w = WorkItem(conversation_id=conversation_id, title=title, objective=objective, status="pending",
-                     created_by=actor, history=[],
+                     created_by=actor, history=[], attachment_required=attachment_required,
                      requirements=cap.clean_requirements(requires, {"kind": "requester", "actor": actor}))
         db.add(w)
         db.flush()
@@ -1814,6 +1842,7 @@ def _check_question(db: Session, w: WorkItem, question_id: str) -> None:
 def add_input(settings: Settings, p: Principal, *, work_item_id: str, kind: str, text: str,
               material_ids: list[str] | None = None, idempotency_key: str | None = None,
               question_id: str | None = None, attachment_ids: list[str] | None = None,
+              attachment_required: bool | None = None,
               client_message_id: str | None = None,
               requirement_evidence: dict[str, str] | None = None) -> dict[str, Any]:
     """`question_id` (answers): the question being answered; checked under the item's lock, so an answer never
@@ -1825,6 +1854,8 @@ def add_input(settings: Settings, p: Principal, *, work_item_id: str, kind: str,
     if question_id and kind != "answer":
         raise Invalid("question_id is only for answers. " + NOT_SAVED)
     payload = {"work_item_id": work_item_id, "kind": kind, "text": text, "material_ids": material_ids or []}
+    if attachment_required is not None:
+        payload["attachment_required"] = attachment_required
     if question_id or attachment_ids:  # older clients' keys keep replaying exactly as before
         payload.update(question_id=question_id, attachment_ids=attachment_ids or [])
     if requirement_evidence:
@@ -1867,6 +1898,8 @@ def add_input(settings: Settings, p: Principal, *, work_item_id: str, kind: str,
                 if prior.work_item_id != w.id or (prior.work or {}).get("kind") != kind:
                     raise Invalid("client_message_id was already used for a different message. " + NOT_SAVED)
                 return result(db, w, prior.id, True)
+        if attachment_required is not None:
+            w.attachment_required = attachment_required
         if question_id:
             _check_question(db, w, question_id)
         # Brief revisions take this same lock. Keep material snapshots, evidence
@@ -1884,6 +1917,8 @@ def add_input(settings: Settings, p: Principal, *, work_item_id: str, kind: str,
                 if src_msg is not None and src_msg.requirement_brief and src_msg.requirement_brief.get("status") == "locked":
                     record_dispatched_work(db, w.conversation_id, src_msg.id, w.id)
         extra: dict[str, Any] = {"answers_question_id": question_id} if question_id else {}
+        if attachment_required is not None:
+            extra["attachment_required"] = attachment_required
         if m.attachments:
             # Files sent with the input are its materials too: the executor gets them like any reference.
             extra["refs"] = [*m.work.get("refs", []), *({"type": "attachment", "id": a.id, "sha256": a.sha256} for a in m.attachments)]
@@ -1935,6 +1970,7 @@ def continue_item(settings: Settings, p: Principal, *, work_item_id: str, text: 
                   executor: str | None = None, client_message_id: str | None = None,
                   idempotency_key: str | None = None, requires: dict[str, Any] | None = None,
                   grant_private: bool = False, grant_access: bool = True,
+                  attachment_required: bool | None = None,
                   requirement_evidence: dict[str, str] | None = None) -> dict[str, Any]:
     """Reopen a finished/cancelled/waiting item (optionally with a follow-up), or reassign it. requires replaces
     the task's requirements; a reassignment or new requirements clear a decline."""
@@ -1943,6 +1979,10 @@ def continue_item(settings: Settings, p: Principal, *, work_item_id: str, text: 
     if requirement_evidence:
         payload["requirement_evidence"] = requirement_evidence
     has_text = bool(text and text.strip())
+    if attachment_required is not None:
+        if not has_text:
+            raise Invalid("Describe the changed output requirement in a follow-up.")
+        payload["attachment_required"] = attachment_required
 
     def replay(db: Session) -> dict[str, Any]:
         tok, _ = _actor(db, p, MANAGE_WORK)
@@ -2014,6 +2054,9 @@ def continue_item(settings: Settings, p: Principal, *, work_item_id: str, text: 
         if text and text.strip():
             posted_msg = _post(db, settings, w, tok, "follow_up", text, refs=follow_refs,
                                attachment_ids=attachment_ids)
+            if attachment_required is not None:
+                w.attachment_required = attachment_required
+                posted_msg.work = {**posted_msg.work, "attachment_required": attachment_required}
             for r in follow_refs:
                 if r.get("type") == "message":
                     src_msg = db.get(Message, r["id"])
@@ -2062,6 +2105,18 @@ def _handoff_deadline_passed(w: WorkItem, now) -> bool:  # noqa: ANN001
         return False
     dl = _parse_iso(req.get("deadline_at"))
     return dl is not None and now >= dl
+
+
+def _handoff_due_for(w: WorkItem, executor_ids: list[str], now) -> bool:  # noqa: ANN001
+    return (_handoff_deadline_passed(w, now)
+            and (w.handoff_request or {}).get("to_token_id") in executor_ids)
+
+
+def _handoff_offer(db: Session, item: dict[str, Any], token_id: str) -> dict[str, Any]:
+    """Show the successor the pending offer without settling the switch or changing its version."""
+    return {**item, "status": "pending", "executor": _token_ref(db, token_id), "handoff_request": None,
+            "phase": {"code": "waiting_claim", "new_result": item["phase"]["new_result"],
+                      "outstanding_inputs": item["outstanding_inputs"]}}
 
 
 def _complete_handoff_switch(db: Session, w: WorkItem, req: dict[str, Any], *, superseded: bool, now,
@@ -2295,7 +2350,7 @@ def executor_focus(db: Session, p: Principal, context: dict[str, Any]) -> dict[s
                         "用 read_attachment 读取有效分支附件。汇总正文省略签收状态。"} if synthesis else {}),
         "latest_input": highlight(inputs[-1]) if inputs else None,
         **({"latest_decision": highlight(decision)} if decision and decision is not inputs[-1] else {}),
-        "pending_inputs": len(pending),
+        "pending_inputs": len(pending), "inputs_seen_seq": run.get("inputs_seen_seq"), "attachment_required": item["attachment_required"],
         "inputs_through_seq": run.get("inputs_through_seq"),
         **({"first_pending_seq": pending[0]} if pending else {}),
         "progress": (item.get("excerpt") or {}).get("text") if live else None,
@@ -2489,7 +2544,7 @@ def my_work(db: Session, p: Principal) -> dict[str, Any]:
             continue
         r = db.get(WorkRun, w.current_run_id) if w.current_run_id else None
         if incoming_switch and overdue_switch:
-            s = {**s, "status": "pending", "executor": _token_ref(db, p.token_id), "handoff_request": None}
+            s = _handoff_offer(db, s, p.token_id)
             claimable = True
         else:
             if r is not None:
@@ -2680,22 +2735,35 @@ def claim(settings: Settings, p: Principal, *, work_item_id: str, idempotency_ke
         rid = rec._replay(db, tok, key, "claim_work_item", digest)
         if rid is not None:
             return claimed(db, tok, rid, True)
+        # Standalone tokens lack the cross-workspace agent lock. Order ordinary Recorder
+        # writes against this claim so they cannot start before it and commit after it.
+        db.execute(sql_text("SELECT pg_advisory_xact_lock(hashtext('convault.token_claim'), hashtext(:id))"),
+                   {"id": tok.id})
         # Compare under the task lock, after replay (a successful claim itself
         # changes updated_at). A stale preview creates neither a run nor a receipt.
+        # An overdue successor sees a pending offer at the pre-switch version.
+        # Check it before settlement advances updated_at, while holding the row lock.
+        now = clock.now()
+        executor_ids = _agent_executor_ids(db, tok.id)
         if expected_updated_at is not None and (
-            w.status != "pending" or iso(w.updated_at) != expected_updated_at
+            w.updated_at != _parse_iso(expected_updated_at)
+            or (w.status != "pending" and not _handoff_due_for(w, executor_ids, now))
         ):
             return {"claimed": False, "reassess": True,
                     "next_step": "Refresh list_my_work and assess again before claiming."}
-        _settle_expired_handoff(db, w, clock.now())
-        if w.executor_token_id not in _agent_executor_ids(db, tok.id):
+        _settle_expired_handoff(db, w, now)
+        if w.executor_token_id not in executor_ids:
             raise PermissionDenied("this work item is not assigned to this executor; nothing was claimed")
         from .agents import accepting
         if w.status != "in_progress" and not accepting(db, p):
             raise PermissionDenied("持有者已暂停接新任务 / The owner paused new task claims")
         if owner_gate(w):
             raise PermissionDenied("等待智能体持有者放行后再领取 / Waiting for the agent owner to approve execution")
+        # Serialize the readiness check and dependency snapshot with formal input writes.
+        from ..models import WorkLink
         from .work_links import problem
+        if db.scalar(select(WorkLink.id).where(WorkLink.work_item_id == w.id).limit(1)):
+            _conversation(db, tok, w.conversation_id, lock=True)
         dependency_problem = problem(db, w)
         if dependency_problem:
             raise Invalid(dependency_problem)
@@ -2732,7 +2800,7 @@ def claim(settings: Settings, p: Principal, *, work_item_id: str, idempotency_ke
         r = WorkRun(work_item_id=w.id, attempt=attempt, executor_token_id=tok.id, status="active", claimed_at=now,
                     dependency_basis=snapshot(db, w),
                     heartbeat_at=now, lease_expires_at=now + _lease(lease_seconds),
-                    inputs_through_seq=_latest_input_seq(db, w), inputs_seen_seq=_latest_input_seq(db, w),
+                    inputs_through_seq=_claim_baseline(db, w), inputs_seen_seq=_latest_input_seq(db, w),
                     session_hint=(session_hint or "")[:300] or None)
         db.add(r)
         db.flush()  # the unique active-run index stops a concurrent second claim here
@@ -2811,6 +2879,42 @@ def _reading_run(db: Session, p: Principal, run_id: str, lease_token: str) -> tu
     if run.lease_expires_at <= clock.now():
         raise Invalid("Expired attempt. Stop and check the current assignment.")
     return run, item
+
+
+def reply(settings, p, *, run_id, lease_token, expected_input_seq, text, idempotency_key):
+    """Reply to the latest formal input, without opening a question or closing the run."""
+    from ..security.permissions import APPEND_MESSAGES
+    op = "reply_work_item"
+    key = rec._check_key(idempotency_key)
+    digest = rec._digest(op, dict(run_id=run_id, text=text, expected_input_seq=expected_input_seq))
+
+    def write(db):
+        tok = rec.writer_token(db, p.token_id, APPEND_MESSAGES)
+        _executor(db, p)
+        mid = rec._replay(db, tok, key, op, digest)
+        if not mid:
+            run, w = _reading_run(db, p, run_id, lease_token)
+            mid = rec._replay(db, tok, key, op, digest)
+        if mid:
+            msg = db.get(Message, mid)
+            if not msg:
+                raise NotFound("The earlier reply was removed.")
+            _conversation(db, tok, msg.conversation_id)
+            return rec._message_result(settings, msg, replayed=True)
+        latest = db.scalar(select(Message).where(Message.work_item_id == w.id,
+            Message.work["kind"].astext.in_(INPUT_KINDS)).order_by(Message.seq.desc()).limit(1))
+        if not latest or latest.seq != expected_input_seq or latest.seq > run.inputs_seen_seq:
+            raise Invalid("INPUT_CHANGED: read report_work_progress before replying. " + NOT_SAVED)
+        if not text.strip() or rec.CAPABILITY_RE.search(text):
+            raise Invalid("Provide a nonempty reply without secrets. " + NOT_SAVED)
+        rec.check_message_rate(db, settings, tok)
+        msg, _ = conv_svc.post_message(db, w.conversation_id, text, reply_to_message_id=latest.id,
+            provenance=Provenance(source_kind="agent", sender=rec.token_sender(tok, None)),
+            created_by_token_id=tok.id, max_chars=settings.recorder_max_note_chars)
+        rec._remember(db, tok, key, op, digest, msg.id)
+        return rec.message_receipt(db, settings, tok, msg, text, [])
+
+    return rec._idempotent(write, write)
 
 
 def _history_scope(item: WorkItem, anchor: int):
@@ -2948,11 +3052,11 @@ def _apply_progress(db: Session, tok: ApiToken, r: WorkRun, w: WorkItem, now, *,
     if note is not None or next_step is not None:
         publish_event(db, "work", w.conversation_id, work_item_id=w.id, action="progress")
     return {"ok": True, "lease_expires_at": iso(r.lease_expires_at), "inputs_through_seq": r.inputs_through_seq,
-            "new_inputs": new,
+            "new_inputs": new, "attachment_required": w.attachment_required,
             **({"safety_warnings": agent_warnings} if agent_warnings else {}),
             **({"handoff_requested": handoff_req} if handoff_req else {}),
-            **({"note": "New inputs arrived during this attempt. Take them into account and report "
-                        "inputs_through_seq, or say in your result that they were not incorporated."} if new else {})}
+            **({"note": "Read new_inputs in order. After handling them acknowledge their last seq with "
+                        "inputs_through_seq. Completion is blocked until then."} if new else {})}
 
 
 def _enforce_unexpired_handoff(p: Principal, run_id: str, lease_token: str | None) -> None:
@@ -3263,7 +3367,14 @@ def _collection_warning(db: Session, conversation_id: str, unchecked: list[str])
     return f"{subject}未确认读到正文，当前为暂稿。"
 
 
+def check_inputs(db, w, run):
+    if _latest_input_seq(db, w) > run.inputs_through_seq:
+        raise Invalid("PENDING_INPUTS: call report_work_progress, read all new_inputs and handle them, "
+                      "then acknowledge their last seq with inputs_through_seq. Retry this attempt. " + NOT_SAVED)
+
+
 def submit(settings: Settings, p: Principal, *, run_id: str, summary_text: str, idempotency_key: str,
+           store=None,
            changes: str | None = None, read_attachment_ids: list[str] | None = None,
            upload_ids: list[str] | None = None, outcome: str = "completed", next_step: str | None = None,
            inputs_through_seq: int | None = None, details: str | None = None,
@@ -3337,8 +3448,36 @@ def submit(settings: Settings, p: Principal, *, run_id: str, summary_text: str, 
         if inputs_through_seq is not None:
             _check_ack(r, inputs_through_seq, NOT_SAVED)
             r.inputs_through_seq = inputs_through_seq
+        if r.lease_expires_at <= clock.now():
+            raise Invalid("LEASE_EXPIRED: renew with report_work_progress or check the current assignment. " + NOT_SAVED)
+        if outcome == "completed":
+            check_inputs(db, w, r)
+            if w.attachment_required and not upload_ids:
+                raise Invalid("ATTACHMENT_REQUIRED: submit at least one verified output in upload_ids. " + NOT_SAVED)
+            if r.dependency_basis:
+                # Input writes and result posts serialize on the conversation. Do not lock
+                # branch rows in reverse order. Re-read the exact version we claimed.
+                from .work_links import run_basis
+                _conversation(db, tok, w.conversation_id, lock=True)
+                if any(source["stale"] for source in run_basis(db, r)):
+                    raise Invalid("DEPENDENCY_CHANGED: release this attempt and claim again after the "
+                                  "updated sources are ready. " + NOT_SAVED)
         rec.reclaim_posted_uploads(db, tok, w.conversation_id, upload_ids, r.claimed_at)
-        attachment_ids, sessions = rec.bind_uploads(db, tok, w.conversation_id, upload_ids)
+        attachment_ids, sessions = rec.bind_uploads(db, tok, w.conversation_id, upload_ids, run_id=r.id)
+        if sessions and outcome == "completed":
+            from ..storage.blobs import BlobMissing, build_blob_store
+            storage = store or build_blob_store(settings, read_only=True)
+            for session in sessions:
+                file = db.get(Attachment, session.attachment_id)
+                if w.attachment_required and session.work_run_id != r.id:
+                    raise Invalid("TASK_SCOPE: required output must be uploaded for this attempt. " + NOT_SAVED)
+                if not file or file.sha256 != session.sha256 or (w.attachment_required and not file.size_bytes):
+                    raise Invalid("INVALID_OUTPUT: check the uploaded file. " + NOT_SAVED)
+                try:
+                    if storage.size(file.storage_key) != file.size_bytes:
+                        raise Invalid("INVALID_OUTPUT: stored file size changed. " + NOT_SAVED)
+                except (BlobMissing, OSError) as exc:
+                    raise Invalid("OUTPUT_UNAVAILABLE: check storage and retry. " + NOT_SAVED) from exc
         collection = None
         if p.space_id is None:
             collection = db.scalar(select(Message.work["collection"]).where(

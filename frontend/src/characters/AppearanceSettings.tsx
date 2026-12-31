@@ -22,7 +22,7 @@ const PRESET_NAME: Record<string, string> = localized({
 });
 
 /** Automatic / presets / custom, for every character (`follow` undefined) or one agent (`follow` set). */
-function ColorChoice({ value, onChange, label, follow }: { value: string | undefined; onChange: (v: string | undefined) => void; label: string; follow?: string }) {
+export function ColorChoice({ value, onChange, label, follow }: { value: string | undefined; onChange: (v: string | undefined) => void; label: string; follow?: string }) {
   const normalized = value?.startsWith("p:") ? `p:${normalizePreset(value.slice(2))}` : value;
   const custom = normalized && normalized.startsWith("#") ? normalized : null;
   const [pick, setPick] = useState(custom ?? "#f69312");
@@ -52,7 +52,7 @@ function ColorChoice({ value, onChange, label, follow }: { value: string | undef
         {normalized && normalized !== "auto" && (
           <>
             {" · "}
-            <button className="link-btn small" onClick={() => onChange(undefined)}>{follow ? tr("恢复为跟随全部角色") : tr("恢复默认配色")}</button>
+            <button type="button" className="link-btn small" onClick={() => onChange(undefined)}>{follow ? tr("恢复为跟随全部角色") : tr("恢复默认配色")}</button>
           </>
         )}
       </p>

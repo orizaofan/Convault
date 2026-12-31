@@ -94,6 +94,8 @@ def test_answer_result_seen_and_additions(client, anon):
     again = claim(anon, ex, wid)
     assert any(i["kind"] == "answer" and i["text"] == "中文" for i in again["context"]["instructions"])
     # A result arrives: new until opened, on any device; opening it is not accepting it.
+    assert tool(anon, ex, "report_work_progress", run_id=again["run_id"],
+                inputs_through_seq=again["context"]["instructions"][-1]["seq"])["ok"]
     submit(anon, ex, again["run_id"], "中文摘要已完成。")
     key, item = find(client, wid)
     assert key == "new_results" and item["phase"]["code"] == "result_new" and item["action"] == "open_result"
@@ -370,10 +372,18 @@ def test_progress_only_uses_the_current_assignment_receipt(client, anon):
         record(tool_name="webhook:attention")
         record(work_item_id=other)
         record(source="agent")
+        inspection = dict(source="mcp", tool_name="assess_work_item")
+        record(**inspection, ok=False)
+        record(**inspection, token_id="another")
+        record(**inspection, conversation_id="another")
+        record(**inspection, created_at=start - timedelta(seconds=1))
+    assert "assessed_at" not in find(client, wid)[1]["phase"]
     assert not find(client, wid)[1]["phase"].get("wake_receipt")
     assert find(client, other)[1]["phase"]["wake_receipt"]["ok"]
     with session_scope() as db:
         record_time = clock.now()
+        db.add(ToolTrace(created_at=record_time, work_item_id=wid, conversation_id=cid, token_id=ex["id"],
+                         **inspection, ok=True))
         db.add_all(ToolTrace(created_at=record_time, work_item_id=wid, conversation_id=cid, token_id=ex["id"],
                              source="webhook", tool_name="webhook:manual", ok=ok,
                              error_message=None if ok else "private failure detail") for ok in (True, False))
@@ -391,10 +401,13 @@ def test_progress_only_uses_the_current_assignment_receipt(client, anon):
         finally:
             event.remove(conn, "before_cursor_execute", count)
         assert len(queries) == 1
+        assert rows[0]["phase"]["assessed_at"] == work.iso(record_time)
+        assert "assessed_at" not in rows[1]["phase"]
         assert [row["phase"]["wake_receipt"]["ok"] for row in rows] == [False, True]
     claim(anon, ex, wid)
     running = find(client, wid)[1]["phase"]
     assert running["code"] == "running" and running["claimed_at"] and not running.get("wake_receipt")
+    assert "assessed_at" not in running
 
 
 def test_task_filter_pages_keep_scope_order_and_actions(client, anon):

@@ -72,7 +72,10 @@ def test_adoption_lookup_and_unrelated_decisions(client, anon):
     current = client.get(f'/api/work-items/{wid}/collaboration').json()
     client.post(f'/api/work-items/{wid}/collaboration/revision',json={
         'client_message_id':'revise','reason':'重新计算','evidence_token':current['evidence'],'result_message_id':mid}).raise_for_status()
-    latest = submit(anon,ts[2],claim(anon,ts[2],wid)['run_id'],'发布暂缓')
+    revised = claim(anon, ts[2], wid)
+    assert tool(anon, ts[2], 'report_work_progress', run_id=revised['run_id'],
+                inputs_through_seq=revised['context']['instructions'][-1]['seq'])['ok']
+    latest = submit(anon, ts[2], revised['run_id'], '发布暂缓')
     assert search(client,'发布暂缓')[0]['conclusion']['state']=='revision'
     assert search(client,adopted_only=True)[0]['conclusion']['state']=='previous'
     history = client.get(detail).json()['links']

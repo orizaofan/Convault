@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.requests import ClientDisconnect
 
+from .. import request_trace
 from ..security.auth import Principal, require_uploader, require_user, transfer_sender
 from ..services import gcs_upload, uploads as up_svc
 from .common import settings_of, store_of
@@ -75,6 +76,7 @@ async def google_chunk(upload_id: str, body: CloudChunkIn, request: Request, res
     # client cannot free capacity while the cloud SDK is still writing.
     slots = _GCS_SLOTS
     if not slots.acquire(blocking=False):
+        request_trace.fail("gcs_admission", "busy")
         raise HTTPException(503, "云端暂存繁忙，请稍后重试。", headers={"Retry-After": "2", "Cache-Control": "no-store"})
     try:
         future = _GCS_POOL.submit(
@@ -89,7 +91,8 @@ async def google_chunk(upload_id: str, body: CloudChunkIn, request: Request, res
         return await asyncio.wrap_future(future)
     except up_svc.OffsetConflict as exc:
         return JSONResponse({"detail": str(exc), "received_bytes": exc.received_bytes}, status_code=409)
-    except gcs_upload.CloudUnavailable:
+    except gcs_upload.CloudUnavailable as exc:
+        request_trace.fail("gcs_transfer", "cloud_unavailable", exc)
         raise HTTPException(503, "暂时无法连接 Google Cloud，稍后将重试。") from None
 
 

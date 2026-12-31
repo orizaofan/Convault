@@ -60,6 +60,13 @@ for (const engine of [chromium, webkit]) {
     const row = page.locator('[data-token-id="' + token.id + '"]');
     const modal = page.getByRole('alertdialog');
     await row.locator('.token-row').click();
+    await row.getByRole('button', { name: '换形象', exact: true }).click();
+    await row.getByText('ASTRA · 星蚀核', { exact: true }).click();
+    await row.locator('.token-row svg.persona-astra').waitFor();
+    await row.getByRole('button', { name: '恢复自动', exact: true }).click();
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('convault.appearance.u1')).agents), {});
+    await row.getByRole('button', { name: '收起形象' }).click();
+    assert.deepEqual(writes, []);
     await row.getByRole('button', { name: '改为全部会话' }).click();
     await modal.getByText(/私密的除外（包括以后新建的）/).waitFor();
     assert.doesNotMatch(await modal.innerText(), /目前 0 个/);

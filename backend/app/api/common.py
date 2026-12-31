@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from collections.abc import Iterator
 from pathlib import Path
 from urllib.parse import quote
@@ -9,6 +10,7 @@ from urllib.parse import quote
 from fastapi import HTTPException, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
 
+from .. import request_trace
 from ..config import Settings
 from ..messaging.base import MessagingAdapter
 from ..models import Attachment
@@ -95,22 +97,31 @@ def attachment_response(
     headers["X-Content-SHA256"] = att.sha256
     headers["Cache-Control"] = "private, max-age=0, must-revalidate"
 
+    request_trace.attachment(att.id)
     path = store.local_path(att.storage_key)
     if path is not None:
-        if not path.is_file():
+        try:
+            info = path.stat()
+        except (FileNotFoundError, NotADirectoryError) as exc:
+            request_trace.fail("local_stat", "path_missing", exc)
+            raise HTTPException(status_code=410, detail="original file is missing from storage") from None
+        if not stat.S_ISREG(info.st_mode):
+            request_trace.fail("local_stat", "not_regular_file")
             raise HTTPException(status_code=410, detail="original file is missing from storage")
         return FileResponse(
             path,
             media_type=media_type,
             headers=headers,
-            stat_result=path.stat(),
+            stat_result=info,
         )
 
     try:
         total_size = store.size(att.storage_key)
-    except BlobMissing:
+    except BlobMissing as exc:
+        request_trace.fail("head_object", "object_missing", exc)
         raise HTTPException(status_code=410, detail="original file is missing from storage") from None
-    except OSError:
+    except OSError as exc:
+        request_trace.fail("head_object", "storage_error", exc)
         raise HTTPException(status_code=503, detail="storage temporarily unavailable") from None
 
     headers["Accept-Ranges"] = "bytes"
@@ -134,9 +145,11 @@ def attachment_response(
             return Response(status_code=206, media_type=media_type, headers=part_headers)
         try:
             chunks = store.open_range(att.storage_key, start, end)
-        except BlobMissing:
+        except BlobMissing as exc:
+            request_trace.fail("get_range", "object_missing", exc)
             raise HTTPException(status_code=410, detail="original file is missing from storage") from None
-        except OSError:
+        except OSError as exc:
+            request_trace.fail("get_range", "storage_error", exc)
             raise HTTPException(status_code=503, detail="storage temporarily unavailable") from None
         return StreamingResponse(chunks, status_code=206, media_type=media_type, headers=part_headers)
 
@@ -145,9 +158,11 @@ def attachment_response(
         return Response(content=b"", status_code=200, media_type=media_type, headers=full_headers)
     try:
         stream_f = store.open(att.storage_key)
-    except BlobMissing:
+    except BlobMissing as exc:
+        request_trace.fail("get_object", "object_missing", exc)
         raise HTTPException(status_code=410, detail="original file is missing from storage") from None
-    except OSError:
+    except OSError as exc:
+        request_trace.fail("get_object", "storage_error", exc)
         raise HTTPException(status_code=503, detail="storage temporarily unavailable") from None
 
     def _iter_full() -> Iterator[bytes]:
@@ -162,6 +177,7 @@ def attachment_response(
 
 def file_download(path: Path, filename: str, sha256: str | None = None, media_type: str = "application/zip") -> FileResponse:
     if not path.is_file():
+        request_trace.fail("file_download", "file_unavailable")
         raise HTTPException(status_code=410, detail="file is no longer available")
     headers = dict(CONTENT_SECURITY_HEADERS)
     headers["Content-Disposition"] = content_disposition("attachment", filename)

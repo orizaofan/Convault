@@ -250,7 +250,8 @@ function ExportContents({ conversation, config, role, readOnly, isSpaceOwner }: 
   return (
     <>
       <div className="panel-hero">
-        <ConversationAvatar id={conversation.id} size={64} live />
+        <ConversationAvatar id={conversation.id} members={conversation.avatar_token_ids}
+          suggestion={conversation.suggestedFinish} size={64} live />
         <div className="panel-hero-title">{conversation.title}</div>
       </div>
       {!readOnly && <>

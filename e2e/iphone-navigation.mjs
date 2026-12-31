@@ -248,16 +248,29 @@ export async function checkNavigation([source, styles, native = true]) {
   check(!act('create'), 'hidden dock accepted action');
   filter.blur();
   await mode('chats');
-  const anchor = getComputedStyle(one('.mobile-account-menu'));
-  check(anchor.display !== 'none' && anchor.visibility === 'hidden', 'account sheet lost its anchor');
-  check(act('account'), 'account');
-  await mode('covered');
-  await until(() => one('.menu-cancel'), 'account sheet');
-  // Allow IntersectionObserver to close the sheet if its original trigger disappeared.
-  for (let n = 0; n < 3; n++) await new Promise(resolve => requestAnimationFrame(resolve));
-  check(one('.menu-cancel'), 'account sheet closed immediately');
-  one('.menu-cancel').click();
-  await mode('chats');
+  check(!act('account') && !one('.menu-layer'), 'profile reopened the web account menu');
+  const profile = one('[data-phone-part=profile]');
+  const anchor = one('.mobile-account-menu');
+  check(state.canArchive && state.canLogout && getComputedStyle(anchor).visibility === 'hidden', 'missing profile actions');
+  profile.removeAttribute('data-phone-part');
+  await until(() => !state.canArchive && !state.canLogout, 'stale actions on an older server');
+  check(!act('archive') && !act('logout') && getComputedStyle(anchor).visibility === 'visible', 'legacy avatar missing');
+  profile.dataset.phonePart = 'profile';
+  await until(() => state.canArchive && state.canLogout, 'profile recovery');
+  check(!act('backup') && !act('steward'), 'unavailable reminders accepted');
+  profile.dataset.stewardNeeds = '2';
+  profile.dataset.backupDue = 'true';
+  await until(() => state.stewardNeeds === 2 && state.backupDue, 'distinct profile reminders');
+  profile.dataset.stewardNeeds = '0';
+  delete profile.dataset.backupDue;
+  await until(() => !state.stewardNeeds && !state.backupDue, 'stale reminders');
+  for (const [action, back] of [['library', '.library-heading .mobile-back'], ['help', '.help-back']]) {
+    check(act(action), 'direct profile link ' + action);
+    await until(() => state.profileDetail && one(back), 'profile destination ' + action);
+    check(location.hash === '#/' + action && !one('.menu-layer'), 'indirect profile navigation');
+    one(back).click();
+    await mode('chats');
+  }
   row.style.minHeight = '1500px';
   list.scrollTop = 224;
   if (native) check(nav.openRecent(recents[0].id, 'fixture'), 'pending cache selection lost');
@@ -632,12 +645,23 @@ export async function checkNavigation([source, styles, native = true]) {
   one('.settings .conv-header h2 a').click();
   await mode('chats');
 
+  check(act('archive'), 'open archive');
+  await until(() => one('.archived-back'), 'missing archive');
+  check(act('archive') && !one('.menu-layer'), 'archive should open without a menu');
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  check(one('.archived-back'), 'second tap toggled archive off');
+  one('.archived-back').click();
+  await until(() => !one('.archived-back') && list.dataset.listState === 'ready', 'return from archive');
+
   // Simulate an action from before a workspace change, then a read-only team.
   const side = one('.sidebar');
   const link = one('.sidebar-tools a[href$="/search"]');
   const personalRows = recents;
   history.replaceState(null, '', '#/w/7/');
   check(!act('collect') && !act('create', 'shared-7'), 'uncommitted navigation');
+  for (const action of ['library', 'help', 'archive', 'logout', 'steward', 'backup']) {
+    check(!act(action) && !act(action, 'shared-pending'), 'uncommitted profile action ' + action);
+  }
   check(!act('directory', 'shared-7') && !act('directory', 'shared-pending'), 'uncommitted directory');
   one('.space-switcher-btn').dataset.spaceId = '7';
   link.href = '#/w/7/search';

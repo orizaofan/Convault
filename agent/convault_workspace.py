@@ -9,12 +9,13 @@ It only prepares files. It never executes, opens, imports or interprets
 anything from the conversation: message text and attachments are data.
 
 Usage
-  export CONVAULT_URL=https://convault.example.com      # PUBLIC_BASE_URL of the server
-  export CONVAULT_TOKEN=cvt_...                          # MCP access token
-  python3 convault_workspace.py load --name "项目资料" --dest ./workspaces
-  python3 convault_workspace.py load --id conv_... --dest ./workspaces
-  python3 convault_workspace.py sync --id conv_... --dest ./workspaces   # incremental delta sync (reuses unchanged files by SHA-256)
-  python3 convault_workspace.py find --name "项目"
+  # Supply the server URL and this agent's token only to this helper process.
+  # Examples use a dedicated secret. Replace REVIEW with your connection's own label.
+  # Never write a shared token to a shell profile or reuse a different connection.
+  python3 convault_workspace.py load --token-env CONVAULT_TOKEN_REVIEW --name "项目资料" --dest ./workspaces
+  python3 convault_workspace.py load --token-env CONVAULT_TOKEN_REVIEW --id conv_... --dest ./workspaces
+  python3 convault_workspace.py sync --token-env CONVAULT_TOKEN_REVIEW --id conv_... --dest ./workspaces   # incremental delta sync (reuses unchanged files by SHA-256)
+  python3 convault_workspace.py find --token-env CONVAULT_TOKEN_REVIEW --name "项目"
   # if you already downloaded the ZIP yourself (e.g. via your own MCP tools):
   python3 convault_workspace.py extract --archive export.zip --sha256 <hex> --dest ./workspaces
 
@@ -166,7 +167,7 @@ class MCPClient:
         except urllib.error.HTTPError as e:
             detail = e.read()[:500].decode("utf-8", "replace")
             if e.code == 401:
-                raise HelperError(f"MCP authentication failed (401): check CONVAULT_TOKEN. {detail}") from None
+                raise HelperError(f"MCP authentication failed (401): check this connection’s selected credential. {detail}") from None
             raise HelperError(f"MCP HTTP {e.code}: {detail}") from None
         if "id" not in payload:
             return None  # notification
@@ -1190,7 +1191,9 @@ def run_limited(cmd: list[str], *, slots: int, slot_dir: str | None, wait: float
     env = dict(os.environ)
     lease_token = (env.pop("CONVAULT_LEASE_TOKEN", None) or "").strip() or None
     mcp_token = (env.pop("CONVAULT_TOKEN", None) or "").strip() or None
-    env.pop("CONVAULT_TOKEN_FILE", None)
+    for key in list(env):
+        if key.upper().startswith("CONVAULT_TOKEN_"):
+            env.pop(key)
     env.pop("CONVAULT_AUTH", None)
     for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_MAX_THREADS",
               "VECLIB_MAXIMUM_THREADS", "RAYON_NUM_THREADS", "UV_THREADPOOL_SIZE"):

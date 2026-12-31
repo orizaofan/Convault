@@ -696,6 +696,7 @@ if (typeof document !== "undefined") {
 
 export default function MessageItem({
   message,
+  speaking = false,
   onOpenImage,
   onDeleteAttachment,
   deleting,
@@ -736,6 +737,7 @@ export default function MessageItem({
   conversationTitle = null,
 }: {
   message: Message;
+  speaking?: boolean;
   conversationTitle?: string | null;
   onOpenImage: (a: Attachment, nav?: string[], play?: boolean, album?: boolean) => void;
   onDeleteAttachment: (a: Attachment) => void;
@@ -1075,7 +1077,7 @@ export default function MessageItem({
       {/* Once per run of messages, beside where it starts (name and 来源 stay on every message that shows them). */}
       {fromAgent && message.source.token_id && !continued && (
         <span className="msg-avatar-slot" aria-hidden>
-          <AgentAvatar seed={message.source.token_id} size={phone ? 34 : 36} ambient />
+          <AgentAvatar seed={message.source.token_id} size={phone ? 34 : 36} ambient={!speaking} live={speaking} state={speaking ? "speaking" : "idle"} priority={9} />
         </span>
       )}
       {fromTeammate && !continued && (

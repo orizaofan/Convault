@@ -152,6 +152,7 @@ def session_dict(settings: Settings, s: UploadSession, a: Attachment | None = No
     base = settings.public_base_url
     d: dict[str, Any] = {
         "upload_id": s.id,
+        **({"run_id": s.work_run_id} if s.work_run_id else {}),
         "status": s.status,
         "conversation_id": s.conversation_id,
         "original_name": s.original_name,
@@ -283,7 +284,8 @@ def session_expiry(settings: Settings, p: Principal):  # noqa: ANN201
 
 
 def create_session(db: Session, settings: Settings, p: Principal, *, conversation_id: str, filename: str,
-                   size_bytes: int, sha256: str | None, mime_type: str | None) -> UploadSession:
+                   size_bytes: int, sha256: str | None, mime_type: str | None,
+                   run_id: str | None = None) -> UploadSession:
     """Caller has already authorized the conversation for this principal."""
     if not isinstance(size_bytes, int) or isinstance(size_bytes, bool) or size_bytes < 0 \
             or size_bytes > settings.max_upload_bytes:
@@ -291,6 +293,9 @@ def create_session(db: Session, settings: Settings, p: Principal, *, conversatio
     sha = (sha256 or "").strip().lower() or None
     if sha is not None and not SHA_RE.match(sha):
         raise Invalid("sha256 must be 64 hexadecimal characters")
+    if p.kind == "token" and run_id is None:
+        from .agent_access import recorder_run
+        run_id = recorder_run(db, p, conversation_id, upload=True)
     owner = (
         UploadSession.token_id == p.token_id
         if p.kind == "token"
@@ -315,6 +320,7 @@ def create_session(db: Session, settings: Settings, p: Principal, *, conversatio
         raise QuotaExceeded("not enough free disk space on the server for this file")
     expires = session_expiry(settings, p)
     s = UploadSession(
+        work_run_id=run_id,
         token_id=p.token_id if p.kind == "token" else None,
         user_id=p.user_id if p.kind == "user" else None,
         ingest_stream_id=p.ingest_stream_id if p.kind == "ingest" else None,

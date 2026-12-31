@@ -14,6 +14,7 @@
   // Web layout CSS and markup must be available together. Only activate once
   // the current document has signalled the version understood by this client.
   let compatibleLayout = null;
+  let profileHome = '';
   let last = '', frame = 0, disposed = false, openingSearch = false;
   // Use only the personal sidebar identity and its account button thumbnail.
   let identity = null, profileRevision = 0;
@@ -769,7 +770,8 @@
   // it before React hides the list. React handles the task list separately.
   const positions = new WeakMap();
   // Fixed destinations only. The web app owns settings and authorization.
-  const personalSettings = new Map([['profile', 'account'], ['agents', 'agents'], ['tokens', 'tokens']]);
+  const personalSettings = new Map([['profile', 'account'], ['agents', 'agents'], ['tokens', 'tokens'],
+    ['steward', 'steward'], ['backup', 'status']]);
   function savePosition(sidebar, scope) {
     const list = listFor(sidebar, 'chats');
     if (!list) return;
@@ -850,7 +852,14 @@
       unique(layout, '[data-phone-settings]'));
     const blocked = !!document.querySelector('[aria-modal=true],.menu-layer,.dialog-backdrop,.space-switcher-menu,[data-phone-part=selection]') ||
       !!document.activeElement?.matches('input,textarea,[contenteditable=true]');
+    // During Back the hash can already be home while React still shows the child.
+    if (profileHome && (!settled || search.hash !== profileHome + 'search' ||
+        (hash === profileHome ? list : !/^#\/(?:w\/\d+\/)?(?:library$|help(?:[/?]|$))/.test(hash)))) profileHome = '';
     const count = Number(tasks.dataset.attention);
+    const profile = part(sidebar, 'profile');
+    const reminder = personal ? profile?.dataset : null;
+    const available = key => settled && !!profile && !!actions.get(key)?.matches('button:enabled') &&
+      profile.contains(actions.get(key));
     const state = {
       version: 1, documentID, mode: settings ? 'settings' : !list ? (globalSearch && !blocked ? 'search' : 'detail')
         : blocked ? 'covered' : active ? 'tasks' : 'chats',
@@ -858,9 +867,13 @@
       scope: !settled ? 'shared-pending' : personal ? 'personal' : 'shared-' + scope,
       count: Number.isFinite(count) ? Math.min(9999, Math.max(0, count)) : 0,
       canCreate: settled && !create.disabled, canClip: settled && !!clip && !clip.disabled && !create.disabled,
-      accountDot: !!account.querySelector('.mobile-avatar-dot')
+      canArchive: available('archive'), canLogout: available('logout'),
+      stewardNeeds: Math.min(9999, Math.max(0, Number(reminder?.stewardNeeds) || 0)),
+      stewardPending: reminder?.stewardPending === 'true', backupDue: reminder?.backupDue === 'true',
+      profileDetail: !list && !!profileHome
     };
-    return {state, filter, space, account, search, back, create, clip, chats, tasks, sidebar, layout};
+    return {state, filter, space, account, search, back, create, clip, chats, tasks, sidebar, layout,
+      archive: actions.get('archive'), logout: actions.get('logout')};
   }
   // Reuse the actual permission-filtered links, forms and
   // back route. The directory and the detail share a single navigation row.
@@ -1351,6 +1364,7 @@
       'data-settings-space','data-message-seq','data-message-editing','data-thread-state',
       'aria-current','data-theme','class','aria-pressed','aria-modal','aria-expanded','disabled','href','data-keep-filtered-list','data-phone-navigation',
       'data-phone-status','data-message-direction','src','hidden','data-drag','role','data-account-name','data-space-id','data-attention','data-message-count',
+      'data-steward-needs','data-steward-pending','data-backup-due',
       'data-file-count','data-private','data-conversation-id','data-phone-preview','data-task-id','data-phone-action','data-phone-menu','data-danger','aria-controls']
   });
   const events = ['hashchange','pageshow','focusin','focusout','resize'];
@@ -1473,6 +1487,23 @@
         return true;
       }
       if (!['chats','tasks'].includes(c.state.mode)) return false;
+      if (action === 'library' || action === 'help') {
+        if (scope === 'shared-pending') return false;
+        if (c.state.mode === 'chats') savePosition(c.sidebar, scope);
+        // Help restores the last focused web control. Don't reopen an old
+        // search field and keyboard underneath the returning native profile.
+        if (action === 'help') c.space.focus({preventScroll: true});
+        profileHome = c.search.hash.slice(0, -'search'.length);
+        location.hash = profileHome + action;
+        return true;
+      }
+      if (action === 'archive' || action === 'logout') {
+        if (action === 'archive' ? !c.state.canArchive : !c.state.canLogout) return false;
+        c[action].click();
+        return true;
+      }
+      if (action === 'backup' && !c.state.backupDue) return false;
+      if (action === 'steward' && !c.state.stewardNeeds && !c.state.stewardPending) return false;
       if (personalSettings.has(action) || ['directory','appearance','members'].includes(action)) {
         if (scope === 'shared-pending' || (personalSettings.has(action) && scope !== 'personal') ||
             (action === 'members' && scope === 'personal')) return false;
@@ -1487,7 +1518,7 @@
       if (action === 'collect' || action === 'notices') return c.state.scope === 'personal';
       if (action === 'create' && !c.state.canCreate) return false;
       if (action === 'search' && scope === 'shared-pending') return false;
-      if (!['chats','tasks','account','space','search','create','clip'].includes(action)) return false;
+      if (!['chats','tasks','space','search','create','clip'].includes(action)) return false;
       if (action === 'clip' && !c.state.canClip) return false;
       if (!c[action] || c[action].disabled) return false;
       openingSearch = action === 'search';

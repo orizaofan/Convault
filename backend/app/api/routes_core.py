@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 from starlette.requests import ClientDisconnect
 
+from .. import request_trace
 from ..db import DB, session_scope
 from ..models import Attachment, Conversation, Message, User
 from ..security import DUMMY_HASH, set_password, verify_password
@@ -229,10 +230,13 @@ def list_conversations(
         db, q, include_archived=archived == "include", archived_only=archived == "only", limit=limit, cursor=cursor,
         only_ids=p.conversation_ids,
     )
-    last = conv.last_messages(db, [c.id for c in rows])
+    ids = [c.id for c in rows]
+    last = conv.last_messages(db, ids)
+    members = conv.avatar_members(db, ids) if p.kind == "user" else {}
     archived_count = conv.count_archived_conversations(db, only_ids=p.conversation_ids)
     return {
-        "items": [{**conv.conversation_dict(c), "last_message": last.get(c.id)} for c in rows],
+        "items": [{**conv.conversation_dict(c), "last_message": last.get(c.id),
+                   **({"avatar_token_ids": members[c.id]} if c.id in members else {})} for c in rows],
         "next_cursor": nxt,
         "archived_count": archived_count,
         **({"mention": member_mentions.next_notice(db, p.user_id, p.space_id)}
@@ -262,6 +266,8 @@ def create_conversation(body: ConversationIn, _: Principal = Depends(require_use
 
 def _conversation_detail(db: Session, p: Principal, conversation: Conversation) -> dict:
     data = conv.conversation_dict(conversation, detail=True)
+    if p.kind == "user" and (members := conv.avatar_members(db, [conversation.id]).get(conversation.id)):
+        data["avatar_token_ids"] = members
     if p.is_personal_user and corrections.can_offer(db, conversation):
         data["can_check_correction"] = True
     return data
@@ -774,7 +780,9 @@ def delete_upload(attachment_id: str, request: Request, _: Principal = Depends(r
 
 
 def _attachment(db: Session, p: Principal, attachment_id: str, *, bound_only: bool) -> Attachment:
-    return visible_attachment(db, p, attachment_id, bound_only=bound_only)
+    a = visible_attachment(db, p, attachment_id, bound_only=bound_only)
+    request_trace.attachment(a.id)
+    return a
 
 
 @router.get("/api/attachments/{attachment_id}")
@@ -810,9 +818,11 @@ def attachment_text(attachment_id: str, request: Request, max_bytes: int = Query
         return JSONResponse({"detail": "this file is not shown as text", "code": "not_text"}, status_code=415)
     try:
         data = store_of(request).read_head(a.storage_key, max_bytes)
-    except BlobMissing:
+    except BlobMissing as exc:
+        request_trace.fail("read_head", "object_missing", exc)
         raise HTTPException(status_code=410, detail="original file is missing from storage") from None
-    except OSError:
+    except OSError as exc:
+        request_trace.fail("read_head", "storage_error", exc)
         raise HTTPException(status_code=503, detail="storage temporarily unavailable") from None
     if att_svc.looks_binary(data[:8192]):
         return JSONResponse({"detail": "the file's bytes are not text", "code": "not_text"}, status_code=415)
@@ -878,10 +888,15 @@ def _pdf_error(e: att_svc.PreviewFailed) -> HTTPException:
     if e.code == "encrypted":
         return HTTPException(status_code=422, detail="PDF 有密码保护，无法在线预览，请下载原文件查看 / PDF is password-protected; download the original file to view")
     if e.code == "missing":
+        request_trace.fail("materialize", "object_missing")
         return HTTPException(status_code=410, detail="原文件已不在存储中 / original file is missing from storage")
     if e.code == "range":
         return HTTPException(status_code=404, detail="页码超出范围 / page out of range")
     if e.code in ("busy", "timeout"):
+        if isinstance(e.__context__, OSError):
+            request_trace.fail("pdf_io", "storage_error", e.__context__)
+        else:
+            request_trace.fail("pdf_render", e.code)
         return HTTPException(status_code=503, detail="预览渲染较忙或超时，请稍后重试 / preview rendering timed out or busy; retry shortly")
     return HTTPException(status_code=422, detail="无法预览此 PDF，请下载原文件查看 / cannot render this PDF; download the original file")
 
@@ -924,9 +939,11 @@ def _with_materialized_blob(store, storage_key: str, fn, *args):  # noqa: ANN001
     try:
         with store.materialize(storage_key) as blob:
             return fn(blob, *args)
-    except BlobMissing:
+    except BlobMissing as exc:
+        request_trace.fail("materialize", "object_missing", exc)
         raise HTTPException(status_code=410, detail="原文件已不在存储中 / original file is missing from storage") from None
-    except OSError:
+    except OSError as exc:
+        request_trace.fail("materialize", "storage_error", exc)
         raise HTTPException(status_code=503, detail="存储服务暂时不可用 / storage temporarily unavailable") from None
 
 
@@ -1049,10 +1066,12 @@ async def attachment_archive_download(
         try:
             blob = stack.enter_context(store_of(request).materialize(a.storage_key))
             filename, size_bytes, inner_chunks = zip_svc.prepare_zip_member_download(blob, path)
-        except BlobMissing:
+        except BlobMissing as exc:
+            request_trace.fail("archive_open", "object_missing", exc)
             stack.close()
             raise HTTPException(status_code=410, detail="原文件已不在存储中 / original file is missing from storage") from None
-        except OSError:
+        except OSError as exc:
+            request_trace.fail("archive_open", "storage_error", exc)
             stack.close()
             raise HTTPException(status_code=503, detail="存储服务暂时不可用 / storage temporarily unavailable") from None
         except BaseException:

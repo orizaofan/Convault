@@ -66,7 +66,7 @@
   .token-create-summary dt:first-child + dd { margin-top: -5px; }
 }
 .bot-connect, .bot-check { margin: 12px 0; min-width: 0; overflow-wrap: anywhere; }
-.bot-connect pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fill); padding: 12px; border-radius: 10px; font: 13px/1.55 ui-monospace, monospace; }
+.bot-connect pre { max-height: min(38vh, 22rem); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--fill); padding: 12px; border-radius: 10px; font: 13px/1.55 ui-monospace, monospace; }
 .bot-connect select, .bot-connect code { display: block; width: 100%; max-width: 100%; }
 .bot-connect summary, .bot-check summary { cursor:pointer; font-size:13px; padding:10px 0; }
 .bot-check { border-top: 1px solid var(--separator); }

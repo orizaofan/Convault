@@ -16,6 +16,7 @@ class BranchIn(BaseModel):
 
 
 class CollaborationIn(BaseModel):
+    attachment_required: bool = Field(default=False, strict=True)
     client_message_id: str = Field(min_length=1, max_length=100, pattern=r'\S')
     title: str = Field(min_length=1, max_length=200)
     instructions: str = Field(min_length=1, max_length=49000)
@@ -73,6 +74,7 @@ def reviewer(wid: str, body: ReviewerIn, request: Request, p: Principal = Depend
 
 
 class CoordinatedIn(BaseModel):
+    attachment_required: bool = Field(default=False, strict=True)
     attachment_ids: list[str] = Field(default_factory=list, max_length=work.MAX_MATERIALS)
     allow_rework: bool | None = Field(default=None, strict=True)
     client_message_id: str = Field(min_length=1, max_length=100, pattern=r'\S')
